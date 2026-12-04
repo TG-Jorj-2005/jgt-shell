@@ -1,0 +1,125 @@
+2026-12-04T21:57:10+02:00
+## DMI
+sys_vendor: LENOVO
+product_name: 83JE
+product_version: LOQ 15IRX10
+bios_version: R3CN44WW
+## kernel/os
+7.3.6-300.fc45.x86_64
+NAME="Fedora Linux"
+VERSION="45 (Workstation Edition)"
+## cpu
+CPU(s):                                  20
+Model name:                              13th Gen Intel(R) Core(TM) i7-13650HX
+Thread(s) per core:                      2
+Core(s) per socket:                      14
+CPU(s) scaling MHz:                      19%
+CPU max MHz:                             4900.0000
+  x86-64-v3 (supported, searched)
+  x86-64-v2 (supported, searched)
+## memory
+MemTotal:       16056772 kB
+SwapTotal:      16056316 kB
+## gpu
+00:02.0 VGA compatible controller [0300]: Intel Corporation Raptor Lake-S UHD Graphics [8086:a78b] (rev 04)
+	Subsystem: Lenovo Device [17aa:3e3b]
+	Kernel driver in use: i915
+--
+01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GB206M [GeForce RTX 5060 Max-Q / Mobile] [10de:2d59] (rev a1)
+	Subsystem: Lenovo Device [17aa:3e3b]
+	Kernel driver in use: nvidia
+card0 0000:01:00.0 nvidia
+card1 0000:00:02.0 i915
+renderD128 0000:00:02.0 i915
+renderD129 0000:01:00.0 nvidia
+card0-eDP-2 disconnected
+card0-HDMI-A-3 disconnected
+card1-DP-1 disconnected
+card1-DP-2 disconnected
+card1-DP-3 disconnected
+card1-eDP-1 connected
+card1-HDMI-A-1 disconnected
+card1-HDMI-A-2 disconnected
+nvidia 620.73.04
+Runtime D3 status:          Enabled (fine-grained)
+dGPU runtime_status: active
+## device-node holders (own uid)
+code: /dev/dri/renderD128 
+firefox: /dev/dri/renderD128 
+niri: /dev/dri/card0 /dev/dri/card1 /dev/dri/renderD129 /dev/nvidia0 /dev/nvidiactl /dev/nvidia-modeset 
+qs: /dev/dri/renderD128 
+Xwayland: /dev/dri/renderD128 
+## packages
+niri-26.04-3.fc45.x86_64
+quickshell-0.2.1^git20260209.dacfa9d-5.fc45.x86_64
+mesa-dri-drivers-26.2.8-1.fc45.x86_64
+mesa-dri-drivers-26.2.8-1.fc45.i686
+libglvnd-1.7.0-10.fc45.x86_64
+libglvnd-1.7.0-10.fc45.i686
+egl-wayland-1.1.24-1.fc45.x86_64
+egl-wayland-1.1.24-1.fc45.i686
+xorg-x11-drv-nvidia-620.73.04-1.fc45.x86_64
+pipewire-1.6.12-1.fc45.x86_64
+pipewire-1.6.12-1.fc45.i686
+wireplumber-0.5.19-1.fc45.x86_64
+systemd-262.2-1.fc45.x86_64
+gcc-16.2.1-3.fc45.x86_64
+clang-23.1.6-1.fc45.x86_64
+cmake-4.3.0-7.fc45.x86_64
+ninja-build-1.13.2-6.fc45.x86_64
+## session bus owners
+org.a11y.Bus at-spi-bus-laun
+org.blueman.Applet blueman-applet
+org.blueman.Tray blueman-tray
+org.bluez.obex obexd
+org.freedesktop.DBus systemd
+org.freedesktop.GeoClue2.DemoAgent agent
+org.freedesktop.Notifications mako
+org.freedesktop.ReserveDevice1.Audio0 wireplumber
+org.freedesktop.ReserveDevice1.Audio1 wireplumber
+org.freedesktop.ScreenSaver niri
+org.freedesktop.a11y.Manager niri
+org.freedesktop.background.Monitor xdg-desktop-por
+org.freedesktop.impl.portal.PermissionStore xdg-permission-
+org.freedesktop.impl.portal.desktop.gnome xdg-desktop-por
+org.freedesktop.impl.portal.desktop.gtk xdg-desktop-por
+org.freedesktop.network-manager-applet nm-applet
+org.freedesktop.portal.Desktop xdg-desktop-por
+org.freedesktop.portal.Documents xdg-document-po
+org.freedesktop.secrets gnome-keyring-d
+org.freedesktop.systemd1 systemd
+org.gnome.Mutter.DisplayConfig niri
+org.gnome.Mutter.ScreenCast niri
+org.gnome.Mutter.ServiceChannel niri
+org.gnome.Shell.Introspect niri
+org.gnome.Shell.Screenshot niri
+org.gnome.keyring gnome-keyring-d
+org.gtk.vfs.Daemon gvfsd
+org.gtk.vfs.Metadata gvfsd-metadata
+org.kde.StatusNotifierHost-4203-1796412578694 qs
+org.kde.StatusNotifierWatcher qs
+org.kde.kdeconnect kdeconnectd
+org.kde.kdeconnect-indicator kdeconnect-indi
+org.kde.kdeconnect.daemon kdeconnectd
+org.pipewire.Telephony wireplumber
+org.pulseaudio.Server pipewire-pulse
+## system bus owners (selected)
+net.hadess.PowerProfiles tuned-ppd
+net.hadess.SwitcherooControl switcheroo-cont
+org.bluez bluetoothd
+org.freedesktop.Accounts accounts-daemon
+org.freedesktop.NetworkManager NetworkManager
+org.freedesktop.PolicyKit1 polkitd
+org.freedesktop.UPower upowerd
+org.freedesktop.UPower.PowerProfiles tuned-ppd
+org.freedesktop.login1 systemd-logind
+## niri
+Compositor version: 26.04
+CLI version:        26.04
+## niri event-stream initial burst types
+      1 {"CastsChanged"
+      1 {"ConfigLoaded"
+      1 {"KeyboardLayoutsChanged"
+      1 {"OverviewOpenedOrClosed"
+      1 {"WindowsChanged"
+      1 {"WorkspacesChanged"

@@ -1,0 +1,107 @@
+# captured 2026-12-04T22:31:10+02:00; probe render_path_floor.c (no surfaces created); MiB
+dGPU before: status=suspended active_ms=111006
+## shm run 1
+mode=shm
+0 process start                                RSS    2.8  anon   0.3  file   2.5  shmem   0.0  PSS   0.4  USS   0.3 MiB
+1 wl_display_connect                           RSS    2.8  anon   0.3  file   2.5  shmem   0.0  PSS   0.4  USS   0.3 MiB
+4 2x2 memfd buffers (bar 1920x48, panel 800x600) RSS    7.2  anon   0.3  file   2.5  shmem   4.4  PSS   4.7  USS   4.7 MiB
+5 cairo/pixman: 12 rects into 1920x48          RSS   11.6  anon   1.0  file   6.2  shmem   4.4  PSS   5.6  USS   5.4 MiB
+6 Pango layout + render one Latin line         RSS   22.4  anon   3.7  file  14.3  shmem   4.4  PSS   8.8  USS   8.2 MiB
+7 + fallback line (Romanian, Greek, CJK, emoji) RSS   30.0  anon   5.1  file  20.5  shmem   4.4  PSS  12.2  USS  10.2 MiB
+## shm run 2
+mode=shm
+0 process start                                RSS    2.8  anon   0.3  file   2.5  shmem   0.0  PSS   0.4  USS   0.3 MiB
+1 wl_display_connect                           RSS    2.9  anon   0.3  file   2.6  shmem   0.0  PSS   0.4  USS   0.3 MiB
+4 2x2 memfd buffers (bar 1920x48, panel 800x600) RSS    7.3  anon   0.3  file   2.6  shmem   4.4  PSS   4.7  USS   4.7 MiB
+5 cairo/pixman: 12 rects into 1920x48          RSS   11.6  anon   1.0  file   6.2  shmem   4.4  PSS   5.6  USS   5.4 MiB
+6 Pango layout + render one Latin line         RSS   22.3  anon   3.7  file  14.2  shmem   4.4  PSS   8.7  USS   8.2 MiB
+7 + fallback line (Romanian, Greek, CJK, emoji) RSS   29.9  anon   5.1  file  20.4  shmem   4.4  PSS  12.1  USS  10.1 MiB
+## shm run 3
+mode=shm
+0 process start                                RSS    2.9  anon   0.3  file   2.6  shmem   0.0  PSS   0.4  USS   0.3 MiB
+1 wl_display_connect                           RSS    3.0  anon   0.3  file   2.7  shmem   0.0  PSS   0.4  USS   0.3 MiB
+4 2x2 memfd buffers (bar 1920x48, panel 800x600) RSS    7.4  anon   0.3  file   2.7  shmem   4.4  PSS   4.7  USS   4.7 MiB
+5 cairo/pixman: 12 rects into 1920x48          RSS   11.7  anon   1.0  file   6.3  shmem   4.4  PSS   5.6  USS   5.4 MiB
+6 Pango layout + render one Latin line         RSS   22.1  anon   3.7  file  14.0  shmem   4.4  PSS   8.7  USS   8.2 MiB
+7 + fallback line (Romanian, Greek, CJK, emoji) RSS   29.7  anon   5.1  file  20.2  shmem   4.4  PSS  12.1  USS  10.1 MiB
+dGPU after shm runs: status=suspended active_ms=111006
+## egl run 1 (glvnd pinned to Mesa: __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json)
+mode=egl
+0 process start                                RSS    2.9  anon   0.3  file   2.6  shmem   0.0  PSS   0.4  USS   0.3 MiB
+1 wl_display_connect                           RSS    3.0  anon   0.3  file   2.7  shmem   0.0  PSS   0.4  USS   0.3 MiB
+2 eglInitialize                                RSS   39.3  anon   5.0  file  34.2  shmem   0.0  PSS   9.7  USS   5.3 MiB
+renderer: Mesa Intel(R) Graphics (RPL-S) | timing_ms: connect+init=33.5 context=2.2
+3 GLES3 context current                        RSS   43.2  anon   7.1  file  36.1  shmem   0.0  PSS  12.0  USS   7.4 MiB
+4 2 FBOs (1920x48, 800x600) cleared            RSS   46.2  anon   7.3  file  38.8  shmem   0.0  PSS  12.7  USS   7.6 MiB
+5 cairo/pixman: 12 rects into 1920x48          RSS   49.6  anon   7.9  file  41.7  shmem   0.0  PSS  13.5  USS   8.2 MiB
+6 Pango layout + render one Latin line         RSS   60.0  anon  10.5  file  49.5  shmem   0.0  PSS  16.5  USS  10.9 MiB
+7 + fallback line (Romanian, Greek, CJK, emoji) RSS   67.6  anon  11.8  file  55.7  shmem   0.0  PSS  19.9  USS  12.8 MiB
+8 upload text surface as texture               RSS   68.9  anon  12.0  file  56.9  shmem   0.0  PSS  20.2  USS  13.0 MiB
+## egl run 2 (glvnd pinned to Mesa: __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json)
+mode=egl
+0 process start                                RSS    2.9  anon   0.3  file   2.6  shmem   0.0  PSS   0.4  USS   0.3 MiB
+1 wl_display_connect                           RSS    2.9  anon   0.3  file   2.6  shmem   0.0  PSS   0.4  USS   0.3 MiB
+2 eglInitialize                                RSS   39.3  anon   5.0  file  34.2  shmem   0.0  PSS   9.7  USS   5.3 MiB
+renderer: Mesa Intel(R) Graphics (RPL-S) | timing_ms: connect+init=17.0 context=2.1
+3 GLES3 context current                        RSS   43.2  anon   7.1  file  36.2  shmem   0.0  PSS  12.0  USS   7.4 MiB
+4 2 FBOs (1920x48, 800x600) cleared            RSS   46.2  anon   7.3  file  38.9  shmem   0.0  PSS  12.7  USS   7.6 MiB
+5 cairo/pixman: 12 rects into 1920x48          RSS   49.7  anon   7.9  file  41.8  shmem   0.0  PSS  13.5  USS   8.2 MiB
+6 Pango layout + render one Latin line         RSS   59.8  anon  10.5  file  49.2  shmem   0.0  PSS  16.4  USS  10.8 MiB
+7 + fallback line (Romanian, Greek, CJK, emoji) RSS   67.3  anon  11.8  file  55.4  shmem   0.0  PSS  19.8  USS  12.7 MiB
+8 upload text surface as texture               RSS   68.7  anon  12.0  file  56.6  shmem   0.0  PSS  20.2  USS  12.9 MiB
+## egl run 3 (glvnd pinned to Mesa: __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json)
+mode=egl
+0 process start                                RSS    2.8  anon   0.3  file   2.5  shmem   0.0  PSS   0.4  USS   0.3 MiB
+1 wl_display_connect                           RSS    2.8  anon   0.3  file   2.5  shmem   0.0  PSS   0.4  USS   0.3 MiB
+2 eglInitialize                                RSS   39.1  anon   5.0  file  34.0  shmem   0.0  PSS   9.7  USS   5.3 MiB
+renderer: Mesa Intel(R) Graphics (RPL-S) | timing_ms: connect+init=17.6 context=2.2
+3 GLES3 context current                        RSS   43.0  anon   7.1  file  36.0  shmem   0.0  PSS  12.0  USS   7.3 MiB
+4 2 FBOs (1920x48, 800x600) cleared            RSS   46.0  anon   7.3  file  38.7  shmem   0.0  PSS  12.7  USS   7.6 MiB
+5 cairo/pixman: 12 rects into 1920x48          RSS   49.5  anon   7.9  file  41.5  shmem   0.0  PSS  13.4  USS   8.2 MiB
+6 Pango layout + render one Latin line         RSS   59.8  anon  10.5  file  49.2  shmem   0.0  PSS  16.4  USS  10.9 MiB
+7 + fallback line (Romanian, Greek, CJK, emoji) RSS   67.3  anon  11.8  file  55.5  shmem   0.0  PSS  19.8  USS  12.8 MiB
+8 upload text surface as texture               RSS   68.7  anon  12.0  file  56.7  shmem   0.0  PSS  20.2  USS  13.0 MiB
+dGPU after egl runs: status=suspended active_ms=111006
+
+# re-run 2026-12-04T22:34:14+02:00: egl mode now also compiles and links the same trivial program as mem_floor.c and draws once (stage 4)
+dGPU before: status=suspended active_ms=111006
+## egl+shader run 1 (glvnd pinned to Mesa)
+mode=egl
+0 process start                                RSS    2.9  anon   0.3  file   2.6  shmem   0.0  PSS   0.4  USS   0.3 MiB
+1 wl_display_connect                           RSS    3.0  anon   0.3  file   2.7  shmem   0.0  PSS   0.4  USS   0.3 MiB
+2 eglInitialize                                RSS   39.3  anon   5.1  file  34.3  shmem   0.0  PSS   9.7  USS   5.3 MiB
+renderer: Mesa Intel(R) Graphics (RPL-S) | timing_ms: connect+init=25.8 context=2.4
+3 GLES3 context current                        RSS   43.3  anon   7.1  file  36.2  shmem   0.0  PSS  12.0  USS   7.4 MiB
+program linked=1
+4 2 FBOs (1920x48, 800x600) + shader + draw    RSS   53.4  anon  13.1  file  40.3  shmem   0.0  PSS  18.7  USS  13.3 MiB
+5 cairo/pixman: 12 rects into 1920x48          RSS   56.8  anon  13.6  file  43.2  shmem   0.0  PSS  19.4  USS  13.9 MiB
+6 Pango layout + render one Latin line         RSS   67.2  anon  16.2  file  50.9  shmem   0.0  PSS  22.4  USS  16.6 MiB
+7 + fallback line (Romanian, Greek, CJK, emoji) RSS   74.7  anon  17.6  file  57.1  shmem   0.0  PSS  25.8  USS  18.5 MiB
+8 upload text surface as texture               RSS   75.7  anon  17.8  file  57.9  shmem   0.0  PSS  26.1  USS  18.7 MiB
+## egl+shader run 2 (glvnd pinned to Mesa)
+mode=egl
+0 process start                                RSS    2.8  anon   0.3  file   2.5  shmem   0.0  PSS   0.4  USS   0.3 MiB
+1 wl_display_connect                           RSS    2.8  anon   0.3  file   2.5  shmem   0.0  PSS   0.4  USS   0.3 MiB
+2 eglInitialize                                RSS   39.2  anon   5.1  file  34.1  shmem   0.0  PSS   9.7  USS   5.3 MiB
+renderer: Mesa Intel(R) Graphics (RPL-S) | timing_ms: connect+init=17.6 context=2.2
+3 GLES3 context current                        RSS   43.2  anon   7.1  file  36.1  shmem   0.0  PSS  12.0  USS   7.4 MiB
+program linked=1
+4 2 FBOs (1920x48, 800x600) + shader + draw    RSS   53.3  anon  13.1  file  40.2  shmem   0.0  PSS  18.7  USS  13.4 MiB
+5 cairo/pixman: 12 rects into 1920x48          RSS   56.7  anon  13.7  file  43.0  shmem   0.0  PSS  19.5  USS  13.9 MiB
+6 Pango layout + render one Latin line         RSS   67.0  anon  16.2  file  50.8  shmem   0.0  PSS  22.4  USS  16.6 MiB
+7 + fallback line (Romanian, Greek, CJK, emoji) RSS   74.4  anon  17.6  file  56.8  shmem   0.0  PSS  25.8  USS  18.5 MiB
+8 upload text surface as texture               RSS   75.4  anon  17.8  file  57.6  shmem   0.0  PSS  26.1  USS  18.7 MiB
+## egl+shader run 3 (glvnd pinned to Mesa)
+mode=egl
+0 process start                                RSS    2.9  anon   0.3  file   2.6  shmem   0.0  PSS   0.4  USS   0.3 MiB
+1 wl_display_connect                           RSS    2.9  anon   0.3  file   2.6  shmem   0.0  PSS   0.4  USS   0.3 MiB
+2 eglInitialize                                RSS   39.2  anon   5.1  file  34.1  shmem   0.0  PSS   9.7  USS   5.3 MiB
+renderer: Mesa Intel(R) Graphics (RPL-S) | timing_ms: connect+init=19.7 context=2.3
+3 GLES3 context current                        RSS   43.1  anon   7.1  file  36.0  shmem   0.0  PSS  12.0  USS   7.4 MiB
+program linked=1
+4 2 FBOs (1920x48, 800x600) + shader + draw    RSS   53.2  anon  13.1  file  40.2  shmem   0.0  PSS  18.7  USS  13.3 MiB
+5 cairo/pixman: 12 rects into 1920x48          RSS   56.7  anon  13.6  file  43.0  shmem   0.0  PSS  19.4  USS  13.9 MiB
+6 Pango layout + render one Latin line         RSS   66.8  anon  16.2  file  50.6  shmem   0.0  PSS  22.4  USS  16.6 MiB
+7 + fallback line (Romanian, Greek, CJK, emoji) RSS   74.3  anon  17.6  file  56.7  shmem   0.0  PSS  25.8  USS  18.5 MiB
+8 upload text surface as texture               RSS   75.3  anon  17.8  file  57.6  shmem   0.0  PSS  26.1  USS  18.7 MiB
+dGPU after: status=suspended active_ms=111006

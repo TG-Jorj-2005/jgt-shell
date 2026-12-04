@@ -1,0 +1,12 @@
+# captured 2026-12-04T22:34:47; /proc/<qs>/smaps grouped by mapping path; MiB
+NVIDIA EGL/GL vendor libs        RSS    33.1  PSS     6.6
+libLLVM                          RSS    22.6  PSS     3.8
+libgallium (Mesa)                RSS    12.6  PSS     2.9
+other Mesa/glvnd/EGL/GL          RSS     0.9  PSS     0.3
+Qt6                              RSS    19.2  PSS    11.5
+quickshell binary                RSS     3.7  PSS     3.7
+ICU                              RSS     0.4  PSS     0.2
+fonts (*.ttf/*.otf/*.ttc)        RSS     4.5  PSS     1.3
+other file-backed                RSS    42.4  PSS     8.7
+anonymous/heap/stack             RSS    57.0  PSS    57.0
+TOTAL                            RSS   196.3  PSS    95.9

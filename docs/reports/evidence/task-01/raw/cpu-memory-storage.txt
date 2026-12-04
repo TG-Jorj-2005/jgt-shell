@@ -1,0 +1,27 @@
+# captured 2026-12-04T22:29:29+02:00
+CPU(s):                                  20
+Model name:                              13th Gen Intel(R) Core(TM) i7-13650HX
+Thread(s) per core:                      2
+Core(s) per socket:                      14
+Socket(s):                               1
+CPU(s) scaling MHz:                      25%
+Flags: (omitted; see hwcaps below)
+cpuinfo_max_freq histogram (kHz -> logical CPUs):
+      4 4900000
+      8 4700000
+      8 3600000
+glibc-hwcaps:
+  x86-64-v4
+  x86-64-v3 (supported, searched)
+  x86-64-v2 (supported, searched)
+cpus with avx512f: 0
+MemTotal:       16056772 kB
+SwapTotal:      16056316 kB
+swap devices:
+/dev/zram0 partition 15.3G
+block devices:
+nvme0n1 953.9G 0 nvme   WD PC SN5000S SDEPMSJ-1T00-1101
+root/home filesystems:
+Mounted on Type   Size Avail
+/          btrfs  952G  544G
+/home      btrfs  952G  544G

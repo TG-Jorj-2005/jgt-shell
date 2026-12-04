@@ -1,0 +1,38 @@
+2026-12-04T22:21:20+02:00
+# glvnd vendor pinned to Mesa (__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json), hardware iris
+## run 1
+0 process start (libc+EGL/GLES stubs linked) RSS     2.7 MiB  anon    0.3  file    2.4  PSS    0.3 MiB
+1 wl_display_connect                         RSS     3.0 MiB  anon    0.3  file    2.7  PSS    0.4 MiB
+2 eglInitialize (Wayland platform)           RSS    39.2 MiB  anon    5.0  file   34.1  PSS    9.7 MiB
+3 GLES3 context current                      RSS    43.0 MiB  anon    7.1  file   35.9  PSS   12.0 MiB
+4 2 FBOs (1920x48, 800x600) + shader + glFinish RSS    53.1 MiB  anon   13.0  file   40.1  PSS   18.6 MiB
+5 fontconfig init + match + fallback sort    RSS    58.0 MiB  anon   14.0  file   44.0  PSS   19.8 MiB
+6 FreeType face + 95 glyphs rasterized       RSS    60.2 MiB  anon   14.2  file   46.0  PSS   20.1 MiB
+7 HarfBuzz face + shape one UTF-8 line       RSS    60.5 MiB  anon   14.2  file   46.3  PSS   20.1 MiB
+## run 2
+0 process start (libc+EGL/GLES stubs linked) RSS     2.6 MiB  anon    0.3  file    2.3  PSS    0.3 MiB
+1 wl_display_connect                         RSS     2.8 MiB  anon    0.3  file    2.5  PSS    0.4 MiB
+2 eglInitialize (Wayland platform)           RSS    39.2 MiB  anon    5.0  file   34.1  PSS    9.7 MiB
+3 GLES3 context current                      RSS    43.0 MiB  anon    7.1  file   35.9  PSS   12.0 MiB
+4 2 FBOs (1920x48, 800x600) + shader + glFinish RSS    53.2 MiB  anon   13.0  file   40.1  PSS   18.7 MiB
+5 fontconfig init + match + fallback sort    RSS    58.0 MiB  anon   14.0  file   43.9  PSS   19.8 MiB
+6 FreeType face + 95 glyphs rasterized       RSS    60.2 MiB  anon   14.2  file   46.0  PSS   20.1 MiB
+7 HarfBuzz face + shape one UTF-8 line       RSS    60.6 MiB  anon   14.2  file   46.3  PSS   20.1 MiB
+## run 3
+0 process start (libc+EGL/GLES stubs linked) RSS     2.8 MiB  anon    0.3  file    2.5  PSS    0.4 MiB
+1 wl_display_connect                         RSS     2.8 MiB  anon    0.3  file    2.5  PSS    0.4 MiB
+2 eglInitialize (Wayland platform)           RSS    39.2 MiB  anon    5.0  file   34.1  PSS    9.7 MiB
+3 GLES3 context current                      RSS    43.0 MiB  anon    7.1  file   36.0  PSS   12.0 MiB
+4 2 FBOs (1920x48, 800x600) + shader + glFinish RSS    53.1 MiB  anon   13.0  file   40.1  PSS   18.7 MiB
+5 fontconfig init + match + fallback sort    RSS    57.8 MiB  anon   14.0  file   43.7  PSS   19.8 MiB
+6 FreeType face + 95 glyphs rasterized       RSS    59.9 MiB  anon   14.2  file   45.7  PSS   20.1 MiB
+7 HarfBuzz face + shape one UTF-8 line       RSS    60.2 MiB  anon   14.2  file   45.9  PSS   20.1 MiB
+## egl_probe with pinning
+client EGL extensions: platform_wayland=1 device_enumeration=1 device_query=1
+EGL 1.5 vendor="Mesa Project" version="1.5" apis="OpenGL OpenGL_ES "
+EGL device: drm=/dev/dri/card1 render_node=/dev/dri/renderD128
+GL_RENDERER="Mesa Intel(R) Graphics (RPL-S)"
+GL_VERSION="OpenGL ES 3.2 Mesa 26.2.8"
+timing_ms: connect+eglInitialize=18.5 context+makecurrent=1.5
+## default order for comparison (timing)
+timing_ms: connect+eglInitialize=34.2 context+makecurrent=1.5

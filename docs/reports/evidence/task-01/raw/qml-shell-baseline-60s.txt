@@ -1,0 +1,8 @@
+pid=4203 comm=qs cmdline=qs -c niri-monochrome 
+tree: 4203(qs) 4521(nmcli) 
+4203    qs               VmRSS: 260176 kB  RssAnon: 92360 kB  RssFile: 167792 kB  RssShmem: 24 kB  VmSwap: 0 kB  Threads: 25   Pss_kB 145918  fds 67
+4521    nmcli            VmRSS: 12592 kB  RssAnon: 1788 kB  RssFile: 10804 kB  RssShmem: 0 kB  VmSwap: 0 kB  Threads: 4   Pss_kB 3204  fds 7
+--- DRM fdinfo (main pid)
+drm-driver:	i915 drm-client-id:	54 drm-pdev:	0000:00:02.0 drm-total-system0:	77916 KiB drm-resident-system0:	32704 KiB drm-total-stolen-system0:	0 drm-resident-stolen-system0:	0 drm-engine-render:	476054800 ns 
+window 60.2s  cpu 0.033% of one core  ticks 2
+ctx switches/s: voluntary 0.95  nonvoluntary 0.10

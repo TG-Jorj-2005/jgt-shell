@@ -1,0 +1,54 @@
+# captured 2026-12-04T22:29:30+02:00; source: rpm -q (installed) or dnf --cacheonly info (repository metadata)
+libwayland-client	1.26.0	installed	MIT
+libwayland-client	1.26.0	installed	MIT
+libxkbcommon	1.13.1	installed	MIT AND X11 AND MIT-CMU
+libxkbcommon	1.13.1	installed	MIT AND X11 AND MIT-CMU
+fontconfig	2.18.3	installed	HPND AND LicenseRef-Fedora-Public-Domain AND Unicode-DFS-2016
+fontconfig	2.18.3	installed	HPND AND LicenseRef-Fedora-Public-Domain AND Unicode-DFS-2016
+freetype	2.14.3	installed	(FTL OR GPL-2.0-or-later) AND BSD-3-Clause AND MIT AND MIT-Modern-Variant AND LicenseRef-Fedora-Public-Domain AND Zlib
+freetype	2.14.3	installed	(FTL OR GPL-2.0-or-later) AND BSD-3-Clause AND MIT AND MIT-Modern-Variant AND LicenseRef-Fedora-Public-Domain AND Zlib
+harfbuzz	15.0.0	installed	MIT-Modern-Variant
+harfbuzz	15.0.0	installed	MIT-Modern-Variant
+pango	1.58.2	installed	LGPL-2.0-or-later
+pango	1.58.2	installed	LGPL-2.0-or-later
+cairo	1.18.6	installed	LGPL-2.1-only OR MPL-1.1
+cairo	1.18.6	installed	LGPL-2.1-only OR MPL-1.1
+pixman	0.46.2	installed	MIT
+pixman	0.46.2	installed	MIT
+fribidi	1.0.18	installed	LGPL-2.1-or-later AND Unicode-DFS-2016
+fribidi	1.0.18	installed	LGPL-2.1-or-later AND Unicode-DFS-2016
+systemd-libs	262.2	installed	LGPL-2.1-or-later AND MIT
+systemd-libs	262.2	installed	LGPL-2.1-or-later AND MIT
+pipewire-libs	1.6.12	installed	MIT AND GPL-2.0-or-later AND BSD-2-Clause AND LGPL-2.0-or-later
+pipewire-libs	1.6.12	installed	MIT AND GPL-2.0-or-later AND BSD-2-Clause AND LGPL-2.0-or-later
+wireplumber-libs	0.5.19	installed	MIT
+libpng	1.6.59	installed	zlib
+libpng	1.6.59	installed	zlib
+libjpeg-turbo	3.1.4.1	installed	Zlib AND BSD-3-Clause AND MIT AND IJG
+libjpeg-turbo	3.1.4.1	installed	Zlib AND BSD-3-Clause AND MIT AND IJG
+libwebp	1.6.0	installed	Apache-2.0 AND BSD-3-Clause WITH Google-Patent-WebM AND BSD-3-Clause AND FSFULLRWD
+libwebp	1.6.0	installed	Apache-2.0 AND BSD-3-Clause WITH Google-Patent-WebM AND BSD-3-Clause AND FSFULLRWD
+librsvg2	2.63.4	installed	LGPL-2.1-or-later AND Apache-2.0 AND BSD-3-Clause AND MIT AND MPL-2.0 AND Unicode-3.0 AND Unicode-DFS-2016 AND (0BSD OR MIT OR Apache-2.0) AND (Apache-2.0 OR MIT) AND (BSD-3-Clause OR Apache-2.0) AND (MIT OR Apache-2.0 OR Zlib) AND (Unlicense OR MIT)
+librsvg2	2.63.4	installed	LGPL-2.1-or-later AND Apache-2.0 AND BSD-3-Clause AND MIT AND MPL-2.0 AND Unicode-3.0 AND Unicode-DFS-2016 AND (0BSD OR MIT OR Apache-2.0) AND (Apache-2.0 OR MIT) AND (BSD-3-Clause OR Apache-2.0) AND (MIT OR Apache-2.0 OR Zlib) AND (Unlicense OR MIT)
+libarchive	3.8.9	installed	BSD-2-Clause AND FSFULLR AND GPL-2.0-or-later WITH Libtool-exception AND BSD-3-Clause AND FSFUL
+pam	1.7.2	installed	BSD-3-Clause AND GPL-2.0-or-later
+glib2	2.90.1	installed	LGPL-2.1-or-later
+glib2	2.90.1	installed	LGPL-2.1-or-later
+libglvnd-egl	1.7.0	installed	MIT-feh AND MIT-Modern-Variant AND BSD-1-Clause AND BSD-3-Clause AND GPL-3.0-or-later WITH Autoconf-exception-macro
+libglvnd-egl	1.7.0	installed	MIT-feh AND MIT-Modern-Variant AND BSD-1-Clause AND BSD-3-Clause AND GPL-3.0-or-later WITH Autoconf-exception-macro
+mesa-libEGL	26.2.8	installed	MIT AND BSD-3-Clause AND SGI-B-2.0
+mesa-libEGL	26.2.8	installed	MIT AND BSD-3-Clause AND SGI-B-2.0
+swaylock	1.8.6	installed	MIT
+niri	26.04	installed	GPL-3.0-or-later AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT AND MPL-2.0 AND Unicode-3.0 AND Zlib AND (0BSD OR MIT OR Apache-2.0) AND (Apache-2.0 OR MIT) AND (Apache-2.0 OR MIT OR Unlicense) AND (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND (BSD-2-Clause OR Apache-2.0 OR MIT) AND (BSD-3-Clause OR MIT OR Apache-2.0) AND (MIT OR Apache-2.0 OR LGPL-2.1-or-later) AND (MIT OR Apache-2.0 OR Zlib) AND (Unlicense OR MIT)
+json-devel	3.12.0	repo	MIT AND CC0-1.0
+catch-devel	3.16.0	repo	BSL-1.0
+libqalculate	5.11.0	repo	GPL-2.0-or-later and LicenseRef-Fedora-Public-Domain and GFDL-1.1-or-later
+lunasvg-devel	3.5.0	repo	MIT
+plutovg-devel	1.3.3	repo	MIT AND FTL
+sdbus-cpp-devel	2.3.1	repo	LGPL-2.1-only
+tomlplusplus-devel	3.4.0	repo	MIT
+stb_image-devel	2.30^20261009.a7d4c21	repo	MIT OR Unlicense
+libspng-devel	0.7.4	repo	BSD-2-Clause
+nanosvg-devel	20221221	repo	Zlib
+utf8proc-devel	2.11.3	repo	MIT AND Unicode-DFS-2015
+libsodium	1.0.22	repo	ISC AND BSD-2-Clause AND CC0-1.0

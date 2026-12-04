@@ -1,0 +1,55 @@
+# ADR-0012 Recovery and supervision
+
+**Status** Proposed  
+**Date** 2026-12-04
+
+## Context
+
+The reference session uses systemd user services. The QML lock fallback is external and has a distinct lifecycle.
+The specification calls for bounded recovery and for diagnostics independent of GPU status.  
+Evidence: `environment-snapshot.txt`, `peer-codex-qml-audit.md`, `DECISIONS.md` §2.
+
+## Decision
+
+- Send `READY=1` only after Wayland globals are bound, the bar and wallpaper surfaces have committed their first frame, and the IPC socket listens.
+- A startup failure is an abnormal exit before READY or within 30 s after it. Keep the counter in `$XDG_STATE_HOME/jgt-shell/startup.json` (atomic write). Reset it after 120 s of healthy running.
+- Failures 1–2 restart normally. After two consecutive startup failures, the next start is Safe Mode and is logged as such. If Safe Mode fails too, stop and leave a recovery note.
+- Recovery works from a terminal or TTY without systemd: `jgtctl doctor`, `jgtctl recovery restore --last-known-good` (the source-00 §13 name), `jgtctl recovery safe-mode --clear`.
+- Use startup and orderly-shutdown state to classify abnormal exits, including cases with no crash-handler marker.
+- Safe Mode loads the built-in default configuration and theme, the Lite profile and a solid-colour wallpaper, with no extensions and no optional providers (tray watcher, notification server, visualizer).
+- Expose `--safe-mode`, `--no-extensions` and `--no-effects`.
+- Ship an optional systemd user unit ordered after and part of `graphical-session.target`.
+- Set `Restart=on-failure`, `RestartSec=2`, `StartLimitBurst=3` and `StartLimitIntervalSec=60`: source-00 §15's initial policy; the first start counts, so start, one restart and the Safe Mode start fit. A fourth start is blocked until `systemctl --user reset-failed`. Phase 8 fault test: a crash more than 30 s after READY followed by two startup failures within 60 s. If systemd's limit then blocks the Safe Mode start, raise the limit (for example 5 in 120 s) with that evidence. JGT's own counter, not systemd, decides on Safe Mode. The QML shell is never replaced automatically.
+- Enable `WatchdogSec=30` where configured. Create its heartbeat only with a valid `WATCHDOG_USEC` for this process and notify from the healthy main loop.
+- On SIGSEGV or SIGABRT, write only an async-signal-safe marker and re-raise. Use systemd-coredump where configured.
+- Attempt one context recreation after GPU loss. If recovery fails or the context fails again, exit with `JGT-GPU-003` in diagnostics.
+- OPEN. Define recovery-state behaviour when `$XDG_STATE_HOME` is unavailable or read-only.
+
+## Alternatives considered
+
+- Continuing after a fatal signal risks running with corrupted process state.
+- Supervisor-only restart cannot choose validated Safe Mode settings and can repeat a broken startup configuration.
+- Unbounded graphics retries tie up the desktop and can conceal a persistent driver fault.
+
+## Tradeoffs
+
+One context recovery can avoid a full shell restart. Conservatively abandoning a second failure sacrifices availability to bound damage.
+
+## Consequences
+
+- **Positive.** Repeated startup faults have an observable recovery path with independent CLI access.
+- **Negative.** Restart budgets can leave the shell stopped after repeated faults. Diagnostics must identify the exhausted budget.
+
+## Verification
+
+- Phase 1 gate. Exercise clean shutdown and bounded GPU initialisation failure.
+- Phase 8 gate. Inject failures at startup, after READY and in Safe Mode. Verify each transition, the supervisor limit, and the TTY recovery path in a VM.
+- Test watchdog disabled, healthy and stalled cases, plus simulated context reset and failure. Verify locking remains independent in an isolated session.
+
+## Review (v2, 2026-12-04)
+
+The red-team review found three gaps: no startup-success criterion, a Safe Mode attempt that could hit the start limit, and no manual path out. Verdict: ACCEPTED in v2 (readiness, escalation, start limit 5 in 120 s, TTY recovery). v2.1 changes it to PARTIAL: the start limit returns to source-00 §15's initial 3 failures in 60 s, and the late-crash case that motivated 5 in 120 s becomes a Phase 8 test. Source: `DECISIONS.md` §7 (v2.1).
+
+## Related requirements
+
+`source-03.md` §10. `source-00.md` §§14, 17, 20, 24.

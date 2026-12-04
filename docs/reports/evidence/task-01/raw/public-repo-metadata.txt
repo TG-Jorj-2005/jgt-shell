@@ -1,0 +1,18 @@
+# captured 2026-12-04T22:34:47; source: api.github.com (unauthenticated, public metadata)
+YaLTeR/niri                        licence=GPL-3.0 archived=False pushed=2026-12-04 latest_release=v26.04 published=2026-04-25
+noctalia-dev/noctalia              licence=MIT archived=False pushed=2026-12-04 latest_release=v5.6.0 published=2026-11-20
+swaywm/swaylock                    licence=MIT archived=False pushed=2026-10-29 latest_release=v1.8.6 published=2026-07-09
+Alexays/Waybar                     licence=MIT archived=False pushed=2026-12-02
+catppuccin/palette                 licence=MIT archived=False pushed=2026-10-03
+enkia/tokyo-night-vscode-theme     licence=MIT archived=False pushed=2025-02-05
+folke/tokyonight.nvim              licence=Apache-2.0 archived=False pushed=2026-11-29
+nordtheme/nord                     licence=MIT archived=False pushed=2023-10-18
+morhetz/gruvbox                    licence=None archived=False pushed=2026-09-18
+gruvbox-community/gruvbox          licence=MIT archived=False pushed=2025-05-10
+dracula/dracula-theme              licence=MIT archived=False pushed=2026-12-01
+rose-pine/palette                  licence=MIT archived=False pushed=2025-11-05
+sainnhe/everforest                 licence=MIT archived=False pushed=2026-06-08
+atom/one-dark-syntax               licence=MIT archived=True pushed=2018-09-05
+atom/one-light-syntax              licence=MIT archived=True pushed=2018-09-06
+rebelot/kanagawa.nvim              licence=MIT archived=False pushed=2026-05-10
+altercation/solarized              licence=MIT archived=False pushed=2024-07-11

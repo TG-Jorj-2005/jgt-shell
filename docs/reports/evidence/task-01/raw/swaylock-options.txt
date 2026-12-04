@@ -1,0 +1,6 @@
+# captured 2026-12-04T22:29:48+02:00
+swaylock 1.8.6
+man page: /usr/share/man/man1/swaylock.1.gz
+52:\fB-F, --show-failed-attempts\fR
+57:\fB-f, --daemonize\fR
+64:\fB-R, --ready-fd\fR <fd>

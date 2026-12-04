@@ -1,0 +1,7 @@
+# captured 2026-12-04T22:29:48+02:00; snapshot 16e4fbe (see noctalia-16e4fbe.tar.gz.sha256)
+src: 1228 C/C++ source+header files, 315826 lines
+lib: 264 C/C++ source+header files, 137434 lines
+files named *test*.cpp: 204; files named *_test.cpp or *Test.cpp: 199
+files under any tests/ or test/ dir: 216
+VERSION: 5.6.0
+LICENSE first line: MIT License

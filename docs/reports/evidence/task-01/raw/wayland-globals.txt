@@ -1,0 +1,52 @@
+2026-12-04T21:56:59+02:00
+# 45 globals, 44 interfaces
+ext_background_effect_manager_v1                   v1  x1
+ext_data_control_manager_v1                        v1  x1
+ext_foreign_toplevel_list_v1                       v1  x1
+ext_idle_notifier_v1                               v2  x1
+ext_session_lock_manager_v1                        v1  x1
+ext_workspace_manager_v1                           v1  x1
+mutter_x11_interop                                 v1  x1
+org_kde_kwin_server_decoration_manager             v1  x1
+wl_compositor                                      v6  x1
+wl_data_device_manager                             v3  x1
+wl_output                                          v4  x1
+wl_seat                                            v9  x1
+wl_shm                                             v2  x1
+wl_subcompositor                                   v1  x1
+wp_cursor_shape_manager_v1                         v2  x1
+wp_drm_lease_device_v1                             v1  x2
+wp_fractional_scale_manager_v1                     v1  x1
+wp_presentation                                    v2  x1
+wp_security_context_manager_v1                     v1  x1
+wp_viewporter                                      v1  x1
+xdg_activation_v1                                  v1  x1
+xdg_wm_base                                        v7  x1
+zwlr_data_control_manager_v1                       v2  x1
+zwlr_foreign_toplevel_manager_v1                   v3  x1
+zwlr_gamma_control_manager_v1                      v1  x1
+zwlr_layer_shell_v1                                v5  x1
+zwlr_output_manager_v1                             v4  x1
+zwlr_screencopy_manager_v1                         v3  x1
+zwlr_virtual_pointer_manager_v1                    v2  x1
+zwp_idle_inhibit_manager_v1                        v1  x1
+zwp_input_method_manager_v2                        v1  x1
+zwp_keyboard_shortcuts_inhibit_manager_v1          v1  x1
+zwp_linux_dmabuf_v1                                v5  x1
+zwp_pointer_constraints_v1                         v1  x1
+zwp_pointer_gestures_v1                            v3  x1
+zwp_primary_selection_device_manager_v1            v1  x1
+zwp_relative_pointer_manager_v1                    v1  x1
+zwp_tablet_manager_v2                              v1  x1
+zwp_text_input_manager_v3                          v1  x1
+zwp_virtual_keyboard_manager_v1                    v1  x1
+zxdg_decoration_manager_v1                         v1  x1
+zxdg_exporter_v2                                   v1  x1
+zxdg_importer_v2                                   v1  x1
+zxdg_output_manager_v1                             v3  x1
+dmabuf default feedback main_device: 226:128 (/dev/dri/renderD128)
+  format_table size: 3776 bytes
+  tranche 0 target_device: 226:128 (/dev/dri/renderD128)
+  tranche 0 flags: 0
+  tranche 0 formats: 236 format-table indices
+wp_presentation clock_id: 1 CLOCK_MONOTONIC

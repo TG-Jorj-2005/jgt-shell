@@ -1,0 +1,50 @@
+2026-12-04T21:56:59+02:00
+## run 1 (default vendor order)
+0 process start (libc+EGL/GLES stubs linked) RSS     2.7 MiB  anon    0.3  file    2.4  PSS    0.3 MiB
+1 wl_display_connect                         RSS     2.8 MiB  anon    0.3  file    2.5  PSS    0.4 MiB
+2 eglInitialize (Wayland platform)           RSS    79.0 MiB  anon   11.9  file   67.1  PSS   22.1 MiB
+3 GLES3 context current                      RSS    82.9 MiB  anon   13.9  file   68.9  PSS   24.4 MiB
+4 2 FBOs (1920x48, 800x600) + shader + glFinish RSS    92.9 MiB  anon   19.9  file   73.0  PSS   31.1 MiB
+5 fontconfig init + match + fallback sort    RSS    97.9 MiB  anon   20.9  file   76.9  PSS   32.2 MiB
+6 FreeType face + 95 glyphs rasterized       RSS   100.2 MiB  anon   21.1  file   79.0  PSS   32.5 MiB
+7 HarfBuzz face + shape one UTF-8 line       RSS   100.5 MiB  anon   21.1  file   79.4  PSS   32.5 MiB
+## run 2 (default vendor order)
+0 process start (libc+EGL/GLES stubs linked) RSS     2.7 MiB  anon    0.3  file    2.4  PSS    0.4 MiB
+1 wl_display_connect                         RSS     3.0 MiB  anon    0.3  file    2.7  PSS    0.4 MiB
+2 eglInitialize (Wayland platform)           RSS    79.2 MiB  anon   11.9  file   67.3  PSS   22.1 MiB
+3 GLES3 context current                      RSS    83.1 MiB  anon   13.9  file   69.1  PSS   24.4 MiB
+4 2 FBOs (1920x48, 800x600) + shader + glFinish RSS    93.2 MiB  anon   19.9  file   73.2  PSS   31.1 MiB
+5 fontconfig init + match + fallback sort    RSS    98.0 MiB  anon   20.9  file   77.1  PSS   32.2 MiB
+6 FreeType face + 95 glyphs rasterized       RSS   100.3 MiB  anon   21.1  file   79.2  PSS   32.5 MiB
+7 HarfBuzz face + shape one UTF-8 line       RSS   100.6 MiB  anon   21.1  file   79.5  PSS   32.5 MiB
+## run 3 (default vendor order)
+0 process start (libc+EGL/GLES stubs linked) RSS     2.7 MiB  anon    0.3  file    2.4  PSS    0.4 MiB
+1 wl_display_connect                         RSS     2.8 MiB  anon    0.3  file    2.5  PSS    0.4 MiB
+2 eglInitialize (Wayland platform)           RSS    79.1 MiB  anon   11.9  file   67.2  PSS   22.1 MiB
+3 GLES3 context current                      RSS    83.0 MiB  anon   13.9  file   69.0  PSS   24.4 MiB
+4 2 FBOs (1920x48, 800x600) + shader + glFinish RSS    93.0 MiB  anon   19.9  file   73.1  PSS   31.1 MiB
+5 fontconfig init + match + fallback sort    RSS    97.9 MiB  anon   20.9  file   77.0  PSS   32.2 MiB
+6 FreeType face + 95 glyphs rasterized       RSS   100.1 MiB  anon   21.1  file   79.0  PSS   32.5 MiB
+7 HarfBuzz face + shape one UTF-8 line       RSS   100.4 MiB  anon   21.1  file   79.3  PSS   32.5 MiB
+## llvmpipe
+0 process start (libc+EGL/GLES stubs linked) RSS     2.6 MiB  anon    0.3  file    2.3  PSS    0.3 MiB
+1 wl_display_connect                         RSS     2.8 MiB  anon    0.3  file    2.5  PSS    0.4 MiB
+2 eglInitialize (Wayland platform)           RSS    38.0 MiB  anon    4.8  file   33.2  PSS    9.5 MiB
+3 GLES3 context current                      RSS    58.9 MiB  anon   15.4  file   43.5  PSS   26.7 MiB
+4 2 FBOs (1920x48, 800x600) + shader + glFinish RSS    68.1 MiB  anon   23.5  file   44.6  PSS   35.0 MiB
+5 fontconfig init + match + fallback sort    RSS    73.0 MiB  anon   24.6  file   48.3  PSS   36.3 MiB
+6 FreeType face + 95 glyphs rasterized       RSS    75.2 MiB  anon   24.8  file   50.4  PSS   36.6 MiB
+7 HarfBuzz face + shape one UTF-8 line       RSS    75.5 MiB  anon   24.8  file   50.6  PSS   36.6 MiB
+## top mappings at stage 3
+3 GLES3 context current                      RSS    83.0 MiB  anon   13.9  file   69.0  PSS   24.4 MiB
+      29.6 MiB rss    7.4 MiB pss  /usr/lib64/libnvidia-gpucomp.so.620.73.04
+      24.1 MiB rss    4.7 MiB pss  /usr/lib64/libLLVM.so.23.1
+       7.8 MiB rss    2.6 MiB pss  /usr/lib64/libgallium-26.2.8.so
+       6.7 MiB rss    2.5 MiB pss  /usr/lib64/libnvidia-eglcore.so.620.73.04
+       3.2 MiB rss    3.2 MiB pss  [anon]
+       2.5 MiB rss    2.5 MiB pss  [heap]
+       1.6 MiB rss    0.0 MiB pss  /usr/lib64/libc.so.6
+       1.6 MiB rss    0.1 MiB pss  /usr/lib64/libstdc++.so.6.0.36
+       0.9 MiB rss    0.2 MiB pss  /usr/lib64/libEGL_nvidia.so.620.73.04
+       0.5 MiB rss    0.1 MiB pss  /usr/lib64/libnvidia-glsi.so.620.73.04
+4 2 FBOs (1920x48, 800x600) + shader + glFinish RSS    93.1 MiB  anon   19.9  file   73.1  PSS   31.1 MiB

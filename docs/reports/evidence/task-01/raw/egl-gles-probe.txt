@@ -1,0 +1,32 @@
+2026-12-04T21:56:59+02:00
+## default vendor order
+client EGL extensions: platform_wayland=1 device_enumeration=1 device_query=1
+EGL 1.5 vendor="Mesa Project" version="1.5" apis="OpenGL OpenGL_ES "
+EGL device: drm=/dev/dri/card1 render_node=/dev/dri/renderD128
+EGL display extensions present: KHR_surfaceless_context KHR_no_config_context EXT_buffer_age KHR_partial_update EXT_swap_buffers_with_damage KHR_swap_buffers_with_damage EXT_present_opaque KHR_image_base EXT_image_dma_buf_import EXT_image_dma_buf_import_modifiers KHR_fence_sync ANDROID_native_fence_sync KHR_wait_sync IMG_context_priority EXT_create_context_robustness KHR_create_context_no_error KHR_gl_colorspace MESA_query_driver KHR_create_context
+EGL display extensions missing: WL_bind_wayland_display
+RGBA8888 ES3 window configs available: 1
+GLES context requested 3.2
+GL_VENDOR="Intel"
+GL_RENDERER="Mesa Intel(R) Graphics (RPL-S)"
+GL_VERSION="OpenGL ES 3.2 Mesa 26.2.8"
+GLSL="OpenGL ES GLSL ES 3.20"
+max_texture=16384 max_samples=16 max_array_layers=2048 gl_extensions=168 program_binary_formats=1 max_frag_uniform_vec=4096
+GL extensions present: EXT_texture_format_BGRA8888 OES_EGL_image OES_EGL_image_external EXT_buffer_storage KHR_debug EXT_disjoint_timer_query EXT_color_buffer_half_float KHR_parallel_shader_compile EXT_shader_framebuffer_fetch EXT_texture_rg EXT_sRGB_write_control KHR_robustness EXT_robustness
+timing_ms: connect+eglInitialize=30.9 context+makecurrent=1.8
+
+## LIBGL_ALWAYS_SOFTWARE=1 + mesa vendor only
+client EGL extensions: platform_wayland=1 device_enumeration=1 device_query=1
+EGL 1.5 vendor="Mesa Project" version="1.5" apis="OpenGL OpenGL_ES "
+EGL device: drm=- render_node=-
+EGL display extensions present: KHR_surfaceless_context KHR_no_config_context EXT_buffer_age EXT_swap_buffers_with_damage KHR_swap_buffers_with_damage EXT_present_opaque KHR_image_base EXT_image_dma_buf_import EXT_image_dma_buf_import_modifiers KHR_fence_sync ANDROID_native_fence_sync KHR_wait_sync EXT_create_context_robustness KHR_create_context_no_error KHR_gl_colorspace MESA_query_driver KHR_create_context
+EGL display extensions missing: KHR_partial_update IMG_context_priority WL_bind_wayland_display
+RGBA8888 ES3 window configs available: 1
+GLES context requested 3.2
+GL_VENDOR="Mesa"
+GL_RENDERER="llvmpipe (LLVM 23.1.5, 256 bits)"
+GL_VERSION="OpenGL ES 3.2 Mesa 26.2.8"
+GLSL="OpenGL ES GLSL ES 3.20"
+max_texture=16384 max_samples=8 max_array_layers=2048 gl_extensions=162 program_binary_formats=1 max_frag_uniform_vec=4096
+GL extensions present: EXT_texture_format_BGRA8888 OES_EGL_image OES_EGL_image_external EXT_buffer_storage KHR_debug EXT_disjoint_timer_query EXT_color_buffer_half_float KHR_parallel_shader_compile EXT_shader_framebuffer_fetch EXT_texture_rg EXT_sRGB_write_control KHR_robustness EXT_robustness
+timing_ms: connect+eglInitialize=18.4 context+makecurrent=12.4

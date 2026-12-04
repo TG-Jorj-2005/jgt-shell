@@ -1,0 +1,54 @@
+# captured 2026-12-04T22:29:29+02:00
+HEAD: 09596f3 branch: master date: 2026-11-23T23:07:53+02:00
+tracked files: 428
+tracked files per top-level entry:
+    287 docs/
+     44 components/
+     23 services/
+     22 examples/
+     13 legacy/
+      8 tests/
+      7 config/
+      4 scripts/
+      2 assets/
+      1 shell.qml
+      1 selftest-wallpaper.qml
+      1 selftest-visualizer.qml
+      1 selftest-shortcut-ui.qml
+      1 selftest-shortcut-restore.qml
+      1 selftest-shortcut-layout.qml
+      1 selftest-shortcut-focus.qml
+      1 selftest-shortcut-data.qml
+      1 selftest-settings-search.qml
+      1 selftest-qml.qml
+      1 selftest-phase4.qml
+      1 selftest-overlay.qml
+      1 selftest-niri.qml
+      1 selftest-interactions.qml
+      1 selftest-glass.qml
+      1 selftest-core.qml
+      1 README.md
+      1 .gitignore
+selftest-*.qml: 15
+QML+JS lines (tracked .qml/.js):
+8798
+licence files: none
+media:
+  docs/media/niri-monochrome-demo.mp4 10028758 bytes
+  docs/media/niri-monochrome-demo.webp 3451256 bytes
+working tree (porcelain):
+ M components/AutoHideDock.qml
+ M components/BottomBar.qml
+ M selftest-niri.qml
+ M services/NiriService.qml
+ M tests/fake-niri-server.py
+diff stat:
+ 5 files changed, 24 insertions(+), 6 deletions(-)
+remote-tracking refs present locally:
+origin 09596f3
+origin/master 09596f3
+NOTE: the 'remote is 4 commits ahead (fa3fde0)' observation came from the GitHub compare API at ~21:40; its raw response was not archived and no fetch was done.
+archived test logs (RESULT/PASS counts):
+  docs/phase4-task6-evidence/deployed-validate.log RESULT-lines=17 PASS-lines=186 FAIL-lines=14
+  docs/phase4-task6-evidence/deployed-ipc.log RESULT-lines=1 PASS-lines=16 FAIL-lines=0
+  docs/phase4-task6-evidence/pipewire.log RESULT-lines=1 PASS-lines=24 FAIL-lines=0

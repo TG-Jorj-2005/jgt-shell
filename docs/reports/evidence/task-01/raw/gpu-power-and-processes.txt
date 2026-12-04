@@ -1,0 +1,16 @@
+# captured 2026-12-04T22:29:29+02:00
+boot: 2026-12-04 21:28:46
+0000:00:02.0 class=0x030000 vendor=0x8086 device=0xa78b driver=i915 runtime_status=active control=auto active_ms=3642633 suspended_ms=0
+0000:01:00.0 class=0x030000 vendor=0x10de device=0x2d59 driver=nvidia runtime_status=suspended control=auto active_ms=111006 suspended_ms=3531697
+niri pid present: yes
+niri status: VmRSS: 198136 kB;RssAnon: 62228 kB;RssFile: 116892 kB;RssShmem: 19016 kB;
+niri smaps_rollup Pss: Pss: 109425 kB
+niri device fds (target -> count):
+      1 /dev/dri/card0
+      5 /dev/dri/card1
+      2 /dev/dri/renderD129
+     12 /dev/nvidia0
+      4 /dev/nvidiactl
+      2 /dev/nvidia-modeset
+qs device fds (target -> count):
+      4 /dev/dri/renderD128
