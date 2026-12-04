@@ -1,0 +1,5 @@
+add_library(jgt_ipc STATIC src/ipc.cpp)
+target_include_directories(jgt_ipc PUBLIC include)
+target_link_libraries(jgt_ipc PUBLIC jgt_core jgt_platform_os nlohmann_json::nlohmann_json)
+jgt_set_warnings(jgt_ipc)
+jgt_enable_sanitizers(jgt_ipc)
