@@ -11,11 +11,14 @@ add_executable(jgt_unit_tests
     theme/theme.cpp
     ipc/ipc.cpp
     wayland/checks.cpp
+    gles/batch.cpp
 )
 target_link_libraries(jgt_unit_tests PRIVATE
-    jgt_core jgt_diagnostics jgt_platform_os jgt_config jgt_theme jgt_ipc jgt_platform_wayland Catch2::Catch2WithMain
+    jgt_core jgt_diagnostics jgt_platform_os jgt_config jgt_theme jgt_ipc jgt_platform_wayland jgt_render_gles Catch2::Catch2WithMain
 )
-target_include_directories(jgt_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/libs/platform/wayland/src")
+target_include_directories(jgt_unit_tests PRIVATE
+    "${PROJECT_SOURCE_DIR}/libs/platform/wayland/src"
+    "${PROJECT_SOURCE_DIR}/backends/rendering/opengles/src")
 jgt_set_warnings(jgt_unit_tests)
 jgt_enable_sanitizers(jgt_unit_tests)
 catch_discover_tests(jgt_unit_tests PROPERTIES LABELS unit TIMEOUT 20)

@@ -17,3 +17,26 @@ add_test(NAME wayland_smoke
     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh" $<TARGET_FILE:jgt_wayland_smoke>)
 set_tests_properties(wayland_smoke PROPERTIES LABELS "integration;wayland"
     SKIP_RETURN_CODE 77 TIMEOUT 20)
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(JGT_TEST_GLES REQUIRED IMPORTED_TARGET glesv2)
+add_executable(jgt_gles_smoke gles_smoke.cpp)
+target_link_libraries(jgt_gles_smoke PRIVATE
+    jgt_render_gles jgt_platform_wayland jgt_diagnostics PkgConfig::JGT_TEST_GLES)
+jgt_set_warnings(jgt_gles_smoke)
+jgt_enable_sanitizers(jgt_gles_smoke)
+
+set(mesa_vendor /usr/share/glvnd/egl_vendor.d/50_mesa.json)
+if(EXISTS "${mesa_vendor}")
+    add_test(NAME gles_smoke COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+        "${CMAKE_COMMAND}" -E env LIBGL_ALWAYS_SOFTWARE=1
+        "__EGL_VENDOR_LIBRARY_FILENAMES=${mesa_vendor}" $<TARGET_FILE:jgt_gles_smoke>)
+else()
+    add_test(NAME gles_smoke COMMAND "${CMAKE_COMMAND}" -E echo "SKIP: Mesa glvnd vendor file unavailable")
+    set_tests_properties(gles_smoke PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
+endif()
+add_test(NAME gles_init_failure COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+    "${CMAKE_COMMAND}" -E env LIBGL_ALWAYS_SOFTWARE=1 __EGL_VENDOR_LIBRARY_FILENAMES=/nonexistent.json
+    $<TARGET_FILE:jgt_gles_smoke> --expect-init-failure)
+set_tests_properties(gles_smoke gles_init_failure PROPERTIES LABELS "integration;gpu"
+    SKIP_RETURN_CODE 77 TIMEOUT 20)
