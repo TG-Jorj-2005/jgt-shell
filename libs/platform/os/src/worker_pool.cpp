@@ -1,0 +1,331 @@
+#include <jgt/os/worker_pool.hpp>
+
+#include <algorithm>
+#include <condition_variable>
+#include <list>
+#include <mutex>
+#include <system_error>
+#include <thread>
+#include <vector>
+
+namespace jgt::os {
+namespace {
+
+constexpr Error timedOut{ErrorCode::CORE_003, "Worker request deadline elapsed"};
+
+std::size_t capFor(WorkerProfile profile) noexcept {
+    switch (profile) {
+    case WorkerProfile::Lite: return 2;
+    case WorkerProfile::Balanced: return 3;
+    case WorkerProfile::Ultra: return 4;
+    }
+    return 0;
+}
+
+} // namespace
+
+struct WorkerPool::State {
+    struct Job {
+        JobStamp stamp;
+        core::MonoTime deadline;
+        JobPriority priority;
+        Work work;
+        Finish finish;
+        std::shared_ptr<std::atomic_bool> stopped;
+        MemoryLedger::Reservation reservation;
+        core::TimerHandle timer;
+
+        bool interactive() const noexcept { return priority == JobPriority::Interactive; }
+        bool cancelled() const noexcept { return stopped->load(std::memory_order_relaxed); }
+
+        void cancel() noexcept {
+            stopped->store(true, std::memory_order_relaxed);
+            timer.cancel();
+        }
+    };
+    using Jobs = std::list<std::shared_ptr<Job>>;
+
+    State(EventLoop& eventLoop, std::size_t maximum, MemoryLedger memory)
+        : loop(eventLoop), cap(maximum), ledger(std::move(memory)) {
+        threads.reserve(cap);
+    }
+
+    EventLoop& loop;
+    const std::size_t cap;
+    MemoryLedger ledger;
+    std::optional<EventLoop::ControlRegistration> control;
+    mutable std::mutex mutex;
+    std::condition_variable ready;
+    bool stopping = false;
+    Jobs queued;
+    Jobs running;
+    Jobs completed;
+    std::vector<std::jthread> threads;
+
+    template <class Match>
+    void cancelMatching(Match match, Jobs& removed) noexcept {
+        for (auto& job : running) {
+            if (match(*job)) {
+                job->cancel();
+            }
+        }
+        for (auto* list : {&queued, &completed}) {
+            for (auto it = list->begin(); it != list->end();) {
+                const auto current = it++;
+                if (match(**current)) {
+                    (*current)->cancel();
+                    removed.splice(removed.end(), *list, current);
+                }
+            }
+        }
+    }
+
+    void cancel(const Job* target) noexcept {
+        Jobs removed;
+        const std::scoped_lock lock(mutex);
+        cancelMatching([target](const Job& job) { return &job == target; }, removed);
+    }
+
+    void expire(const std::shared_ptr<Job>& job) {
+        Jobs removed;
+        Finish finish;
+        {
+            const std::scoped_lock lock(mutex);
+            if (job->cancelled()) {
+                return;
+            }
+            cancelMatching([target = job.get()](const Job& current) { return &current == target; },
+                           removed);
+            finish = std::move(job->finish);
+        }
+        if (finish) {
+            finish(timedOut);
+        }
+    }
+
+    void work() {
+        for (;;) {
+            std::unique_lock lock(mutex);
+            ready.wait(lock, [this] { return stopping || !queued.empty(); });
+            if (stopping) {
+                return;
+            }
+            auto job = std::ranges::find_if(queued, [](const auto& candidate) {
+                return candidate->interactive();
+            });
+            if (job == queued.end()) {
+                job = queued.begin();
+            }
+            running.splice(running.end(), queued, job);
+            lock.unlock();
+
+            const auto& current = **job;
+            CancellationToken token(current.stopped, current.deadline);
+            if (!token.stopRequested()) {
+                (*job)->work(std::move(token));
+            }
+
+            lock.lock();
+            completed.splice(completed.end(), running, job);
+            lock.unlock();
+            control->signal.signal();
+        }
+    }
+
+    void deliver() {
+        constexpr std::size_t completionBatch = 32;
+        for (std::size_t count = 0; count < completionBatch; ++count) {
+            Jobs delivery;
+            bool cancelled;
+            {
+                const std::scoped_lock lock(mutex);
+                if (completed.empty() || stopping) {
+                    return;
+                }
+                delivery.splice(delivery.end(), completed, completed.begin());
+                auto& job = *delivery.front();
+                cancelled = job.cancelled();
+                job.timer.cancel();
+            }
+            auto& job = *delivery.front();
+            if (!cancelled) {
+                const bool expired = core::monoNow() >= job.deadline;
+                if (expired) {
+                    job.cancel();
+                }
+                job.finish(expired ? std::optional{timedOut} : std::nullopt);
+            }
+        }
+        const std::scoped_lock lock(mutex);
+        if (!completed.empty()) {
+            control->signal.signal();
+        }
+    }
+
+    bool stale(const Job& incoming) const noexcept {
+        for (const auto* list : {&queued, &running, &completed}) {
+            if (std::ranges::any_of(*list, [&](const auto& existing) {
+                return existing->stamp.key == incoming.stamp.key && !existing->cancelled() &&
+                       existing->stamp.generation > incoming.stamp.generation;
+            })) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool full(const Job& incoming, const Job* replacement) const noexcept {
+        const auto credit = replacement ? 1U : 0U;
+        const auto outstanding = queued.size() + running.size() + completed.size() - credit;
+        if (outstanding >= queueCapacity + cap || queued.size() - credit >= queueCapacity) {
+            return true;
+        }
+        if (incoming.interactive()) {
+            return false;
+        }
+        const auto backgroundCount = [replacement](const Jobs& list) {
+            return static_cast<std::size_t>(std::ranges::count_if(list, [&](const auto& candidate) {
+                return candidate.get() != replacement && !candidate->interactive();
+            }));
+        };
+        return backgroundCount(queued) >= queueCapacity - interactiveReserve ||
+               backgroundCount(queued) + backgroundCount(running) + backgroundCount(completed) >=
+                   queueCapacity + cap - interactiveReserve;
+    }
+
+    void stop() noexcept {
+        Jobs removed;
+        {
+            const std::scoped_lock lock(mutex);
+            stopping = true;
+            cancelMatching([](const Job&) { return true; }, removed);
+        }
+        ready.notify_all();
+    }
+};
+
+Result<std::unique_ptr<WorkerPool>> WorkerPool::create(EventLoop& loop, WorkerProfile profile,
+                                                       MemoryLedger ledger) {
+    const auto cap = capFor(profile);
+    if (cap == 0) {
+        return fail(ErrorCode::CORE_003, "Invalid worker profile");
+    }
+    try {
+        auto state = std::make_shared<State>(loop, cap, std::move(ledger));
+        auto reserved = loop.reserveControl([weak = std::weak_ptr(state)] {
+            if (auto owner = weak.lock()) {
+                owner->deliver();
+            }
+        });
+        if (!reserved) {
+            return std::unexpected(reserved.error());
+        }
+        state->control.emplace(std::move(*reserved));
+        return std::unique_ptr<WorkerPool>(new WorkerPool(std::move(state)));
+    } catch (const std::bad_alloc&) {
+        return fail(ErrorCode::CORE_003, "Could not allocate worker pool");
+    }
+}
+
+WorkerPool::~WorkerPool() {
+    state_->stop();
+    state_->threads.clear();
+}
+
+Result<RequestHandle> WorkerPool::admit(JobStamp stamp, core::MonoTime deadline,
+                                       JobPriority priority, std::size_t peakBytes, Work work,
+                                       Finish finish) {
+    if (deadline <= core::monoNow()) {
+        return std::unexpected(timedOut);
+    }
+
+    auto job = std::make_shared<State::Job>(State::Job{
+        stamp, deadline, priority, std::move(work), std::move(finish),
+        std::make_shared<std::atomic_bool>(false), {}, {}});
+    auto weakState = std::weak_ptr(state_);
+    auto weakJob = std::weak_ptr(job);
+    RequestHandle handle([weakState, weakJob]() noexcept {
+        if (auto owner = weakState.lock()) {
+            if (auto current = weakJob.lock()) {
+                owner->cancel(current.get());
+            }
+        }
+    });
+    if (deadline != core::MonoTime::max()) {
+        auto timer = state_->loop.at(deadline, [weakState, weakJob] {
+            if (auto owner = weakState.lock()) {
+                if (auto current = weakJob.lock()) {
+                    owner->expire(current);
+                }
+            }
+        });
+        if (!timer) {
+            return std::unexpected(timer.error());
+        }
+        job->timer = std::move(*timer);
+    }
+
+    State::Jobs incoming;
+    incoming.push_back(job);
+    State::Jobs removed;
+    {
+        const std::scoped_lock lock(state_->mutex);
+        if (state_->stopping || state_->stale(*job)) {
+            return fail(ErrorCode::CORE_003, "Worker pool stopped or generation is stale");
+        }
+        const auto previous = std::ranges::find_if(state_->queued, [&](const auto& candidate) {
+            return candidate->stamp.key == stamp.key;
+        });
+        auto* replacement = previous != state_->queued.end() ? previous->get() : nullptr;
+        if (state_->full(*job, replacement)) {
+            return fail(ErrorCode::CORE_003, "Worker admission queue is full");
+        }
+
+        if (replacement) {
+            if (auto resized = replacement->reservation.resize(peakBytes); !resized) {
+                return std::unexpected(resized.error());
+            }
+            job->reservation = std::move(replacement->reservation);
+        } else {
+            auto reservation = state_->ledger.reserve(peakBytes);
+            if (!reservation) {
+                return std::unexpected(reservation.error());
+            }
+            job->reservation = std::move(*reservation);
+            if (state_->threads.size() < state_->cap &&
+                state_->threads.size() <= state_->queued.size() + state_->running.size()) {
+                try {
+                    state_->threads.emplace_back([state = state_.get()] { state->work(); });
+                } catch (const std::system_error& error) {
+                    if (state_->threads.empty()) {
+                        return fail(ErrorCode::CORE_003, "Could not start worker thread",
+                                    error.code().value());
+                    }
+                }
+            }
+        }
+        state_->cancelMatching([key = stamp.key](const State::Job& current) {
+            return current.stamp.key == key;
+        }, removed);
+        state_->queued.splice(state_->queued.end(), incoming);
+    }
+    state_->ready.notify_one();
+    return handle;
+}
+
+void WorkerPool::invalidate(JobKey key) noexcept {
+    State::Jobs removed;
+    const std::scoped_lock lock(state_->mutex);
+    state_->cancelMatching([key](const State::Job& job) { return job.stamp.key == key; }, removed);
+}
+
+void WorkerPool::stopAccepting() noexcept {
+    state_->stop();
+}
+
+std::size_t WorkerPool::workerCount() const noexcept {
+    const std::scoped_lock lock(state_->mutex);
+    return state_->threads.size();
+}
+
+} // namespace jgt::os

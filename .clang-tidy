@@ -1,0 +1,6 @@
+Checks: '-*,bugprone-*,performance-*,clang-analyzer-*,modernize-use-override,readability-identifier-naming'
+CheckOptions:
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.FunctionCase: camelBack
+  readability-identifier-naming.VariableCase: camelBack
+HeaderFilterRegex: '(.*/)?jgt/.*'

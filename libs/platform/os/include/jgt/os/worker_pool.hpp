@@ -1,0 +1,107 @@
+#pragma once
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+
+#include <jgt/os/event_loop.hpp>
+#include <jgt/os/memory_ledger.hpp>
+
+namespace jgt::os {
+
+enum class WorkerProfile { Lite, Balanced, Ultra };
+enum class JobPriority { Background, Interactive };
+
+struct JobKey {
+    std::uint64_t owner;
+    std::uint64_t operation;
+    bool operator==(const JobKey&) const = default;
+};
+
+struct JobStamp {
+    JobKey key;
+    std::uint64_t generation;
+};
+
+class CancellationToken {
+public:
+    bool stopRequested() const noexcept {
+        return stopped_->load(std::memory_order_relaxed) || core::monoNow() >= deadline_;
+    }
+
+private:
+    friend class WorkerPool;
+    CancellationToken(std::shared_ptr<std::atomic_bool> stopped, core::MonoTime deadline)
+        : stopped_(std::move(stopped)), deadline_(deadline) {}
+
+    std::shared_ptr<std::atomic_bool> stopped_;
+    core::MonoTime deadline_;
+};
+
+using RequestHandle = core::Subscription;
+
+template <class T>
+using Completion = std::move_only_function<void(Result<T>)>;
+
+class WorkerPool {
+public:
+    static constexpr std::size_t queueCapacity = 256;
+    static constexpr std::size_t interactiveReserve = 32;
+
+    // The loop must outlive the pool. Submit, cancellation and completion are main-thread only.
+    static Result<std::unique_ptr<WorkerPool>> create(EventLoop& loop, WorkerProfile profile,
+                                                       MemoryLedger ledger);
+    ~WorkerPool();
+
+    // A failed admission leaves any previous request for the key intact. Interactive callers
+    // retain rejected requests for explicit retry after backpressure clears.
+    template <class T>
+    Result<RequestHandle> submit(JobStamp stamp, core::MonoTime deadline, JobPriority priority,
+                                 std::size_t peakBytes,
+                                 std::move_only_function<Result<T>(CancellationToken)> work,
+                                 Completion<T> complete) {
+        if (!work || !complete) {
+            return fail(ErrorCode::CORE_003, "Missing worker or completion callback");
+        }
+        try {
+            auto result = std::make_shared<std::optional<Result<T>>>();
+            return admit(
+                stamp, deadline, priority, peakBytes,
+                [work = std::move(work), result](CancellationToken token) mutable {
+                    try {
+                        result->emplace(work(std::move(token)));
+                    } catch (const std::bad_alloc&) {
+                        result->emplace(fail(ErrorCode::CORE_003, "Worker could not allocate memory"));
+                    } catch (...) {
+                        result->emplace(fail(ErrorCode::CORE_001, "Worker callback failed"));
+                    }
+                },
+                [complete = std::move(complete), result](std::optional<Error> error) mutable {
+                    if (error) {
+                        complete(std::unexpected(*error));
+                    } else {
+                        complete(std::move(**result));
+                    }
+                });
+        } catch (const std::bad_alloc&) {
+            return fail(ErrorCode::CORE_003, "Could not allocate worker request");
+        }
+    }
+
+    void invalidate(JobKey key) noexcept;
+    void stopAccepting() noexcept;
+    std::size_t workerCount() const noexcept;
+
+private:
+    using Work = std::move_only_function<void(CancellationToken)>;
+    using Finish = std::move_only_function<void(std::optional<Error>)>;
+
+    struct State;
+    explicit WorkerPool(std::shared_ptr<State> state) : state_(std::move(state)) {}
+    Result<RequestHandle> admit(JobStamp stamp, core::MonoTime deadline, JobPriority priority,
+                                std::size_t peakBytes, Work work, Finish finish);
+    std::shared_ptr<State> state_;
+};
+
+} // namespace jgt::os

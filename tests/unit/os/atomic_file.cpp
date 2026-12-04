@@ -1,0 +1,119 @@
+#include <cerrno>
+#include <sys/stat.h>
+#include <thread>
+
+#include <jgt/os/atomic_file.hpp>
+
+#include "test_directory.hpp"
+
+using namespace jgt;
+using namespace jgt::os;
+using namespace jgt::test;
+namespace fs = std::filesystem;
+
+TEST_CASE("Atomic write replaces a private file and cleans up on failed rename", "[unit]") {
+    TempDirectory temp;
+    const auto path = temp.path / "config.json";
+    REQUIRE(atomicWrite(path, "old"));
+    REQUIRE(atomicWrite(path, "new"));
+    CHECK(readFileBounded(path, 64) == "new");
+    struct stat status {};
+    REQUIRE(::stat(path.c_str(), &status) == 0);
+    CHECK((status.st_mode & 0777) == 0600);
+
+    const auto blocked = temp.path / "directory";
+    REQUIRE(fs::create_directory(blocked));
+    const auto result = atomicWrite(blocked, "replacement");
+    REQUIRE_FALSE(result);
+    CHECK(result.error().outcome == ErrorOutcome::NotApplied);
+    CHECK(fs::is_directory(blocked));
+    CHECK(std::distance(fs::directory_iterator(temp.path), fs::directory_iterator()) == 2);
+}
+
+TEST_CASE("File lock excludes a second writer and releases on destruction", "[unit]") {
+    TempDirectory temp;
+    {
+        const auto first = FileLock::acquire(temp.path);
+        REQUIRE(first);
+        const auto second = FileLock::acquire(temp.path, false);
+        REQUIRE_FALSE(second);
+        CHECK(second.error().systemError == EWOULDBLOCK);
+    }
+    CHECK(FileLock::acquire(temp.path, false));
+    CHECK(fs::is_regular_file(temp.path / ".lock"));
+}
+
+TEST_CASE("A base hash guards config creation and replacement", "[unit]") {
+    TempDirectory temp;
+    const auto path = temp.path / "config.json";
+    REQUIRE(writeIfBaseHashMatches(path, "old", std::nullopt, 64));
+    const auto base = hashContent("old");
+    REQUIRE(base);
+    REQUIRE(writeIfBaseHashMatches(path, "new", *base, 64));
+    for (const auto& stale : {std::optional<ContentHash>{*base}, std::optional<ContentHash>{}}) {
+        const auto conflict = writeIfBaseHashMatches(path, "stale", stale, 64);
+        REQUIRE_FALSE(conflict);
+        CHECK(conflict.error().code == ErrorCode::CONFIG_004);
+        CHECK(conflict.error().outcome == ErrorOutcome::NotApplied);
+    }
+    CHECK(readFileBounded(path, 64) == "new");
+    REQUIRE(fs::remove(path));
+    const auto missing = writeIfBaseHashMatches(path, "stale", *base, 64);
+    REQUIRE_FALSE(missing);
+    CHECK(missing.error().code == ErrorCode::CONFIG_004);
+    CHECK_FALSE(fs::exists(path));
+}
+
+TEST_CASE("Concurrent commits from one base have a single winner", "[unit]") {
+    TempDirectory temp;
+    const auto path = temp.path / "config.json";
+    REQUIRE(atomicWrite(path, "old"));
+    const auto base = hashContent("old");
+    REQUIRE(base);
+
+    Result<void> first;
+    Result<void> second;
+    std::jthread a([&] { first = writeIfBaseHashMatches(path, "a", *base, 64); });
+    std::jthread b([&] { second = writeIfBaseHashMatches(path, "b", *base, 64); });
+    a.join();
+    b.join();
+    REQUIRE(first.has_value() != second.has_value());
+    CHECK((first ? second : first).error().code == ErrorCode::CONFIG_004);
+    CHECK(readFileBounded(path, 64) == (first ? "a" : "b"));
+}
+
+TEST_CASE("Backup rotation retains the five newest committed snapshots", "[unit]") {
+    TempDirectory temp;
+    REQUIRE(atomicWrite(temp.path / "last-known-good", "preserve"));
+    for (int revision = 1; revision <= 12; ++revision) {
+        REQUIRE(rotateBackups(temp.path, std::to_string(revision)));
+    }
+    for (int revision = 1; revision <= 12; ++revision) {
+        const auto path = temp.path / ("backup-" + std::to_string(revision));
+        if (revision <= 7) {
+            CHECK_FALSE(fs::exists(path));
+        } else {
+            CHECK(readFileBounded(path, 64) == std::to_string(revision));
+        }
+    }
+    CHECK(readFileBounded(temp.path / "last-known-good", 64) == "preserve");
+}
+
+TEST_CASE("Bounded reads preserve binary data and reject oversized or special files", "[unit]") {
+    TempDirectory temp;
+    const auto path = temp.path / "data";
+    const std::string data("a\0b", 3);
+    REQUIRE(atomicWrite(path, data));
+    CHECK(readFileBounded(path, data.size()) == data);
+    const auto oversized = readFileBounded(path, data.size() - 1);
+    REQUIRE_FALSE(oversized);
+    CHECK(oversized.error().systemError == EFBIG);
+    const auto fifo = temp.path / "fifo";
+    REQUIRE(::mkfifo(fifo.c_str(), 0600) == 0);
+    CHECK_FALSE(readFileBounded(fifo, 64));
+    const auto symlink = temp.path / "symlink";
+    fs::create_symlink(path, symlink);
+    CHECK_FALSE(readFileBounded(symlink, 64));
+    REQUIRE(atomicWrite(path, ""));
+    CHECK(readFileBounded(path, 0) == "");
+}

@@ -1,0 +1,8 @@
+if(NOT SYMBOL MATCHES "^[A-Za-z_][A-Za-z_0-9]*$")
+    message(FATAL_ERROR "Invalid shader symbol: ${SYMBOL}")
+endif()
+file(READ "${INPUT}" shader HEX)
+string(LENGTH "${shader}" hex_length)
+math(EXPR length "${hex_length} / 2")
+string(REGEX REPLACE "(..)" "'\\\\x\\1'," bytes "${shader}")
+file(WRITE "${OUTPUT}" "#pragma once\n#include <string_view>\n\nnamespace jgt::shaders {\ninline constexpr char ${SYMBOL}Bytes[] = {${bytes} '\\0'};\ninline constexpr std::string_view ${SYMBOL}{${SYMBOL}Bytes, ${length}};\n}\n")

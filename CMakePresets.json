@@ -1,0 +1,406 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 28,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "environment": {
+        "XDG_RUNTIME_DIR": ""
+      }
+    },
+    {
+      "name": "toolchain-gcc",
+      "hidden": true,
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++"
+      }
+    },
+    {
+      "name": "toolchain-clang",
+      "hidden": true,
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++"
+      }
+    },
+    {
+      "name": "mode-debug",
+      "hidden": true,
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "debug",
+      "inherits": [
+        "mode-debug",
+        "toolchain-gcc",
+        "base"
+      ]
+    },
+    {
+      "name": "debug-gcc",
+      "inherits": [
+        "mode-debug",
+        "toolchain-gcc",
+        "base"
+      ]
+    },
+    {
+      "name": "debug-clang",
+      "inherits": [
+        "mode-debug",
+        "toolchain-clang",
+        "base"
+      ]
+    },
+    {
+      "name": "mode-release",
+      "hidden": true,
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "release",
+      "inherits": [
+        "mode-release",
+        "toolchain-gcc",
+        "base"
+      ]
+    },
+    {
+      "name": "release-gcc",
+      "inherits": [
+        "mode-release",
+        "toolchain-gcc",
+        "base"
+      ]
+    },
+    {
+      "name": "release-clang",
+      "inherits": [
+        "mode-release",
+        "toolchain-clang",
+        "base"
+      ]
+    },
+    {
+      "name": "mode-relwithdebinfo",
+      "hidden": true,
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "relwithdebinfo",
+      "inherits": [
+        "mode-relwithdebinfo",
+        "toolchain-gcc",
+        "base"
+      ]
+    },
+    {
+      "name": "relwithdebinfo-gcc",
+      "inherits": [
+        "mode-relwithdebinfo",
+        "toolchain-gcc",
+        "base"
+      ]
+    },
+    {
+      "name": "relwithdebinfo-clang",
+      "inherits": [
+        "mode-relwithdebinfo",
+        "toolchain-clang",
+        "base"
+      ]
+    },
+    {
+      "name": "mode-asan-ubsan",
+      "hidden": true,
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "JGT_SANITIZERS": "address,undefined"
+      }
+    },
+    {
+      "name": "asan-ubsan",
+      "inherits": [
+        "mode-asan-ubsan",
+        "toolchain-clang",
+        "base"
+      ]
+    },
+    {
+      "name": "asan-ubsan-gcc",
+      "inherits": [
+        "mode-asan-ubsan",
+        "toolchain-gcc",
+        "base"
+      ]
+    },
+    {
+      "name": "asan-ubsan-clang",
+      "inherits": [
+        "mode-asan-ubsan",
+        "toolchain-clang",
+        "base"
+      ]
+    },
+    {
+      "name": "mode-tsan",
+      "hidden": true,
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "JGT_SANITIZERS": "thread"
+      }
+    },
+    {
+      "name": "tsan",
+      "inherits": [
+        "mode-tsan",
+        "toolchain-clang",
+        "base"
+      ]
+    },
+    {
+      "name": "tsan-gcc",
+      "inherits": [
+        "mode-tsan",
+        "toolchain-gcc",
+        "base"
+      ]
+    },
+    {
+      "name": "tsan-clang",
+      "inherits": [
+        "mode-tsan",
+        "toolchain-clang",
+        "base"
+      ]
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug"
+    },
+    {
+      "name": "debug-gcc",
+      "configurePreset": "debug-gcc"
+    },
+    {
+      "name": "debug-clang",
+      "configurePreset": "debug-clang"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "release-gcc",
+      "configurePreset": "release-gcc"
+    },
+    {
+      "name": "release-clang",
+      "configurePreset": "release-clang"
+    },
+    {
+      "name": "relwithdebinfo",
+      "configurePreset": "relwithdebinfo"
+    },
+    {
+      "name": "relwithdebinfo-gcc",
+      "configurePreset": "relwithdebinfo-gcc"
+    },
+    {
+      "name": "relwithdebinfo-clang",
+      "configurePreset": "relwithdebinfo-clang"
+    },
+    {
+      "name": "asan-ubsan",
+      "configurePreset": "asan-ubsan"
+    },
+    {
+      "name": "asan-ubsan-gcc",
+      "configurePreset": "asan-ubsan-gcc"
+    },
+    {
+      "name": "asan-ubsan-clang",
+      "configurePreset": "asan-ubsan-clang"
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan"
+    },
+    {
+      "name": "tsan-gcc",
+      "configurePreset": "tsan-gcc"
+    },
+    {
+      "name": "tsan-clang",
+      "configurePreset": "tsan-clang"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "debug-gcc",
+      "configurePreset": "debug-gcc",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "debug-clang",
+      "configurePreset": "debug-clang",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "release-gcc",
+      "configurePreset": "release-gcc",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "release-clang",
+      "configurePreset": "release-clang",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "relwithdebinfo",
+      "configurePreset": "relwithdebinfo",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "relwithdebinfo-gcc",
+      "configurePreset": "relwithdebinfo-gcc",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "relwithdebinfo-clang",
+      "configurePreset": "relwithdebinfo-clang",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "asan-ubsan",
+      "configurePreset": "asan-ubsan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "asan-ubsan-gcc",
+      "configurePreset": "asan-ubsan-gcc",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "asan-ubsan-clang",
+      "configurePreset": "asan-ubsan-clang",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "tsan-gcc",
+      "configurePreset": "tsan-gcc",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "tsan-clang",
+      "configurePreset": "tsan-clang",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    }
+  ]
+}

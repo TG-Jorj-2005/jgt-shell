@@ -1,0 +1,3 @@
+add_library(jgt_platform_api INTERFACE)
+target_include_directories(jgt_platform_api INTERFACE include)
+target_link_libraries(jgt_platform_api INTERFACE jgt_core)
