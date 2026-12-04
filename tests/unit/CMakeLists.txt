@@ -1,4 +1,5 @@
 include(Catch)
+find_package(Fontconfig REQUIRED)
 
 add_executable(jgt_unit_tests
     core/error_catalogue.cpp
@@ -12,9 +13,12 @@ add_executable(jgt_unit_tests
     ipc/ipc.cpp
     wayland/checks.cpp
     gles/batch.cpp
+    engine/scene.cpp
+    engine/text.cpp
 )
 target_link_libraries(jgt_unit_tests PRIVATE
-    jgt_core jgt_diagnostics jgt_platform_os jgt_config jgt_theme jgt_ipc jgt_platform_wayland jgt_render_gles Catch2::Catch2WithMain
+    jgt_core jgt_diagnostics jgt_platform_os jgt_config jgt_theme jgt_ipc jgt_platform_wayland
+    jgt_render_gles jgt_engine Catch2::Catch2WithMain Fontconfig::Fontconfig
 )
 target_include_directories(jgt_unit_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/libs/platform/wayland/src"
