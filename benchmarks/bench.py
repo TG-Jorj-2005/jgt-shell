@@ -55,6 +55,7 @@ SWAY_CONFIG = f"output {OUTPUT} resolution {WIDTH}x{HEIGHT} scale 1\n"
 APP_IDS = ("bench-a", "bench-b")
 SWITCH_INTERVAL = 0.25
 FRAME_QUERY_TIMEOUT = 0.05
+STARTUP_PRESENTATION_TIMEOUT = 5
 HOST_STALL_TIMEOUT = 5
 FRAME_REQUEST = re.compile(rb"wl_surface[@#]\d+\.frame\(new id wl_callback[@#](\d+)\)")
 FRAME_DONE = re.compile(rb"wl_callback[@#](\d+)\.done\(")
@@ -385,11 +386,12 @@ class Session:
 
     def spawn(self, command, name, env=None, *, directory=None, stdout=None, stderr=None):
         with ((directory or self.directory) / f"{name}.log").open("wb") as log:
+            started_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
             process = subprocess.Popen(command, env=self.env if env is None else env,
                                        stdin=subprocess.DEVNULL, stdout=stdout or log,
                                        stderr=stderr or log, start_new_session=True)
             self.processes.append(process)
-        return process
+        return process, started_ns
 
     def ipc(self, command):
         result = subprocess.run(command, env=self.env, stdin=subprocess.DEVNULL,
@@ -438,7 +440,7 @@ class Session:
         env.pop("SWAYSOCK", None)
         if headless and self.settings.get("niri_egl_vendor") == "mesa":
             env["__EGL_VENDOR_LIBRARY_FILENAMES"] = MESA_VENDOR
-        self.niri = self.spawn(["niri", "-c", str(config)], "compositor", env)
+        self.niri, _ = self.spawn(["niri", "-c", str(config)], "compositor", env)
         self.required.append(self.niri)
         wayland = self.wait_for(lambda: nested_socket(self.directory, "wayland-*"),
                                 "private Wayland socket")
@@ -489,7 +491,7 @@ class Session:
                 env["__EGL_VENDOR_LIBRARY_FILENAMES"] = MESA_VENDOR
         config = runtime / "sway.conf"
         config.write_text(SWAY_CONFIG)
-        compositor = self.spawn(["sway", "-c", str(config)], renderer, env)
+        compositor, _ = self.spawn(["sway", "-c", str(config)], renderer, env)
         try:
             wayland = wait_for(lambda: nested_socket(runtime, "wayland-*"),
                                "private Wayland socket", [compositor])
@@ -562,7 +564,7 @@ class Session:
         for index, app in enumerate(self.app_ids, 1):
             command = ["foot", "-c", "/dev/null", "--app-id", app, "--hold", "--",
                        sys.executable, "-c", script]
-            foot = self.spawn(command, f"foot-{index}", env, stderr=subprocess.PIPE if heartbeat else None)
+            foot, _ = self.spawn(command, f"foot-{index}", env, stderr=subprocess.PIPE if heartbeat else None)
             self.required.append(foot)
             if heartbeat:
                 threading.Thread(target=self.watch_frames, args=(foot,), daemon=True).start()
@@ -595,13 +597,15 @@ class Session:
             env.pop("__EGL_VENDOR_LIBRARY_DIRS", None)
         if self.args.target == "jgt":
             command = [str(self.args.target_binary), "--stats-on-exit"]
-            started = time.monotonic()
-            self.target = target = self.spawn(command, name, env, directory=self.target_directory)
-            deadline = started + 15
+            target, started_ns = self.spawn(command, name, env, directory=self.target_directory)
+            self.target = target
+            deadline = started_ns / 1e9 + 15
             while time.monotonic() < deadline and target.poll() is None:
                 self.check_host()
                 if select.select([notify], [], [], 0.05)[0] and b"READY=1" in notify.recv(4096).splitlines():
-                    return target, (time.monotonic() - started) * 1000
+                    ready_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+                    return target, {"startup_ms": (ready_ns - started_ns) / 1e6,
+                                    **measure_first_presentation(self.target_directory, started_ns, self.check_host)}
         else:
             env["QT_QPA_PLATFORM"] = "wayland"
             env["QSG_RHI_BACKEND"] = "opengl"
@@ -614,22 +618,22 @@ class Session:
                     for line in target.stdout:
                         self.qml_graphics.update(qml_gl_fields(line.decode(errors="replace").rstrip()))
                         if not ready_at and line.rstrip().endswith(b"JGT-QML-READY"):
-                            ready_at.append(time.monotonic())
+                            ready_at.append(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
                             ready.set()
 
-            started = time.monotonic()
             command = [str(self.args.target_binary), "--no-color", "--log-rules",
                        "qml.debug=true;qt.rhi.general=true;qt.scenegraph.general=true",
                        "--path", str(ROOT / "benchmarks/qml-subset/shell.qml")]
-            self.target = target = self.spawn(command, name, env, directory=self.target_directory,
-                                              stdout=subprocess.PIPE,
-                                              stderr=subprocess.STDOUT)
+            target, started_ns = self.spawn(command, name, env, directory=self.target_directory,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.target = target
             threading.Thread(target=read_stdout, daemon=True).start()
-            deadline = started + 15
+            deadline = started_ns / 1e9 + 15
             while time.monotonic() < deadline and target.poll() is None:
                 self.check_host()
                 if ready.wait(0.05):
-                    return target, (ready_at[0] - started) * 1000
+                    return target, {"startup_ms": (ready_at[0] - started_ns) / 1e6,
+                                    "first_presentation_ms": None, "first_presentation_error": "no shell IPC"}
         raise RuntimeError(f"target did not signal readiness (exit status {target.poll()})")
 
     def cleanup(self):
@@ -757,13 +761,13 @@ def read_exact(conn, size, deadline):
     return data
 
 
-def status_snapshot(directory):
+def status_snapshot(directory, timeout=FRAME_QUERY_TIMEOUT):
     started = time.monotonic()
-    deadline = started + FRAME_QUERY_TIMEOUT
+    deadline = started + timeout
     status, error = None, None
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(FRAME_QUERY_TIMEOUT)
+            conn.settimeout(timeout)
             conn.connect(str(directory / "jgt-shell/ipc.sock"))
             for request_id, method, params in ((1, "hello", {"min": 1, "max": 1}), (2, "status", {})):
                 data = json_line({"id": request_id, "method": method, "params": params}).rstrip(b"\n")
@@ -787,6 +791,29 @@ def status_snapshot(directory):
         error = "invalid or unavailable status reply"
     finished = time.monotonic()
     return status if error is None else None, finished, (finished - started) * 1000, error
+
+
+def measure_first_presentation(directory, started_ns, monitor):
+    deadline = time.monotonic() + STARTUP_PRESENTATION_TIMEOUT
+    while True:
+        monitor()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {"first_presentation_ms": None,
+                    "first_presentation_error": "first presentation was not reported within 5 s"}
+        status, _, _, _ = status_snapshot(directory, timeout=min(remaining, FRAME_QUERY_TIMEOUT))
+        startup = (status or {}).get("startup")
+        sample = startup.get("first_presentation") if isinstance(startup, dict) else None
+        if sample is not None:
+            if isinstance(sample, dict):
+                clock, ns, proxy = (sample.get(key) for key in ("clock_id", "ns", "proxy"))
+                if type(clock) is int and clock != time.CLOCK_MONOTONIC:
+                    return {"first_presentation_ms": None,
+                            "first_presentation_error": f"presentation clock {clock} is not CLOCK_MONOTONIC"}
+                if type(clock) is int and type(ns) is int and ns >= started_ns and type(proxy) is bool:
+                    return {"first_presentation_ms": (ns - started_ns) / 1e6, "first_presentation_proxy": proxy}
+            return {"first_presentation_ms": None, "first_presentation_error": "invalid first presentation sample"}
+        sleep_until(min(deadline, time.monotonic() + FRAME_QUERY_TIMEOUT))
 
 
 def frame_snapshot(directory):
@@ -951,7 +978,7 @@ def measure_cold(session, candidates, target_identity, record):
         record["cold_start"] = cold_eviction(candidates, target_identity)
         target, startup = session.start_target(notify, overrides, name="target-cold")
     validate_process_binary(PROC / str(target.pid), session.args.target_binary)
-    record["cold_start"]["startup_ms"] = startup
+    record["cold_start"].update(startup)
 
 
 def run_once(args, record, session):
@@ -964,7 +991,8 @@ def run_once(args, record, session):
             baseline = memory_sample(session.niri.pid)["main"]
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
             notify.bind(str(session.target_directory / "notify"))
-            target, record["startup_ms"] = session.start_target(notify)
+            target, startup = session.start_target(notify)
+        record.update(startup)
         record["ready"] = True
         native = args.target == "jgt"
         maps = PROC / str(target.pid) / "maps"
@@ -1019,11 +1047,13 @@ def run_once(args, record, session):
 
 
 def scalar_metrics(run):
-    result = {key: run[key] for key in ("startup_ms", "exit_code") if key in run}
+    result = {key: run[key] for key in ("startup_ms", "first_presentation_ms", "exit_code") if key in run}
     if "cold_start" in run:
         probe = run["cold_start"]
-        metric = "cold_start.startup_ms" if probe.get("target_binary_evicted") is True else "fresh_xdg_start.startup_ms"
-        result[metric] = probe.get("startup_ms")
+        prefix = "cold_start" if probe.get("target_binary_evicted") is True else "fresh_xdg_start"
+        result[f"{prefix}.startup_ms"] = probe.get("startup_ms")
+        if "first_presentation_ms" in probe:
+            result[f"{prefix}.first_presentation_ms"] = probe["first_presentation_ms"]
     for scope in ("main", "tree", "niri", "target_tree_plus_niri", "niri_baseline_without_target",
                   "target_tree_plus_niri_delta"):
         result.update({f"{scope}.{name}": value
@@ -1034,7 +1064,7 @@ def scalar_metrics(run):
     result.update({f"interaction.{name}": value for name, value in run.get("interaction", {}).items()
                    if isinstance(value, (int, float)) or value is None})
     for name, value in (run.get("frame_stats") or {}).items():
-        if name in ("graphics_stack", "memory_attribution", "egl_selection"):
+        if name in ("graphics_stack", "memory_attribution", "egl_selection", "startup"):
             continue
         if isinstance(value, dict):
             result.update({f"frames.{name}.{stat}": metric for stat, metric in value.items()
@@ -1050,7 +1080,11 @@ def run_order(records):
     keys = ("global_run", "target", "egl_vendor", "sample", "attempt", "started_at", "finished_at", "status",
             "pair", "session_id", "target_policy", "compositor_policy", "graphics_stack",
             "egl_vendor_decision", "measurement_scope")
-    return [{key: run.get(key) for key in keys} for run in records if "global_run" in run]
+    cold_keys = ("label", "target_binary_evicted", "first_presentation_ms", "first_presentation_proxy",
+                 "first_presentation_error")
+    return [dict({key: run.get(key) for key in keys},
+                 cold_start={key: run["cold_start"].get(key) for key in cold_keys} if "cold_start" in run else None)
+            for run in records if "global_run" in run]
 
 
 def order_table(order):
@@ -1305,6 +1339,7 @@ def test_attribution():
 
 
 def test_gate():
+    from io import BytesIO
     from unittest.mock import Mock, patch
 
     slots = list(variant_samples(GATE_RUNS, interleaved=True))
@@ -1431,7 +1466,7 @@ def test_gate():
         child = Mock(pid=99, **{"poll.return_value": None})
         tree = {"nodes": [{"pid": 99, "id": 7}], "floating_nodes": []}
         output = {"winit": {"logical": {"width": 1920, "height": 1080, "scale": 1}}}
-        with patch.object(session, "spawn", return_value=child) as spawn, \
+        with patch.object(session, "spawn", return_value=(child, 0)) as spawn, \
                 patch.object(session, "ipc", side_effect=map(json.dumps, (tree, [{"success": True}], output))), \
                 patch.object(session, "wait_for", side_effect=lambda check, _: check()), \
                 patch(__name__ + ".nested_socket", side_effect=(runtime / "wayland-1", runtime / "niri.1.sock")):
@@ -1443,13 +1478,13 @@ def test_gate():
         assert session.env["NIRI_SOCKET"] == str(runtime / "niri.1.sock")
         assert "__EGL_VENDOR_LIBRARY_FILENAMES" not in session.env
         session.settings["niri_egl_vendor"] = "system"
-        with patch.object(session, "spawn", return_value=child) as spawn, \
+        with patch.object(session, "spawn", return_value=(child, 0)) as spawn, \
                 patch.object(session, "ipc", side_effect=map(json.dumps, (tree, [{"success": True}], output))), \
                 patch.object(session, "wait_for", side_effect=lambda check, _: check()), \
                 patch(__name__ + ".nested_socket", side_effect=(runtime / "wayland-1", runtime / "niri.1.sock")):
             session.start_niri(host, headless=True)
         assert "__EGL_VENDOR_LIBRARY_FILENAMES" not in spawn.call_args.args[2]
-        with patch.object(session, "spawn", return_value=child) as spawn, \
+        with patch.object(session, "spawn", return_value=(child, 0)) as spawn, \
                 patch.object(session, "ipc", return_value=json.dumps([
                     {"name": OUTPUT, "current_mode": {"width": WIDTH, "height": HEIGHT}, "scale": 1}])), \
                 patch(__name__ + ".nested_socket", side_effect=(host, host.with_name("sway-ipc.test.sock"))):
@@ -1462,18 +1497,75 @@ def test_gate():
         config = session.target_directory / "config/jgt-shell/config.json"
         assert json.loads(config.read_text())["graphics"]["eglVendor"] == "auto"
         notify = Mock(**{"getsockname.return_value": "/fixture/notify", "recv.return_value": b"READY=1"})
-        with patch.object(session, "spawn", return_value=child) as spawn, \
-                patch("select.select", return_value=([notify], [], [])):
-            session.start_target(notify)
-        assert "__EGL_VENDOR_LIBRARY_FILENAMES" not in spawn.call_args.args[2]
+        spawn_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        with patch("time.clock_gettime_ns", return_value=spawn_ns) as clock, \
+                patch("subprocess.Popen", return_value=child) as popen, \
+                patch("select.select", return_value=([notify], [], [])), \
+                patch(__name__ + ".status_snapshot", return_value=(
+                    {"startup": {"first_presentation": {"clock_id": time.CLOCK_MONOTONIC,
+                                                        "ns": spawn_ns + 15_000_000, "proxy": False}}},
+                    0, 0, None)):
+            calls = Mock()
+            calls.attach_mock(clock, "clock")
+            calls.attach_mock(popen, "popen")
+            process, startup = session.start_target(notify)
+        assert clock.call_args.args == (time.CLOCK_MONOTONIC,)
+        assert [call[0] for call in calls.mock_calls] == ["clock", "popen", "clock"]
+        assert process is child and startup == {"startup_ms": 0, "first_presentation_ms": 15,
+                                               "first_presentation_proxy": False}
+        assert "__EGL_VENDOR_LIBRARY_FILENAMES" not in popen.call_args.kwargs["env"]
         for policy in ("system", "mesa"):
             target.egl_vendor = policy
             with patch.object(session, "ipc"):
                 session.begin_target_run(target, 2 if policy == "system" else 3)
-            with patch.object(session, "spawn", return_value=child) as spawn, \
-                    patch("select.select", return_value=([notify], [], [])):
+            with patch.object(session, "spawn", return_value=(child, spawn_ns)) as spawn, \
+                    patch("select.select", return_value=([notify], [], [])), \
+                    patch(__name__ + ".measure_first_presentation", return_value={}):
                 session.start_target(notify)
             assert ("__EGL_VENDOR_LIBRARY_FILENAMES" in spawn.call_args.args[2]) == (policy == "mesa")
+
+        target.target = "qml"
+        child.stdout = BytesIO(b"JGT-QML-READY\n")
+        with patch.object(session, "ipc"):
+            session.begin_target_run(target, 4)
+        with patch.object(session, "spawn", return_value=(child, time.clock_gettime_ns(time.CLOCK_MONOTONIC))), \
+                patch(__name__ + ".status_snapshot") as status:
+            process, startup = session.start_target(notify)
+        assert process is child and startup["startup_ms"] >= 0
+        assert startup["first_presentation_ms"] is None and startup["first_presentation_error"] == "no shell IPC"
+        status.assert_not_called()
+
+
+def test_startup_presentation():
+    from unittest.mock import patch
+
+    def snapshot(sample):
+        return {"startup": {"first_presentation": sample}}, 0, 0, None
+
+    directory = Path("/fixture")
+    started = 1_000_000_000
+    sample = {"clock_id": time.CLOCK_MONOTONIC, "ns": started + 20_000_000, "proxy": False}
+    with patch(__name__ + ".status_snapshot", side_effect=[snapshot(None), snapshot(sample)]) as status, \
+            patch(__name__ + ".sleep_until"):
+        assert measure_first_presentation(directory, started, lambda: None) == {
+            "first_presentation_ms": 20, "first_presentation_proxy": False}
+        assert status.call_count == 2
+    for fields, expected in (
+        ({"proxy": True}, {"first_presentation_ms": 20, "first_presentation_proxy": True}),
+        ({"clock_id": time.CLOCK_REALTIME}, {"first_presentation_ms": None,
+                                            "first_presentation_error": "presentation clock 0 is not CLOCK_MONOTONIC"}),
+        ({"ns": started - 1}, {"first_presentation_ms": None,
+                              "first_presentation_error": "invalid first presentation sample"}),
+    ):
+        with patch(__name__ + ".status_snapshot", return_value=snapshot({**sample, **fields})):
+            assert measure_first_presentation(directory, started, lambda: None) == expected
+
+    with patch(__name__ + ".status_snapshot", return_value=snapshot(None)) as status, \
+            patch("time.monotonic", side_effect=(10, 14.99, 14.99, 15)), patch(__name__ + ".sleep_until") as sleep:
+        assert measure_first_presentation(directory, started, lambda: None) == {
+            "first_presentation_ms": None, "first_presentation_error": "first presentation was not reported within 5 s"}
+        assert 0 < status.call_args.kwargs["timeout"] < FRAME_QUERY_TIMEOUT
+        sleep.assert_called_once_with(15)
 
 
 def test_memory_sampling():
@@ -1531,10 +1623,10 @@ def self_test():
     assert switches["cpu_ms_per_switch"] == 4
     assert switches["frames_per_switch"] == 2
     assert switches["ipc_reply_ms"] == 310 and switches["ipc_errors"] == 1
-    records = [{"target": "jgt", "status": "ok", "startup_ms": value,
+    records = [{"target": "jgt", "status": "ok", "startup_ms": value, "first_presentation_ms": value + 5,
                 "memory": {"attribution": attribution}} for value in (10, 30)]
-    records[0]["cold_start"] = {"startup_ms": 8, "target_binary_evicted": True}
-    records[1]["cold_start"] = {"startup_ms": 25, "target_binary_evicted": False}
+    records[0]["cold_start"] = {"startup_ms": 8, "first_presentation_ms": 10, "target_binary_evicted": True}
+    records[1]["cold_start"] = {"startup_ms": 25, "first_presentation_ms": 28, "target_binary_evicted": False}
     invalid = {"run": 2, "sample": 2, "attempt": 1, "target": "jgt", "startup_ms": 500,
                "status": "invalid-host-locked", "error": "no nested Wayland frame callback for 5 s"}
     summary = summarize([*records, invalid], {"compositor": "nested-niri", "renderer": "niri",
@@ -1549,8 +1641,11 @@ def self_test():
         rendered = read(path / "summary.md")
         assert invalid["status"] in rendered and "| stacks | 27 | 7 | 10 | 8 | 2 |" in rendered
         assert COLD_LABEL in rendered and FRESH_XDG_LABEL in rendered
+        assert "| first_presentation_ms | 25 | 15 | 35 | 2 |" in rendered
         assert "| cold_start.startup_ms | 8 | 8 | 8 | 1 |" in rendered
+        assert "| cold_start.first_presentation_ms | 10 | 10 | 10 | 1 |" in rendered
         assert "| fresh_xdg_start.startup_ms | 25 | 25 | 25 | 1 |" in rendered
+        assert "| fresh_xdg_start.first_presentation_ms | 28 | 28 | 28 | 1 |" in rendered
         dev = path / "dev"
         sysfs = path / "sys"
         fake_chars = sysfs / "dev/char"
@@ -1595,6 +1690,8 @@ def self_test():
     print("PASS statistics, invalid-run summary, and render-node selection")
     test_gate()
     print("PASS ABBA schedule, settled and tick sampling, cold mapping filter, contamination retries, and niri isolation")
+    test_startup_presentation()
+    print("PASS first-presentation polling, clock checks, proxies, and deadline")
     test_memory_sampling()
     print("PASS 0/30/60 s memory medians and private-file exclusion")
     server = FakeNiri(OUTPUT, WIDTH, HEIGHT, APP_IDS)

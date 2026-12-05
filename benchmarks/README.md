@@ -167,10 +167,20 @@ python3 benchmarks/gate.py build/bench/g4-niri-product/summary.json
   and the residual resident bytes. Linux may mask residency for files the
   runner lacks permission to inspect, which conservatively counts those
   pages as resident.
-- A spawn-to-READY sample is a VERIFIED cold start when the JGT executable
+- A startup probe is a VERIFIED cold start when the JGT executable
   has zero observed resident bytes after the advice. Shared or still-resident
   libraries may remain warm. Other samples are labelled “fresh-XDG start,
   page cache not evicted” and have their own timing distribution.
+- `startup_ms` measures launch to READY. The benchmark timestamps the launch
+  immediately before spawning and polls JGT status for up to 5 s after READY.
+  `first_presentation_ms` measures launch to the latest first presentation of
+  the initial bars, docks and wallpapers. A view closed before presenting is
+  excluded. The same metrics are recorded for the cold probe. JGT records a
+  marked frame-callback proxy when the compositor lacks `wp_presentation`.
+  The benchmark reports the endpoint as unavailable if the timestamp uses a
+  clock other than `CLOCK_MONOTONIC` or the target has no shell IPC (QML).
+  The Phase 3 startup check requires six VERIFIED cold samples with actual
+  presentation timestamps and a median below 500 ms.
 - A separate main-process smaps snapshot groups RSS, PSS, private clean plus
   dirty, anonymous and swap by mapping type. The variant table reports the
   median per category in KiB. Each top-25 entry is one mapping, ranked by PSS.

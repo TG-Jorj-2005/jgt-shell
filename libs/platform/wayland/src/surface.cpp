@@ -1,6 +1,7 @@
 #include "internal.hpp"
 
 #include <cerrno>
+#include <ctime>
 #include <fcntl.h>
 #include <limits>
 #include <sys/mman.h>
@@ -211,6 +212,13 @@ void Surface::frameDone(std::uint32_t time) {
     frame.reset();
     ++state.frames;
     state.lastFrameTimeMs = time;
+    if (state.frames == 1) {
+        timespec stamp{};
+        if (clock_gettime(CLOCK_MONOTONIC, &stamp) == 0) {
+            state.firstFrameMonotonicNs = static_cast<std::uint64_t>(stamp.tv_sec) * 1'000'000'000 +
+                static_cast<std::uint64_t>(stamp.tv_nsec);
+        }
+    }
     changed = true;
 }
 
@@ -224,6 +232,9 @@ void Surface::feedbackPresented(struct wp_presentation_feedback* object, std::ui
     }
     state.lastPresentation = PresentationSample{*connection.caps.presentationClock, combine(secHi, secLo),
         nsec, refresh, combine(seqHi, seqLo), flags};
+    if (!state.firstPresentation) {
+        state.firstPresentation = state.lastPresentation;
+    }
     ++state.presented;
     changed = true;
 }
@@ -239,10 +250,7 @@ bool Surface::canSubmit() const noexcept {
            state.pixels.width > 0 && state.pixels.height > 0;
 }
 
-Result<void> Surface::arm(std::uint64_t generation, bool solid) try {
-    if (generation != state.generation || !canSubmit()) {
-        return invalid("Wayland surface is stale or not ready to submit");
-    }
+Result<void> Surface::requestFeedback() {
     if (connection.caps.presentation && connection.caps.presentationClock && feedback.size() < 8) {
         Handle<struct wp_presentation_feedback> sample(
             wp_presentation_feedback(connection.presentation.get(), native.get()));
@@ -251,6 +259,16 @@ Result<void> Surface::arm(std::uint64_t generation, bool solid) try {
         }
         auto* key = sample.get();
         feedback.emplace(key, std::move(sample));
+    }
+    return {};
+}
+
+Result<void> Surface::arm(std::uint64_t generation, bool solid) try {
+    if (generation != state.generation || !canSubmit()) {
+        return invalid("Wayland surface is stale or not ready to submit");
+    }
+    if (auto feedbackRequest = requestFeedback(); !feedbackRequest) {
+        return feedbackRequest;
     }
     frame.reset(wl_surface_frame(native.get()));
     if (!frame || wl_callback_add_listener(frame.get(), &frameListener, this) < 0) {
@@ -346,6 +364,11 @@ Result<void> Surface::commitRetainedShm(std::uint64_t generation) {
         }
     }
     surface.dirty = false;
+    // This commit supersedes the previous one, whose feedback the compositor then discards.
+    // Request feedback for it too, so a static buffer still reports its first presentation.
+    if (auto feedbackRequest = surface.requestFeedback(); !feedbackRequest) {
+        return feedbackRequest;
+    }
     wl_surface_commit(surface.native.get());
     return {};
 }

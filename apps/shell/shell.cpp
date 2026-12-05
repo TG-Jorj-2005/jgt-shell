@@ -10,6 +10,7 @@
 #include <cstring>
 #include <ctime>
 #include <iostream>
+#include <limits>
 #include <list>
 #include <type_traits>
 
@@ -43,6 +44,7 @@ using WallClock = system_clock;
 constexpr std::size_t mib = 1024 * 1024;
 constexpr std::size_t maxOutputNameBytes = 255;
 constexpr auto barKeyboardIdle = seconds(10);
+constexpr auto barKeyboardCooldown = seconds(30);
 constexpr int barFocusBurst = 8;
 constexpr auto barFocusRefill = seconds(2);
 
@@ -180,6 +182,10 @@ struct Output {
     View popup;
     bool closePopup = false;
 
+    std::array<const wayland::Surface*, 3> startupSurfaces() const {
+        return {bar.surface.get(), dock.surface.get(), background.surface.get()};
+    }
+
     Result<void> setBarKeyboardMode(wayland::KeyboardMode mode) {
         auto& surface = static_cast<wayland::LayerSurface&>(*bar.surface);
         if (auto changed = surface.setKeyboardMode(mode); !changed) {
@@ -191,6 +197,11 @@ struct Output {
 };
 
 struct Stats {
+    struct StartupSample {
+        std::uint32_t clockId;
+        std::uint64_t ns;
+    };
+
     std::uint64_t framesRendered = 0;
     std::uint64_t drawCalls = 0;
     std::size_t textureBytes = 0;
@@ -205,6 +216,43 @@ struct Stats {
     bool mallocTrimReleased = false;
     FrameSamples frameCpu;
     FrameSamples presentedIntervals;
+    std::vector<const wayland::Surface*> startupPending; // Initial surfaces only, removed before destruction.
+    std::optional<StartupSample> startupLatest;
+    std::size_t startupViews = 0;
+    bool startupProxy = false;
+
+    ipc::Json startupJson() const {
+        ipc::Json sample = nullptr;
+        if (startupPending.empty() && startupLatest) {
+            sample = {{"clock_id", startupLatest->clockId}, {"ns", startupLatest->ns},
+                      {"views", startupViews}, {"proxy", startupProxy}};
+        }
+        return {{"first_presentation", std::move(sample)}};
+    }
+
+    void updateStartup(const wayland::Surface* removed = nullptr) {
+        std::erase_if(startupPending, [&](const wayland::Surface* surface) {
+            const auto& state = surface->current();
+            std::optional<StartupSample> sample;
+            if (startupProxy && state.firstFrameMonotonicNs) {
+                sample = StartupSample{CLOCK_MONOTONIC, *state.firstFrameMonotonicNs};
+            } else if (!startupProxy && state.firstPresentation) {
+                const auto& first = *state.firstPresentation;
+                constexpr auto nsPerSecond = 1'000'000'000;
+                if (first.seconds <= (std::numeric_limits<std::uint64_t>::max() - first.nanoseconds) / nsPerSecond) {
+                    sample = StartupSample{first.clockId, first.seconds * nsPerSecond + first.nanoseconds};
+                }
+            }
+            if (!sample || (startupLatest && sample->clockId != startupLatest->clockId)) {
+                return state.closed || surface == removed;
+            }
+            if (!startupLatest || sample->ns > startupLatest->ns) {
+                startupLatest = sample;
+            }
+            ++startupViews;
+            return true;
+        });
+    }
 
     ipc::Json json() const {
         const auto trim = lastMallocTrim ? ipc::Json{
@@ -218,6 +266,7 @@ struct Stats {
 
     ipc::Json exitJson(bool hasPresentation) const {
         auto result = json();
+        result["startup"] = startupJson();
         result["frame_cpu_us"] = frameCpu.json(true);
         result["frames_skipped_idle"] = framesSkippedIdle;
         result["wallpaper_buffer_released"] = wallpaperBufferReleased;
@@ -276,6 +325,7 @@ private:
     void handleBarKey(SceneRoot&, const wayland::InputEvent&);
     Result<ipc::Json> focusBar(const ipc::Json&);
     Result<void> armBarKeyboardTimeout();
+    void expireBarKeyboard(core::MonoTime now);
     void leaveBarKeyboard();
     void intent(Output&, desktop::Intent);
     void togglePopup(Output&);
@@ -332,6 +382,9 @@ private:
     core::TimerHandle barKeyboardTimer_;
     core::TokenBucket barFocusBudget_{barFocusBurst, barFocusRefill, core::monoNow()};
     Output* keyboardBar_ = nullptr; // Borrows the active entry in outputs_.
+    core::MonoTime barKeyboardDeadline_{};
+    std::optional<core::MonoTime> barKeyboardCooldownUntil_;
+    bool barKeyboardReceivedKey_ = false;
     // Set by the first wl_keyboard.enter of the current bar keyboard session. A leave or key
     // read before it belongs to the previous session on the same surface (the compositor sends
     // that leave after we drop to None, possibly after a new bar.focus) and must not end this one.
@@ -437,6 +490,16 @@ Result<void> Shell::startIpc() {
 }
 
 Result<ipc::Json> Shell::focusBar(const ipc::Json& params) {
+    const auto now = core::monoNow();
+    if (keyboardBar_ && now >= barKeyboardDeadline_) {
+        expireBarKeyboard(now);
+        if (failure_) {
+            return std::unexpected(*failure_);
+        }
+    }
+    if (barKeyboardCooldownUntil_ && now < *barKeyboardCooldownUntil_) {
+        return fail(ErrorCode::IPC_002, "bar.focus cooling down after an unattended session");
+    }
     const auto name = params.empty() ? std::string_view{} : params["output"].get_ref<const std::string&>();
     auto output = std::ranges::find_if(outputs_, [&](const Output& candidate) {
         return candidate.bar.mapped() && (name.empty() || candidate.identity.name == name);
@@ -448,7 +511,7 @@ Result<ipc::Json> Shell::focusBar(const ipc::Json& params) {
         return ipc::Json{{"output", output->identity.name}};
     }
     auto budget = barFocusBudget_;
-    if (!budget.tryConsume(core::monoNow())) {
+    if (!budget.tryConsume(now)) {
         return fail(ErrorCode::IPC_002, "bar.focus rate limit exceeded");
     }
     if (keyboardBar_) {
@@ -456,6 +519,9 @@ Result<ipc::Json> Shell::focusBar(const ipc::Json& params) {
         if (failure_) {
             return std::unexpected(*failure_);
         }
+    } else {
+        barKeyboardDeadline_ = now + barKeyboardIdle;
+        barKeyboardReceivedKey_ = false;
     }
     if (auto armed = armBarKeyboardTimeout(); !armed) {
         return std::unexpected(armed.error());
@@ -471,12 +537,19 @@ Result<ipc::Json> Shell::focusBar(const ipc::Json& params) {
 }
 
 Result<void> Shell::armBarKeyboardTimeout() {
-    auto timer = loop_.after(barKeyboardIdle, [this] { leaveBarKeyboard(); });
+    auto timer = loop_.at(barKeyboardDeadline_, [this] { expireBarKeyboard(core::monoNow()); });
     if (!timer) {
         return std::unexpected(timer.error());
     }
     barKeyboardTimer_ = std::move(*timer);
     return {};
+}
+
+void Shell::expireBarKeyboard(core::MonoTime now) {
+    if (!barKeyboardReceivedKey_) {
+        barKeyboardCooldownUntil_ = now + barKeyboardCooldown;
+    }
+    leaveBarKeyboard();
 }
 
 void Shell::leaveBarKeyboard() {
@@ -528,7 +601,11 @@ ipc::Json Shell::status() const {
     }
     const auto niriStatus = compositor_ ? compositor_->status().snapshot().value : nullptr;
     const auto link = niriStatus ? niriStatus->link : CompositorLink::Unavailable;
+    const auto cooldown = barKeyboardCooldownUntil_
+        ? std::max(milliseconds::zero(), ceil<milliseconds>(*barKeyboardCooldownUntil_ - core::monoNow()))
+        : milliseconds::zero();
     return {{"ready", ready_}, {"outputs", outputs_.size()}, {"output_details", std::move(details)},
+        {"startup", stats_.startupJson()}, {"bar_focus_cooldown_ms", cooldown.count()},
         {"compositor_available", static_cast<bool>(snapshot_)}, {"safe_mode", options_.safeMode},
         {"lite", lite_}, {"render", stats_.json()}, {"graphics_stack", graphicsStack()},
         {"graphics_health", graphicsHealth()}, {"egl_selection", vendorSelection()},
@@ -679,6 +756,7 @@ Result<void> Shell::run() {
     tick();
     const auto dispatched = failure_ ? Result<void>{std::unexpected(*failure_)} : display_->run();
     if (options_.stats) {
+        stats_.updateStartup();
         const auto caps = display_->capabilities().snapshot().value;
         auto stats = stats_.exitJson(caps && caps->presentation);
         stats["graphics_stack"] = graphicsStack();
@@ -798,6 +876,11 @@ void Shell::detach(View& view) {
 void Shell::removeOutput(Output& output) {
     if (keyboardBar_ == &output) {
         leaveBarKeyboard();
+    }
+    for (const auto* surface : output.startupSurfaces()) {
+        if (surface) {
+            stats_.updateStartup(surface);
+        }
     }
     output.background.decode.cancel();
     detach(output.popup);
@@ -959,6 +1042,8 @@ void Shell::handleBarKey(SceneRoot& scene, const wayland::InputEvent& event) {
     if (activationKey && handled) {
         leaveBarKeyboard();
     } else if (!event.repeated) {
+        barKeyboardReceivedKey_ = true;
+        barKeyboardDeadline_ = core::monoNow() + barKeyboardIdle;
         if (auto armed = armBarKeyboardTimeout(); !armed) {
             leaveBarKeyboard();
             log(ModuleId::Platform, armed.error().code);
@@ -1530,7 +1615,19 @@ void Shell::ready() {
         return output.bar.submitted &&
                (output.background.settledGeneration != 0 || output.background.budgetBlocked);
     });
-    if (ready_ && std::getenv("NOTIFY_SOCKET")) {
+    if (!ready_) {
+        return;
+    }
+    const auto caps = display_->capabilities().snapshot().value;
+    stats_.startupProxy = !caps || !caps->presentation;
+    for (const auto& output : outputs_) {
+        for (const auto* surface : output.startupSurfaces()) {
+            if (surface) {
+                stats_.startupPending.push_back(surface);
+            }
+        }
+    }
+    if (std::getenv("NOTIFY_SOCKET")) {
         if (sd_notify(0, "READY=1") < 0) {
             log(ModuleId::Core, ErrorCode::CORE_003);
         }
@@ -1651,6 +1748,7 @@ void Shell::pump() {
         }
     }
     ready();
+    stats_.updateStartup();
     scheduleMemoryTrim();
     scheduleConfigPromotion();
     if (options_.frameLimit && stats_.framesRendered >= *options_.frameLimit && !frameExit_) {

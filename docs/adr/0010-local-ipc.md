@@ -22,7 +22,8 @@ Evidence: `peer-codex-qml-audit.md`, IPC contract. `DECISIONS.md` §§2, 5.
 - Start every connection with `hello {min, max}`. The server answers with the chosen version, or `JGT-IPC-003` (incompatible).
 - Limits: ≤ 16 connections, ≤ 8 in-flight requests per connection, a 2 s partial-frame deadline, a 30 s idle timeout, and disconnection when unread output exceeds 1 MiB. Event subscriptions use a 256-event queue with drop-oldest and an `overflow` marker. Doctor queries stay responsive while another client is stalled.
 - Classify methods as `query`, `action` or `sensitive` (session, power, lock, config apply, extension enable). One `ActionPolicy` checks UI, IPC and keybinding paths against the same rules: Safe Mode restrictions, confirmation and rate limits.
-- For `bar.focus`, enforce a shell-wide token bucket on the monotonic clock with capacity eight and one token refilled every two seconds. A new keyboard session or output switch consumes one token. A request on the active bar returns its output name without consuming a token or resetting the 10-second timer. Real key input can reset that timer. An exhausted bucket returns `JGT-IPC-002` with a short `error.message` and preserves the focus state.
+- For `bar.focus`, enforce a shell-wide token bucket on the monotonic clock with capacity eight and one token refilled every two seconds. A new keyboard session or output switch consumes one token. A request on the active bar returns its output name and consumes zero tokens. Both same-bar requests and output switches preserve the session's 10-second deadline and key history. Only a non-repeat key event extends the deadline. An exhausted bucket returns `JGT-IPC-002` and preserves the focus state.
+- An idle timeout in a session that received zero key input starts a 30-second monotonic cooldown. Escape, activation and an outside press release focus without a cooldown. During the cooldown `bar.focus` returns `JGT-IPC-002` with the message `bar.focus cooling down after an unattended session`. The top-level `status.bar_focus_cooldown_ms` reports the remaining time or zero.
 - Errors: `JGT-IPC-001` timeout, `-002` rejected by policy, `-003` incompatible version, `-004` malformed or oversized frame, `-005` connection or in-flight limit. `jgtctl` exits 4 when the shell is not running, 5 on IPC failure and 6 on a policy rejection.
 - OPEN. Freeze the response and error schema before exposing the v1 contract.
 
@@ -39,13 +40,13 @@ Length framing permits early rejection and incremental reading. It requires a de
 
 - **Positive.** The protocol has an explicit local peer boundary and a small dispatch surface.
 - **Negative.** Same-UID clients retain meaningful session access. Method authorisation, limits and versioning remain ongoing obligations.
-- Same-UID clients already have compositor control through niri IPC. The `bar.focus` bounds limit request flooding and indefinite renewal of exclusive focus.
+- Through `bar.focus` alone, a same-UID client can hold `Exclusive` focus for at most 10 seconds and must wait 30 seconds after the unattended timeout. Niri IPC offers window and workspace focus actions. Layer-shell requests control keyboard interactivity for layer surfaces. The virtual-keyboard protocol can inject events that count as keyboard input when the compositor exposes the protocol to the client.
 
 ## Verification
 
 - Phase 1 gate. Verify mode, ownership, stale socket handling, offline commands and request/response round trips in temporary XDG directories.
 - Test rejected credentials using an isolated UID fixture. Verify rejection occurs before dispatch.
-- Unit-test the `bar.focus` bucket with a supplied clock. In the fractional-scale Sway fixture, verify the original idle deadline survives renewal and that alternating outputs reaches the rate limit and can recover after refill.
+- Unit-test the `bar.focus` bucket with a supplied clock. In the fractional-scale Sway fixture, verify the original deadline survives a same-bar request and an output switch, the unattended timeout triggers a cooldown, and alternating outputs reaches the rate limit and can recover after refill.
 - Phase 9 gate. Fuzz framing and JSON validation. Verify bounded resource use for truncated input and backpressure.
 - Confirm privileged or destructive operations still pass through their documented policy path without performing live session actions.
 

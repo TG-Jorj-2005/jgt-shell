@@ -147,6 +147,8 @@ struct Surface : std::enable_shared_from_this<Surface> {
                            std::uint32_t secLo, std::uint32_t nsec, std::uint32_t refresh,
                            std::uint32_t seqHi, std::uint32_t seqLo, std::uint32_t flags);
     void feedbackDiscarded(struct wp_presentation_feedback*);
+    // Request presentation feedback for the next commit (bounded to 8 pending).
+    Result<void> requestFeedback();
     Result<void> arm(std::uint64_t generation, bool solid);
     bool canSubmit() const noexcept;
 };

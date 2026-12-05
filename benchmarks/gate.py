@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluate the Phase 3 memory gate from a benchmark matrix summary."""
+"""Evaluate Phase 3 memory and cold startup from a benchmark matrix summary."""
 
 import argparse
 from contextlib import contextmanager
@@ -11,6 +11,7 @@ import mmap
 import os
 from pathlib import Path
 import stat
+import statistics
 import sys
 
 sys.dont_write_bytecode = True
@@ -18,6 +19,7 @@ from attribution import redact_home
 
 
 GATE_RUNS = 6
+COLD_PRESENTATION_LIMIT_MS = 500
 SETTLING_SECONDS = 10
 MEMORY_OFFSETS = (0, 30, 60)
 PAIRS = {
@@ -247,6 +249,21 @@ def mib(value):
     return "unavailable" if value is None else f"{value / KIB_PER_MIB:.3f} MiB"
 
 
+def cold_presentation_median(runs):
+    probes = [run.get("cold_start") or {} for run in runs if run["target"] == "jgt"]
+    if len(probes) != GATE_RUNS:
+        return None
+    samples = []
+    for probe in probes:
+        value = probe.get("first_presentation_ms")
+        if (probe.get("label") != COLD_LABEL or probe.get("target_binary_evicted") is not True
+                or probe.get("first_presentation_proxy") is not False
+                or type(value) not in (int, float) or not math.isfinite(value) or value < 0):
+            return None
+        samples.append(value)
+    return statistics.median(samples)
+
+
 def evaluate(summary):
     """Return product gate outcome and plain-text evidence for the CLI."""
     pairs = summary.get("pairs", [])
@@ -257,6 +274,7 @@ def evaluate(summary):
     valid = [run for run in summary.get("run_order", []) if run.get("status") == "ok"]
     complete = True
     qualifying = False
+    startup_complete = True
     timing_ok = summary.get("warmup_s") == SETTLING_SECONDS and summary.get("idle_s") == MEMORY_OFFSETS[-1]
     global_order = [run["global_run"] for run in summary.get("run_order", [])]
     if global_order != list(range(1, len(global_order) + 1)):
@@ -288,6 +306,15 @@ def evaluate(summary):
                      f"JGT {mib(jgt_anon)} / QML {mib(qml_anon)} = {percent} (limit 50%)")
         lines.append(f"  {'PASS' if absolute_pass else 'FAIL'} median JGT private_excluding_clean_file "
                      f"{mib(private)} (limit 30 MiB)")
+        warm_startup = median_metric(jgt, "first_presentation_ms")
+        warm_text = f"{warm_startup:.3f} ms" if warm_startup is not None else "unavailable"
+        lines.append(f"  INFO warm start to first presentation {warm_text}")
+        startup = cold_presentation_median(runs)
+        startup_pass = issue is None and startup is not None and startup < COLD_PRESENTATION_LIMIT_MS
+        startup_complete &= startup_pass
+        startup_text = f"{startup:.3f} ms" if startup is not None else "unavailable"
+        lines.append(f"  {'PASS' if startup_pass else 'FAIL'} cold start to first presentation "
+                     f"{startup_text} (limit {COLD_PRESENTATION_LIMIT_MS} ms)")
         for label, metric, limit in rss_budgets():
             value = median_metric(jgt, metric)
             status = "UNAVAILABLE" if value is None else "MISS" if value > limit else "MET"
@@ -297,7 +324,7 @@ def evaluate(summary):
         lines.append("FAIL no qualifying product or system pair")
     passed = complete and qualifying and not summary.get("session_error")
     lines.append(f"{'PASS' if passed else 'FAIL'} Phase 3 memory gate")
-    return passed, lines
+    return passed and startup_complete, lines
 
 
 def self_test():
@@ -310,6 +337,10 @@ def self_test():
                  "graphics_stack": {"gl_vendor": "Mesa", "gl_renderer": "iris"},
                  "egl_vendor_decision": {"chosen_vendor": "mesa"} if policies[target] == "product" else None}
                 for index, (target, sample) in enumerate(variant_samples(GATE_RUNS, True), 1)]
+        for run in runs:
+            if run["target"] == "jgt":
+                run["cold_start"] = {"label": COLD_LABEL, "target_binary_evicted": True,
+                                     "first_presentation_ms": 400 + run["sample"], "first_presentation_proxy": False}
         variants = {
             f"jgt-{policies['jgt']}": {"metrics": {
                 name: {"n": 6, "median": value * KIB_PER_MIB} for name, value in {
@@ -321,6 +352,21 @@ def self_test():
 
     passed, lines = evaluate(summary_for("system"))
     assert passed and "50.00%" in lines[1] and sum("MISS" in line for line in lines) == 6
+    assert "  PASS cold start to first presentation 403.500 ms (limit 500 ms)" in lines
+    for invalid in ({"label": FRESH_XDG_LABEL}, {"target_binary_evicted": False},
+                    {"first_presentation_proxy": True}, {"first_presentation_proxy": None},
+                    {"first_presentation_ms": None}):
+        summary = summary_for("system")
+        summary["run_order"][0]["cold_start"].update(invalid)
+        passed, lines = evaluate(summary)
+        assert not passed and "PASS Phase 3 memory gate" in lines
+        assert "  FAIL cold start to first presentation unavailable (limit 500 ms)" in lines
+    summary = summary_for("system")
+    for run in summary["run_order"]:
+        if run["target"] == "jgt":
+            run["cold_start"]["first_presentation_ms"] = COLD_PRESENTATION_LIMIT_MS
+    passed, lines = evaluate(summary)
+    assert not passed and "  FAIL cold start to first presentation 500.000 ms (limit 500 ms)" in lines
     assert not evaluate(summary_for("system", anon=17))[0]
     assert not evaluate(summary_for("system", private=31))[0]
     assert not evaluate(summary_for("mesa"))[0]
@@ -334,7 +380,7 @@ def self_test():
     summary = summary_for("system")
     summary["run_order"][0]["session_id"] = "different"
     assert not evaluate(summary)[0]
-    print("PASS memory thresholds, ABBA evidence, product eligibility, and non-gating RSS")
+    print("PASS memory and cold startup thresholds, ABBA evidence, product eligibility, and non-gating RSS")
     return 0
 
 

@@ -8,13 +8,20 @@ namespace jgt::core {
 
 class TokenBucket {
 public:
-    // Both limits are positive, and consumers supply nondecreasing monotonic timestamps.
+    // Clamp capacity to [1, 1024] tokens and the refill interval to [1 ms, 1 h].
     TokenBucket(int capacity, MonoDuration refillInterval, MonoTime now) noexcept
-        : interval_(refillInterval), capacity_(capacity * refillInterval),
+        : interval_(std::clamp(refillInterval, MonoDuration(std::chrono::milliseconds(1)),
+                               MonoDuration(std::chrono::hours(1)))),
+          capacity_(std::clamp(capacity, 1, 1024) * interval_),
           credit_(capacity_), lastUse_(now) {}
 
     bool tryConsume(MonoTime now) noexcept {
-        const auto available = credit_ + std::min(now - lastUse_, capacity_ - credit_);
+        now = std::max(now, lastUse_);
+        const auto missing = capacity_ - credit_;
+        // Check for a full refill before subtracting timestamps that may span the clock's range.
+        const auto refill = lastUse_ <= MonoTime::max() - missing && now >= lastUse_ + missing
+            ? missing : now - lastUse_;
+        const auto available = credit_ + refill;
         if (available < interval_) {
             return false;
         }

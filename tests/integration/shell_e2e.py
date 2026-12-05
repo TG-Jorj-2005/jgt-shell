@@ -458,20 +458,30 @@ def add_scaled_output(sway, timeout):
 
 def assert_bar_wire_damage(log, buffer_sizes, *, full_repaint=False):
     output_name = re.compile(r'\bwl_output#(\d+)\.name\("([^"]+)"\)$')
+    delete_id = re.compile(r'\bwl_display#\d+\.delete_id\((\d+)\)$')
+    destroy = re.compile(r' -> (?:wl_surface#(\d+)\.destroy|wl_output#(\d+)\.release)\(\)$')
     layer = re.compile(
         r' -> zwlr_layer_shell_v1#\d+\.get_layer_surface\(new id zwlr_layer_surface_v1#\d+, '
         r'wl_surface#(\d+), wl_output#(\d+), \d+, "jgt-bar"\)$')
     request = re.compile(r' -> wl_surface#(\d+)\.(damage_buffer|commit)\(([^()]*)\)$')
     names, bars, pending, last_commit = {}, {}, {}, {}
+    seen = set()
     with log.open() as stream:
         for line in stream:
             if not line.startswith("["):
                 continue
-            if match := output_name.search(line):
+            if (match := delete_id.search(line)) or (match := destroy.search(line)):
+                object_id = next(value for value in match.groups() if value is not None)
+                for objects in (names, bars, pending, last_commit):
+                    objects.pop(object_id, None)
+            elif match := output_name.search(line):
                 names[match[1]] = match[2]
             elif match := layer.search(line):
                 surface, output_id = match.groups()
-                bars[surface] = names[output_id]
+                name = names[output_id]
+                assert surface not in bars and name not in bars.values(), (surface, name, bars)
+                bars[surface] = name
+                seen.add(name)
             elif (match := request.search(line)) and match[1] in bars:
                 surface, method, arguments = match.groups()
                 name = bars[surface]
@@ -484,10 +494,35 @@ def assert_bar_wire_damage(log, buffer_sizes, *, full_repaint=False):
                     assert 0 <= x and 0 <= y and 0 < w <= width - x and 0 < h <= height - y, \
                         (name, rect, [width, height])
                     pending.setdefault(surface, []).append(rect)
-    assert len(bars) == len(buffer_sizes) and set(bars.values()) == buffer_sizes.keys(), bars
+    assert seen == buffer_sizes.keys(), seen
     if full_repaint:
+        assert len(bars) == len(buffer_sizes) and set(bars.values()) == buffer_sizes.keys(), bars
         for surface, name in bars.items():
             assert last_commit[surface] == [[0, 0, *buffer_sizes[name]]], (name, last_commit[surface])
+
+
+def test_wire_damage_id_reuse(log):
+    log.write_text(
+        '[0] wl_output#7.name("HEADLESS-1")\n'
+        '[0]  -> zwlr_layer_shell_v1#4.get_layer_surface(new id zwlr_layer_surface_v1#9, '
+        'wl_surface#8, wl_output#7, 2, "jgt-bar")\n'
+        '[0]  -> wl_surface#8.damage_buffer(0, 0, 1, 1)\n'
+        '[0]  -> wl_surface#8.destroy()\n'
+        '[0]  -> wl_surface#8.damage_buffer(0, 0, 100, 100)\n'
+        '[0] wl_display#1.delete_id(8)\n'
+        '[0]  -> wl_output#7.release()\n'
+        '[0] wl_display#1.delete_id(7)\n'
+        '[0] wl_output#7.name("HEADLESS-1")\n'
+        '[0]  -> zwlr_layer_shell_v1#4.get_layer_surface(new id zwlr_layer_surface_v1#9, '
+        'wl_surface#8, wl_output#7, 2, "jgt-bar")\n'
+        '[0]  -> wl_surface#8.damage_buffer(0, 0, 2, 1)\n'
+        '[0]  -> wl_surface#8.commit()\n')
+    sizes = {OUTPUT: [2, 1]}
+    assert_bar_wire_damage(log, sizes, full_repaint=True)
+    with log.open("a") as stream:
+        stream.write('[0] wl_display#1.delete_id(8)\n'
+                     '[0]  -> wl_surface#8.damage_buffer(0, 0, 100, 100)\n')
+    assert_bar_wire_damage(log, sizes)
 
 
 def interact_scaled(sway, output, pointer, keyboard, fake, runtime, log, expect, timeout):
@@ -557,16 +592,6 @@ def interact_scaled(sway, output, pointer, keyboard, fake, runtime, log, expect,
     pointer.click(rect["width"] // 2, 20, rect["width"], rect["height"])
     wait_keyboard(OUTPUT, "none", 3)
 
-    start = time.monotonic()
-    shell_request(runtime, timeout, "bar.focus", {"output": output})
-    wait_keyboard(output, "exclusive")
-    time.sleep(max(0, start + 5 - time.monotonic()))
-    assert shell_request(runtime, timeout, "bar.focus", {"output": output}) == {"output": output}
-    wait_keyboard(output, "exclusive")
-    wait_keyboard(output, "none", start + 11 - time.monotonic())
-    elapsed = time.monotonic() - start
-    assert 9.5 <= elapsed <= 11, f"bar keyboard timeout after {elapsed:.2f} s from the first request"
-
     active = None
     for attempt in range(10):
         requested = OUTPUT if attempt % 2 == 0 else output
@@ -589,6 +614,29 @@ def interact_scaled(sway, output, pointer, keyboard, fake, runtime, log, expect,
     time.sleep(0.2)  # Let Sway deliver the keyboard enter after the output switch.
     keyboard.tap(1)  # KEY_ESC
     wait_keyboard(requested, "none", 3)
+    assert shell_status(runtime, timeout)["bar_focus_cooldown_ms"] == 0
+
+    time.sleep(2.2)  # Refill the token used by the switch immediately before Escape.
+    start = time.monotonic()
+    shell_request(runtime, timeout, "bar.focus", {"output": output})
+    wait_keyboard(output, "exclusive")
+    time.sleep(max(0, start + 5 - time.monotonic()))
+    assert shell_request(runtime, timeout, "bar.focus", {"output": output}) == {"output": output}
+    wait_keyboard(output, "exclusive")
+    assert shell_request(runtime, timeout, "bar.focus", {"output": OUTPUT}) == {"output": OUTPUT}
+    wait_keyboard(output, "none")
+    wait_keyboard(OUTPUT, "exclusive")
+    wait_keyboard(OUTPUT, "none", start + 11 - time.monotonic())
+    elapsed = time.monotonic() - start
+    assert 9.5 <= elapsed <= 11, f"bar keyboard timeout after {elapsed:.2f} s from the first request"
+    assert 0 < shell_status(runtime, timeout)["bar_focus_cooldown_ms"] <= 30000
+    try:
+        shell_request(runtime, timeout, "bar.focus", {"output": output})
+    except ShellRequestError as error:
+        assert error.args[0] == {"code": "JGT-IPC-002",
+                                 "message": "bar.focus cooling down after an unattended session"}, error
+    else:
+        raise AssertionError("bar.focus accepted during the unattended cooldown")
     return buffer_sizes
 
 
@@ -748,9 +796,10 @@ def niri_loss_and_recovery(fake, replacement, path, expect):
 
 
 @contextmanager
-def start_shell(binary, env, log):
+def start_shell(binary, env, log, *, stats=False):
     with log.open("wb") as output:
-        process = subprocess.Popen([binary], env=env, stdout=output, stderr=subprocess.STDOUT)
+        command = [binary, "--stats-on-exit"] if stats else [binary]
+        process = subprocess.Popen(command, env=env, stdout=output, stderr=subprocess.STDOUT)
         try:
             yield process
         finally:
@@ -824,6 +873,7 @@ def run(args, runtime, wayland, log):
             env["LD_PRELOAD"] = args.preload
             large = add_large_outputs(sway, 2, timeout)
         if args.mode == "fractional":
+            test_wire_damage_id_reuse(runtime / "wire-damage-id-reuse.log")
             # Only the shell connected to the private compositor and fake niri emits this trace.
             env["WAYLAND_DEBUG"] = "client"
             workspace_output = add_scaled_output(sway, timeout)
@@ -846,11 +896,22 @@ def run(args, runtime, wayland, log):
         notify_path = runtime / "notify.sock"
         notify = stack.enter_context(private_socket(socket.SOCK_DGRAM, notify_path))
         env["NOTIFY_SOCKET"] = str(notify_path)
-        process = stack.enter_context(start_shell(args.shell, env, log))
+        check_startup = args.mode == "fractional"
+        process = stack.enter_context(start_shell(args.shell, env, log, stats=check_startup))
         wait_ready(notify, process, timeout)
 
         def expect(predicate, description, timeout=timeout):
             return wait_status(runtime, process, predicate, description, timeout)
+
+        if check_startup:
+            initial_outputs = set(sway.outputs())
+            status = expect(lambda item: rendered_outputs(item, initial_outputs)
+                            and item["startup"]["first_presentation"] is not None,
+                            "first presentation of all initial surfaces")
+            startup = status["startup"]
+            sample = startup["first_presentation"]
+            assert sample["views"] == sum(item["surfaces"] for item in outputs(status).values()), sample
+            assert sample["ns"] > 0 and sample["proxy"] is False, sample
 
         if args.mode == "lifecycle":
             interact(sway, sway.outputs()[OUTPUT], fake, expect)
@@ -876,6 +937,10 @@ def run(args, runtime, wayland, log):
 
         process.send_signal(signal.SIGTERM)
         assert process.wait(timeout=timeout) == 0, f"SIGTERM produced exit status {process.returncode}"
+        if check_startup:
+            payloads = (json.loads(line) for line in log.read_text().splitlines() if line.startswith("{"))
+            stats = next((payload for payload in payloads if "frames_rendered" in payload), {})
+            assert stats.get("startup") == startup, stats
         if args.mode == "fractional":
             assert_bar_wire_damage(log, buffer_sizes)
 

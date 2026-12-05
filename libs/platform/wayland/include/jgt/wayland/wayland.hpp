@@ -116,6 +116,8 @@ struct SurfaceState {
     bool fractional = false;
     std::uint64_t frames = 0;
     std::uint32_t lastFrameTimeMs = 0;
+    std::optional<std::uint64_t> firstFrameMonotonicNs;
+    std::optional<PresentationSample> firstPresentation;
     std::optional<PresentationSample> lastPresentation;
     std::uint64_t presented = 0;
     std::uint64_t discarded = 0;
