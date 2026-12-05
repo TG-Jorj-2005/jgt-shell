@@ -131,9 +131,11 @@ TEST_CASE("Worker shutdown is bounded while an expired native decoder is still r
     REQUIRE(loop->run());
     REQUIRE(expired);
 
+    const auto detachedBefore = WorkerPool::detachedThreads();
     const auto start = jgt::core::monoNow();
     pool.reset();
     CHECK(jgt::core::monoNow() - start < 1s);
+    CHECK(WorkerPool::detachedThreads() > detachedBefore);
     CHECK(ledger.used() == 16);
     loop.reset();
     slow->open();

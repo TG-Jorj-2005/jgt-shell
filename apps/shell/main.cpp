@@ -1,9 +1,12 @@
 #include "shell.hpp"
 
 #include <charconv>
+#include <cstdio>
+#include <cstdlib>
 #include <iostream>
 
 #include <jgt/build_info.hpp>
+#include <jgt/os/worker_pool.hpp>
 
 namespace {
 
@@ -48,11 +51,19 @@ int main(int argc, char** argv) try {
         }
     }
 
+    int status = 0;
     if (const auto result = jgt::shell::run(options); !result) {
         std::cerr << jgt::errorInfo(result.error().code)->id << ' ' << result.error().message << '\n';
-        return 1;
+        status = 1;
     }
-    return 0;
+    if (jgt::os::WorkerPool::detachedThreads() != 0) {
+        // A detached native call may still be running: skip static destructors it could race.
+        std::cout.flush();
+        std::cerr.flush();
+        std::fflush(nullptr);
+        std::quick_exit(status);
+    }
+    return status;
 } catch (...) {
     std::cerr << "JGT-CORE-001 Shell initialization failed\n";
     return 1;

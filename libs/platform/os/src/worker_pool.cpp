@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <list>
 #include <mutex>
@@ -243,6 +244,14 @@ Result<std::unique_ptr<WorkerPool>> WorkerPool::create(EventLoop& loop, WorkerPr
     }
 }
 
+namespace {
+std::atomic_size_t detachedWorkerThreads{0};
+} // namespace
+
+std::size_t WorkerPool::detachedThreads() noexcept {
+    return detachedWorkerThreads.load(std::memory_order_acquire);
+}
+
 WorkerPool::~WorkerPool() {
     state_->stop();
     std::unique_lock lock(state_->mutex);
@@ -255,6 +264,7 @@ WorkerPool::~WorkerPool() {
             thread.join();
         } else {
             thread.detach();
+            detachedWorkerThreads.fetch_add(1, std::memory_order_release);
         }
     }
     state_->threads.clear();

@@ -58,6 +58,10 @@ public:
                                                        MemoryLedger ledger);
     ~WorkerPool();
 
+    // Workers detached by any pool in this process. A detached native call may still be
+    // running, so the process must not run static destructors (use std::quick_exit).
+    static std::size_t detachedThreads() noexcept;
+
     // A failed admission leaves any previous request for the key intact. Interactive callers
     // retain rejected requests for explicit retry after backpressure clears.
     template <class T>
