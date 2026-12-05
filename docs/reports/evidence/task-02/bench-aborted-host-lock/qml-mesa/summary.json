@@ -1,0 +1,26 @@
+{
+  "settings": {
+    "clock_ticks_per_second": 100,
+    "compositor": "nested-niri",
+    "compositor_config": "input {}\nhotkey-overlay { skip-at-startup; }\nxwayland-satellite { off; }\nprefer-no-csd\nlayout {}\n",
+    "egl_vendor": "mesa",
+    "idle_s": 60.0,
+    "kernel": "7.3.6-300.fc45.x86_64",
+    "machine": "x86_64",
+    "requested_runs": 5,
+    "versions": {
+      "foot": "foot version: 1.28.0 -pgo +ime +graphemes +toplevel-tag +blur -assertions",
+      "niri": "niri 26.04",
+      "quickshell": "quickshell 0.2.1, revision dacfa9de829ac7cb173825f593236bf2c21f637e, distributed by: Fedora Project"
+    },
+    "warmup_s": 10.0
+  },
+  "targets": {
+    "qml": {
+      "attempted": 2,
+      "budget_comparisons": {},
+      "completed": 0,
+      "metrics": {}
+    }
+  }
+}

@@ -1,0 +1,1 @@
+Aborted 2026-12-05 11:03. The benchmark ran in a nested niri window on the live session. The host idle policy dims and locks after a few minutes, which stalled the nested compositor. 4 of 16 runs failed with 'workspace switch exceeded the 250 ms interval'. The qml-mesa set is incomplete. Kept as raw evidence only; not used for conclusions.

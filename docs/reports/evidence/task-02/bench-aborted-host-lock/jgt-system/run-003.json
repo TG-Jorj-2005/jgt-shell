@@ -1,0 +1,157 @@
+{
+  "error": "workspace switch exceeded the 250 ms interval",
+  "exit_code": 0,
+  "frame_stats": null,
+  "idle": {
+    "context_switches_per_s": 0.033333241794139476,
+    "cpu_pct": 0.0,
+    "dgpu_runtime_active_ms": 0,
+    "elapsed_s": 60.00016477100144,
+    "gpu_render_busy_ns": 188136,
+    "rss_growth_kib_per_min": 0.0,
+    "rss_samples": [
+      {
+        "elapsed_s": 0.0,
+        "pids": [
+          116655
+        ],
+        "rss_kib": 120312
+      },
+      {
+        "elapsed_s": 5.0000979739998,
+        "pids": [
+          116655
+        ],
+        "rss_kib": 120312
+      },
+      {
+        "elapsed_s": 10.00010772600217,
+        "pids": [
+          116655
+        ],
+        "rss_kib": 120312
+      },
+      {
+        "elapsed_s": 15.00010728000052,
+        "pids": [
+          116655
+        ],
+        "rss_kib": 120312
+      },
+      {
+        "elapsed_s": 20.000108109001303,
+        "pids": [
+          116655
+        ],
+        "rss_kib": 120312
+      },
+      {
+        "elapsed_s": 25.000108219996036,
+        "pids": [
+          116655
+        ],
+        "rss_kib": 120312
+      },
+      {
+        "elapsed_s": 30.0001059310016,
+        "pids": [
+          116655
+        ],
+        "rss_kib": 120312
+      },
+      {
+        "elapsed_s": 35.000215749001654,
+        "pids": [
+          116655
+        ],
+        "rss_kib": 120312
+      },
+      {
+        "elapsed_s": 40.00010634100181,
+        "pids": [
+          116655
+        ],
+        "rss_kib": 120312
+      },
+      {
+        "elapsed_s": 45.00010817599832,
+        "pids": [
+          116655
+        ],
+        "rss_kib": 120312
+      },
+      {
+        "elapsed_s": 50.000108398999146,
+        "pids": [
+          116655
+        ],
+        "rss_kib": 120312
+      },
+      {
+        "elapsed_s": 55.00010748299974,
+        "pids": [
+          116655
+        ],
+        "rss_kib": 120312
+      },
+      {
+        "elapsed_s": 60.00016477100144,
+        "pids": [
+          116655
+        ],
+        "rss_kib": 120312
+      }
+    ]
+  },
+  "interaction_scope": "niri",
+  "memory": {
+    "main": {
+      "fds": 16,
+      "pss_anon_kib": 28076,
+      "pss_file_kib": 19125,
+      "pss_kib": 47221,
+      "rss_kib": 120312,
+      "threads": 7,
+      "uss_kib": 29636
+    },
+    "processes": {
+      "116655": {
+        "fds": 16,
+        "pss_anon_kib": 28076,
+        "pss_file_kib": 19125,
+        "pss_kib": 47221,
+        "rss_kib": 120312,
+        "threads": 7,
+        "uss_kib": 29636
+      }
+    },
+    "tree": {
+      "fds": 16,
+      "pss_anon_kib": 28076,
+      "pss_file_kib": 19125,
+      "pss_kib": 47221,
+      "rss_kib": 120312,
+      "threads": 7,
+      "uss_kib": 29636
+    }
+  },
+  "run": 3,
+  "settings": {
+    "clock_ticks_per_second": 100,
+    "compositor": "nested-niri",
+    "compositor_config": "input {}\nhotkey-overlay { skip-at-startup; }\nxwayland-satellite { off; }\nprefer-no-csd\nlayout {}\n",
+    "egl_vendor": "system",
+    "idle_s": 60.0,
+    "kernel": "7.3.6-300.fc45.x86_64",
+    "machine": "x86_64",
+    "requested_runs": 5,
+    "versions": {
+      "foot": "foot version: 1.28.0 -pgo +ime +graphemes +toplevel-tag +blur -assertions",
+      "niri": "niri 26.04"
+    },
+    "warmup_s": 10.0
+  },
+  "startup_ms": 112.34767000132706,
+  "status": "failed",
+  "target": "jgt"
+}
