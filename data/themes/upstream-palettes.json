@@ -1,0 +1,687 @@
+{
+ "retrieved": "2026-12-05",
+ "purpose": "Verified upstream palettes and licences for the ten curated JGT theme families (T5). Built-in theme JSON files must derive their semantic tokens from these values and keep the attribution in THIRD_PARTY_NOTICES.",
+ "families": {
+  "catppuccin": {
+   "license": "MIT",
+   "copyright": "Copyright (c) 2021 Catppuccin",
+   "source": "https://raw.githubusercontent.com/catppuccin/palette/main/palette.json",
+   "variants": {
+    "latte": {
+     "mode": "light",
+     "colors": {
+      "rosewater": "#dc8a78",
+      "flamingo": "#dd7878",
+      "pink": "#ea76cb",
+      "mauve": "#8839ef",
+      "red": "#d20f39",
+      "maroon": "#e64553",
+      "peach": "#fe640b",
+      "yellow": "#df8e1d",
+      "green": "#40a02b",
+      "teal": "#179299",
+      "sky": "#04a5e5",
+      "sapphire": "#209fb5",
+      "blue": "#1e66f5",
+      "lavender": "#7287fd",
+      "text": "#4c4f69",
+      "subtext1": "#5c5f77",
+      "subtext0": "#6c6f85",
+      "overlay2": "#7c7f93",
+      "overlay1": "#8c8fa1",
+      "overlay0": "#9ca0b0",
+      "surface2": "#acb0be",
+      "surface1": "#bcc0cc",
+      "surface0": "#ccd0da",
+      "base": "#eff1f5",
+      "mantle": "#e6e9ef",
+      "crust": "#dce0e8"
+     }
+    },
+    "frappe": {
+     "mode": "dark",
+     "colors": {
+      "rosewater": "#f2d5cf",
+      "flamingo": "#eebebe",
+      "pink": "#f4b8e4",
+      "mauve": "#ca9ee6",
+      "red": "#e78284",
+      "maroon": "#ea999c",
+      "peach": "#ef9f76",
+      "yellow": "#e5c890",
+      "green": "#a6d189",
+      "teal": "#81c8be",
+      "sky": "#99d1db",
+      "sapphire": "#85c1dc",
+      "blue": "#8caaee",
+      "lavender": "#babbf1",
+      "text": "#c6d0f5",
+      "subtext1": "#b5bfe2",
+      "subtext0": "#a5adce",
+      "overlay2": "#949cbb",
+      "overlay1": "#838ba7",
+      "overlay0": "#737994",
+      "surface2": "#626880",
+      "surface1": "#51576d",
+      "surface0": "#414559",
+      "base": "#303446",
+      "mantle": "#292c3c",
+      "crust": "#232634"
+     }
+    },
+    "macchiato": {
+     "mode": "dark",
+     "colors": {
+      "rosewater": "#f4dbd6",
+      "flamingo": "#f0c6c6",
+      "pink": "#f5bde6",
+      "mauve": "#c6a0f6",
+      "red": "#ed8796",
+      "maroon": "#ee99a0",
+      "peach": "#f5a97f",
+      "yellow": "#eed49f",
+      "green": "#a6da95",
+      "teal": "#8bd5ca",
+      "sky": "#91d7e3",
+      "sapphire": "#7dc4e4",
+      "blue": "#8aadf4",
+      "lavender": "#b7bdf8",
+      "text": "#cad3f5",
+      "subtext1": "#b8c0e0",
+      "subtext0": "#a5adcb",
+      "overlay2": "#939ab7",
+      "overlay1": "#8087a2",
+      "overlay0": "#6e738d",
+      "surface2": "#5b6078",
+      "surface1": "#494d64",
+      "surface0": "#363a4f",
+      "base": "#24273a",
+      "mantle": "#1e2030",
+      "crust": "#181926"
+     }
+    },
+    "mocha": {
+     "mode": "dark",
+     "colors": {
+      "rosewater": "#f5e0dc",
+      "flamingo": "#f2cdcd",
+      "pink": "#f5c2e7",
+      "mauve": "#cba6f7",
+      "red": "#f38ba8",
+      "maroon": "#eba0ac",
+      "peach": "#fab387",
+      "yellow": "#f9e2af",
+      "green": "#a6e3a1",
+      "teal": "#94e2d5",
+      "sky": "#89dceb",
+      "sapphire": "#74c7ec",
+      "blue": "#89b4fa",
+      "lavender": "#b4befe",
+      "text": "#cdd6f4",
+      "subtext1": "#bac2de",
+      "subtext0": "#a6adc8",
+      "overlay2": "#9399b2",
+      "overlay1": "#7f849c",
+      "overlay0": "#6c7086",
+      "surface2": "#585b70",
+      "surface1": "#45475a",
+      "surface0": "#313244",
+      "base": "#1e1e2e",
+      "mantle": "#181825",
+      "crust": "#11111b"
+     }
+    }
+   }
+  },
+  "tokyo-night": {
+   "license": "MIT",
+   "copyright": "Copyright (c) 2018-present Enkia",
+   "source": "https://github.com/tokyo-night/tokyo-night-vscode-theme themes/tokyo-night{,-storm,-light}-color-theme.json (workbench colours); LICENSE.txt MIT",
+   "note": "folke/tokyonight.nvim is Apache-2.0 without a copyright line and computes Day at runtime; the original MIT VS Code theme is the source used here.",
+   "variants": {
+    "night": {
+     "mode": "dark",
+     "colors": {
+      "editor.background": "#1a1b26",
+      "editor.foreground": "#a9b1d6",
+      "foreground": "#787c99",
+      "sideBar.background": "#16161e",
+      "input.background": "#14141b",
+      "list.activeSelectionBackground": "#202330",
+      "editor.selectionBackground": "#515c7e4d",
+      "focusBorder": "#545c7e33",
+      "button.background": "#3d59a1dd",
+      "editorLineNumber.foreground": "#363b54",
+      "descriptionForeground": "#515670",
+      "editorError.foreground": "#db4b4b",
+      "editorWarning.foreground": "#e0af68",
+      "editorInfo.foreground": "#0da0ba",
+      "terminal.ansiRed": "#f7768e",
+      "terminal.ansiGreen": "#73daca",
+      "terminal.ansiYellow": "#e0af68",
+      "terminal.ansiBlue": "#7aa2f7",
+      "terminal.ansiMagenta": "#bb9af7",
+      "terminal.ansiCyan": "#7dcfff",
+      "terminal.ansiBrightBlack": "#363b54",
+      "gitDecoration.addedResourceForeground": "#449dab"
+     }
+    },
+    "storm": {
+     "mode": "dark",
+     "colors": {
+      "editor.background": "#24283b",
+      "editor.foreground": "#a9b1d6",
+      "foreground": "#8089b3",
+      "sideBar.background": "#1f2335",
+      "input.background": "#1b1e2e",
+      "list.activeSelectionBackground": "#2c324a",
+      "editor.selectionBackground": "#6f7bb640",
+      "focusBorder": "#545c7e33",
+      "button.background": "#3d59a1dd",
+      "editorLineNumber.foreground": "#3b4261",
+      "descriptionForeground": "#545c7e",
+      "editorError.foreground": "#db4b4b",
+      "editorWarning.foreground": "#e0af68",
+      "editorInfo.foreground": "#0da0ba",
+      "terminal.ansiRed": "#f7768e",
+      "terminal.ansiGreen": "#73daca",
+      "terminal.ansiYellow": "#e0af68",
+      "terminal.ansiBlue": "#7aa2f7",
+      "terminal.ansiMagenta": "#bb9af7",
+      "terminal.ansiCyan": "#7dcfff",
+      "terminal.ansiBrightBlack": "#414868",
+      "gitDecoration.addedResourceForeground": "#449dab"
+     }
+    },
+    "light": {
+     "mode": "light",
+     "colors": {
+      "editor.background": "#e6e7ed",
+      "editor.foreground": "#343b59",
+      "foreground": "#363c4d",
+      "sideBar.background": "#d6d8df",
+      "input.background": "#e6e7ed",
+      "list.activeSelectionBackground": "#e6e7ed",
+      "editor.selectionBackground": "#acb0bf40",
+      "focusBorder": "#70728033",
+      "button.background": "#2959aadd",
+      "editorLineNumber.foreground": "#9da0ab",
+      "descriptionForeground": "#707280",
+      "editorError.foreground": "#bd4040",
+      "editorWarning.foreground": "#8f5e15",
+      "editorInfo.foreground": "#0da0ba",
+      "terminal.ansiRed": "#8c4351",
+      "terminal.ansiGreen": "#33635c",
+      "terminal.ansiYellow": "#8f5e15",
+      "terminal.ansiBlue": "#2959aa",
+      "terminal.ansiMagenta": "#7b43ba",
+      "terminal.ansiCyan": "#006c86",
+      "terminal.ansiBrightBlack": "#343b58",
+      "gitDecoration.addedResourceForeground": "#166775"
+     }
+    }
+   }
+  },
+  "nord": {
+   "license": "MIT",
+   "copyright": "Copyright (c) 2016-present Sven Greb",
+   "source": "https://www.nordtheme.com/docs/colors-and-palettes",
+   "note": "No official light variant; ship dark only.",
+   "variants": {
+    "dark": {
+     "mode": "dark",
+     "colors": {
+      "nord0": "#2e3440",
+      "nord1": "#3b4252",
+      "nord2": "#434c5e",
+      "nord3": "#4c566a",
+      "nord4": "#d8dee9",
+      "nord5": "#e5e9f0",
+      "nord6": "#eceff4",
+      "nord7": "#8fbcbb",
+      "nord8": "#88c0d0",
+      "nord9": "#81a1c1",
+      "nord10": "#5e81ac",
+      "nord11": "#bf616a",
+      "nord12": "#d08770",
+      "nord13": "#ebcb8b",
+      "nord14": "#a3be8c",
+      "nord15": "#b48ead"
+     }
+    }
+   }
+  },
+  "gruvbox": {
+   "license": "MIT",
+   "copyright": "README states MIT/X11; colors/gruvbox.vim header names the author morhetz (Pavel Pertsev). No LICENSE file at repo root (verified 404).",
+   "source": "https://raw.githubusercontent.com/morhetz/gruvbox/master/colors/gruvbox.vim",
+   "variants": {
+    "palette": {
+     "mode": "both",
+     "colors": {
+      "dark0_hard": "#1d2021",
+      "dark0": "#282828",
+      "dark0_soft": "#32302f",
+      "dark1": "#3c3836",
+      "dark2": "#504945",
+      "dark3": "#665c54",
+      "dark4": "#7c6f64",
+      "gray": "#928374",
+      "light0_hard": "#f9f5d7",
+      "light0": "#fbf1c7",
+      "light0_soft": "#f2e5bc",
+      "light1": "#ebdbb2",
+      "light2": "#d5c4a1",
+      "light3": "#bdae93",
+      "light4": "#a89984",
+      "bright_red": "#fb4934",
+      "bright_green": "#b8bb26",
+      "bright_yellow": "#fabd2f",
+      "bright_blue": "#83a598",
+      "bright_purple": "#d3869b",
+      "bright_aqua": "#8ec07c",
+      "bright_orange": "#fe8019",
+      "neutral_red": "#cc241d",
+      "neutral_green": "#98971a",
+      "neutral_yellow": "#d79921",
+      "neutral_blue": "#458588",
+      "neutral_purple": "#b16286",
+      "neutral_aqua": "#689d6a",
+      "neutral_orange": "#d65d0e",
+      "faded_red": "#9d0006",
+      "faded_green": "#79740e",
+      "faded_yellow": "#b57614",
+      "faded_blue": "#076678",
+      "faded_purple": "#8f3f71",
+      "faded_aqua": "#427b58",
+      "faded_orange": "#af3a03"
+     }
+    }
+   },
+   "usage": "dark: bg dark0 (hard dark0_hard, soft dark0_soft), fg light1, accents bright_*; light: bg light0 (hard/soft), fg dark1, accents faded_*"
+  },
+  "dracula": {
+   "license": "MIT",
+   "copyright": "Copyright (c) 2023 Dracula Theme",
+   "source": "https://spec.draculatheme.com/",
+   "note": "The spec defines no light variant (Alucard is not in the spec); ship dark only.",
+   "variants": {
+    "dark": {
+     "mode": "dark",
+     "colors": {
+      "background": "#282a36",
+      "current_line": "#44475a",
+      "foreground": "#f8f8f2",
+      "comment": "#6272a4",
+      "red": "#ff5555",
+      "orange": "#ffb86c",
+      "yellow": "#f1fa8c",
+      "green": "#50fa7b",
+      "purple": "#bd93f9",
+      "cyan": "#8be9fd",
+      "pink": "#ff79c6",
+      "ansi_black": "#21222c"
+     }
+    }
+   }
+  },
+  "rose-pine": {
+   "license": "MIT",
+   "copyright": "Copyright (c) mvllow",
+   "source": "https://raw.githubusercontent.com/rose-pine/palette/main/palette.json; highlight_* from https://raw.githubusercontent.com/rose-pine/neovim/main/lua/rose-pine/palette.lua",
+   "variants": {
+    "main": {
+     "mode": "dark",
+     "colors": {
+      "base": "#191724",
+      "surface": "#1f1d2e",
+      "overlay": "#26233a",
+      "muted": "#6e6a86",
+      "subtle": "#908caa",
+      "text": "#e0def4",
+      "love": "#eb6f92",
+      "gold": "#f6c177",
+      "rose": "#ebbcba",
+      "pine": "#31748f",
+      "foam": "#9ccfd8",
+      "iris": "#c4a7e7",
+      "highlight_low": "#21202e",
+      "highlight_med": "#403d52",
+      "highlight_high": "#524f67"
+     }
+    },
+    "moon": {
+     "mode": "dark",
+     "colors": {
+      "base": "#232136",
+      "surface": "#2a273f",
+      "overlay": "#393552",
+      "muted": "#6e6a86",
+      "subtle": "#908caa",
+      "text": "#e0def4",
+      "love": "#eb6f92",
+      "gold": "#f6c177",
+      "rose": "#ea9a97",
+      "pine": "#3e8fb0",
+      "foam": "#9ccfd8",
+      "iris": "#c4a7e7",
+      "highlight_low": "#2a283e",
+      "highlight_med": "#44415a",
+      "highlight_high": "#56526e"
+     }
+    },
+    "dawn": {
+     "mode": "light",
+     "colors": {
+      "base": "#faf4ed",
+      "surface": "#fffaf3",
+      "overlay": "#f2e9e1",
+      "muted": "#9893a5",
+      "subtle": "#797593",
+      "text": "#464261",
+      "love": "#b4637a",
+      "gold": "#ea9d34",
+      "rose": "#d7827e",
+      "pine": "#286983",
+      "foam": "#56949f",
+      "iris": "#907aa9",
+      "highlight_low": "#f4ede8",
+      "highlight_med": "#dfdad9",
+      "highlight_high": "#cecacd"
+     }
+    }
+   }
+  },
+  "everforest": {
+   "license": "MIT",
+   "copyright": "Copyright (c) 2019 sainnhe",
+   "source": "https://raw.githubusercontent.com/sainnhe/everforest/master/palette.md",
+   "variants": {
+    "dark": {
+     "mode": "dark",
+     "colors": {
+      "bg_dim": "#232a2e",
+      "bg0": "#2d353b",
+      "bg1": "#343f44",
+      "bg2": "#3d484d",
+      "bg3": "#475258",
+      "bg4": "#4f585e",
+      "bg5": "#56635f",
+      "bg_visual": "#543a48",
+      "bg_red": "#514045",
+      "bg_yellow": "#4d4c43",
+      "bg_green": "#425047",
+      "bg_blue": "#3a515d",
+      "bg_purple": "#4a444e",
+      "fg": "#d3c6aa",
+      "red": "#e67e80",
+      "orange": "#e69875",
+      "yellow": "#dbbc7f",
+      "green": "#a7c080",
+      "aqua": "#83c092",
+      "blue": "#7fbbb3",
+      "purple": "#d699b6",
+      "grey0": "#7a8478",
+      "grey1": "#859289",
+      "grey2": "#9da9a0"
+     }
+    },
+    "light": {
+     "mode": "light",
+     "colors": {
+      "bg_dim": "#efebd4",
+      "bg0": "#fdf6e3",
+      "bg1": "#f4f0d9",
+      "bg2": "#efebd4",
+      "bg3": "#e6e2cc",
+      "bg4": "#e0dcc7",
+      "bg5": "#bdc3af",
+      "bg_visual": "#eaedc8",
+      "bg_red": "#fde3da",
+      "bg_yellow": "#faedcd",
+      "bg_green": "#f0f1d2",
+      "bg_blue": "#e9f0e9",
+      "bg_purple": "#fae8e2",
+      "fg": "#5c6a72",
+      "red": "#f85552",
+      "orange": "#f57d26",
+      "yellow": "#dfa000",
+      "green": "#8da101",
+      "aqua": "#35a77c",
+      "blue": "#3a94c5",
+      "purple": "#df69ba",
+      "grey0": "#a6b0a0",
+      "grey1": "#939f91",
+      "grey2": "#829181"
+     }
+    },
+    "dark_hard_bg": {
+     "mode": "dark",
+     "colors": {
+      "bg_dim": "#1e2326",
+      "bg0": "#272e33",
+      "bg1": "#2e383c",
+      "bg2": "#374145",
+      "bg3": "#414b50",
+      "bg4": "#495156",
+      "bg5": "#4f5b58"
+     }
+    },
+    "dark_soft_bg": {
+     "mode": "dark",
+     "colors": {
+      "bg_dim": "#293136",
+      "bg0": "#333c43",
+      "bg1": "#3a464c",
+      "bg2": "#434f55",
+      "bg3": "#4d5960",
+      "bg4": "#555f66",
+      "bg5": "#5d6b66"
+     }
+    },
+    "light_hard_bg": {
+     "mode": "light",
+     "colors": {
+      "bg_dim": "#f2efdf",
+      "bg0": "#fffbef",
+      "bg1": "#f8f5e4",
+      "bg2": "#f2efdf",
+      "bg3": "#edeada",
+      "bg4": "#e8e5d5",
+      "bg5": "#bec5b2"
+     }
+    },
+    "light_soft_bg": {
+     "mode": "light",
+     "colors": {
+      "bg_dim": "#e5dfc5",
+      "bg0": "#f3ead3",
+      "bg1": "#eae4ca",
+      "bg2": "#e5dfc5",
+      "bg3": "#ddd8be",
+      "bg4": "#d8d3ba",
+      "bg5": "#b9c0ab"
+     }
+    }
+   }
+  },
+  "one": {
+   "license": "MIT",
+   "copyright": "Copyright (c) 2011-2022 GitHub Inc.",
+   "source": "atom/atom packages/one-dark-syntax and one-light-syntax styles/colors.less (hsl() converted to hex by hand; light values may differ by 1 per channel)",
+   "variants": {
+    "dark": {
+     "mode": "dark",
+     "colors": {
+      "mono-1": "#abb2bf",
+      "mono-2": "#828997",
+      "mono-3": "#5c6370",
+      "hue-1": "#56b6c2",
+      "hue-2": "#61afef",
+      "hue-3": "#c678dd",
+      "hue-4": "#98c379",
+      "hue-5": "#e06c75",
+      "hue-5-2": "#be5046",
+      "hue-6": "#d19a66",
+      "hue-6-2": "#e5c07b",
+      "syntax-bg": "#282c34",
+      "syntax-gutter": "#636d83",
+      "syntax-accent": "#528bff"
+     }
+    },
+    "light": {
+     "mode": "light",
+     "colors": {
+      "mono-1": "#383a42",
+      "mono-2": "#696c77",
+      "mono-3": "#a0a1a7",
+      "hue-1": "#0184bc",
+      "hue-2": "#4078f2",
+      "hue-3": "#a626a4",
+      "hue-4": "#50a14f",
+      "hue-5": "#e45649",
+      "hue-5-2": "#ca1243",
+      "hue-6": "#b76b01",
+      "hue-6-2": "#cb7701",
+      "syntax-bg": "#fafafa",
+      "syntax-gutter": "#9d9d9f",
+      "syntax-accent": "#528bff"
+     }
+    }
+   }
+  },
+  "kanagawa": {
+   "license": "MIT",
+   "copyright": "Copyright (c) 2021 Tommaso Laurenzi",
+   "source": "https://raw.githubusercontent.com/rebelot/kanagawa.nvim/master/lua/kanagawa/colors.lua and themes.lua",
+   "variants": {
+    "wave": {
+     "mode": "dark",
+     "colors": {
+      "sumiInk0": "#16161d",
+      "sumiInk1": "#181820",
+      "sumiInk2": "#1a1a22",
+      "sumiInk3": "#1f1f28",
+      "sumiInk4": "#2a2a37",
+      "sumiInk5": "#363646",
+      "sumiInk6": "#54546d",
+      "waveBlue1": "#223249",
+      "waveBlue2": "#2d4f67",
+      "fujiWhite": "#dcd7ba",
+      "oldWhite": "#c8c093",
+      "fujiGray": "#727169",
+      "springViolet1": "#938aa9",
+      "springViolet2": "#9cabca",
+      "oniViolet": "#957fb8",
+      "crystalBlue": "#7e9cd8",
+      "springBlue": "#7fb4ca",
+      "waveAqua1": "#6a9589",
+      "waveAqua2": "#7aa89f",
+      "springGreen": "#98bb6c",
+      "carpYellow": "#e6c384",
+      "boatYellow2": "#c0a36e",
+      "surimiOrange": "#ffa066",
+      "sakuraPink": "#d27e99",
+      "waveRed": "#e46876",
+      "peachRed": "#ff5d62",
+      "samuraiRed": "#e82424",
+      "roninYellow": "#ff9e3b",
+      "katanaGray": "#717c7c",
+      "dragonBlue": "#658594"
+     }
+    },
+    "dragon": {
+     "mode": "dark",
+     "colors": {
+      "dragonBlack0": "#0d0c0c",
+      "dragonBlack1": "#12120f",
+      "dragonBlack2": "#1d1c19",
+      "dragonBlack3": "#181616",
+      "dragonBlack4": "#282727",
+      "dragonBlack5": "#393836",
+      "dragonBlack6": "#625e5a",
+      "dragonWhite": "#c5c9c5",
+      "oldWhite": "#c8c093",
+      "dragonGray": "#a6a69c",
+      "dragonGray2": "#9e9b93",
+      "dragonGray3": "#7a8382",
+      "dragonAsh": "#737c73",
+      "dragonTeal": "#949fb5",
+      "waveBlue1": "#223249",
+      "waveBlue2": "#2d4f67",
+      "dragonRed": "#c4746e",
+      "dragonOrange": "#b6927b",
+      "dragonYellow": "#c4b28a",
+      "dragonGreen2": "#8a9a7b",
+      "dragonAqua": "#8ea4a2",
+      "dragonBlue2": "#8ba4b0",
+      "dragonViolet": "#8992a7",
+      "dragonPink": "#a292a3"
+     }
+    },
+    "lotus": {
+     "mode": "light",
+     "colors": {
+      "lotusWhite0": "#d5cea3",
+      "lotusWhite1": "#dcd5ac",
+      "lotusWhite2": "#e5ddb0",
+      "lotusWhite3": "#f2ecbc",
+      "lotusWhite4": "#e7dba0",
+      "lotusWhite5": "#e4d794",
+      "lotusInk1": "#545464",
+      "lotusInk2": "#43436c",
+      "lotusGray2": "#716e61",
+      "lotusGray3": "#8a8980",
+      "lotusViolet1": "#a09cac",
+      "lotusViolet2": "#766b90",
+      "lotusViolet3": "#c9cbd1",
+      "lotusViolet4": "#624c83",
+      "lotusBlue1": "#c7d7e0",
+      "lotusBlue2": "#b5cbd2",
+      "lotusBlue3": "#9fb5c9",
+      "lotusBlue4": "#4d699b",
+      "lotusBlue5": "#5d57a3",
+      "lotusGreen": "#6f894e",
+      "lotusPink": "#b35b79",
+      "lotusOrange": "#cc6d00",
+      "lotusYellow": "#77713f",
+      "lotusYellow2": "#836f4a",
+      "lotusRed": "#c84053",
+      "lotusAqua": "#597b75",
+      "lotusTeal1": "#4e8ca2",
+      "lotusTeal2": "#6693bf"
+     }
+    }
+   }
+  },
+  "solarized": {
+   "license": "MIT",
+   "copyright": "Copyright (c) 2011 Ethan Schoonover",
+   "source": "https://ethanschoonover.com/solarized/",
+   "variants": {
+    "palette": {
+     "mode": "both",
+     "colors": {
+      "base03": "#002b36",
+      "base02": "#073642",
+      "base01": "#586e75",
+      "base00": "#657b83",
+      "base0": "#839496",
+      "base1": "#93a1a1",
+      "base2": "#eee8d5",
+      "base3": "#fdf6e3",
+      "yellow": "#b58900",
+      "orange": "#cb4b16",
+      "red": "#dc322f",
+      "magenta": "#d33682",
+      "violet": "#6c71c4",
+      "blue": "#268bd2",
+      "cyan": "#2aa198",
+      "green": "#859900"
+     }
+    }
+   },
+   "usage": "dark: bg base03, highlight base02, body base0, emphasis base1, secondary base01; light: bg base3, highlight base2, body base00, emphasis base01, secondary base1"
+  }
+ }
+}
