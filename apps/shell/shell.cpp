@@ -165,6 +165,9 @@ struct Stats {
     std::uint64_t wallpaperBufferReleased = 0;
     std::uint64_t wallpaperRebuilds = 0;
     std::uint64_t mallocTrimCalls = 0;
+    std::uint64_t fullFrames = 0;
+    std::uint64_t partialFrames = 0;
+    double lastRepairedAreaFraction = 1.0;
     std::optional<core::MonoTime> lastMallocTrim;
     bool mallocTrimReleased = false;
     FrameSamples frameCpu;
@@ -176,7 +179,8 @@ struct Stats {
             {"released", mallocTrimReleased}} : ipc::Json(nullptr);
         return {{"frames_rendered", framesRendered}, {"draw_calls", drawCalls},
                 {"texture_bytes", textureBytes}, {"malloc_trim_calls", mallocTrimCalls},
-                {"last_malloc_trim", trim}};
+                {"last_malloc_trim", trim}, {"full_frames", fullFrames}, {"partial_frames", partialFrames},
+                {"last_repaired_area_fraction", lastRepairedAreaFraction}};
     }
 
     ipc::Json exitJson(bool hasPresentation) const {
@@ -255,6 +259,7 @@ private:
     ipc::Json graphicsStack() const;
     ipc::Json graphicsHealth() const;
     ipc::Json vendorSelection() const;
+    ipc::Json lastSwapDamage(const View&) const;
     ipc::Json memoryAttribution() const;
     void noteMemoryBurst();
     void scheduleMemoryTrim();
@@ -391,6 +396,7 @@ ipc::Json Shell::status() const {
             {"bar_frames", barState.frames}, {"bar_height", barState.logical.height},
             {"bar_logical_size", {barState.logical.width, barState.logical.height}},
             {"bar_buffer_size", {barState.pixels.width, barState.pixels.height}},
+            {"bar_last_swap_damage", lastSwapDamage(output.bar)},
             {"clock_bounds", {clock.x, clock.y, clock.width, clock.height}},
             {"app_label_width", bar.appLabelWidth()}});
     }
@@ -407,6 +413,14 @@ ipc::Json Shell::status() const {
         {"memory_attribution", memoryAttribution()}, {"niri", {{"link", linkName(link)},
             {"workspaces", snapshot_ && !snapshot_->workspacesStale ? snapshot_->workspaces.size() : 0},
             {"windows", snapshot_ && !snapshot_->windowsStale ? snapshot_->windows.size() : 0}}}};
+}
+
+ipc::Json Shell::lastSwapDamage(const View& view) const {
+    if (!renderer_ || !view.target) {
+        return nullptr;
+    }
+    const auto damage = renderer_->targetStats(*view.target).lastSwapDamage;
+    return damage ? ipc::Json{damage->x, damage->y, damage->width, damage->height} : ipc::Json(nullptr);
 }
 
 ipc::Json Shell::vendorSelection() const {
@@ -878,6 +892,7 @@ Result<void> Shell::ensureRenderer(View& view) {
         if (first) {
             options.vendorLibraryFile = vendorSelection_->mesaJson;
         }
+        options.partialRedraw = config_.render.partialRedraw;
         gles::VendorPinResult pinResult;
         auto created = gles::Renderer::create(*view.surface, std::move(options), &pinResult);
         if (first) {
@@ -1117,6 +1132,9 @@ Result<void> Shell::render(View& view) {
     }
     const auto counters = renderer_->stats();
     stats_.drawCalls += counters.drawCalls;
+    stats_.fullFrames = counters.fullFrames;
+    stats_.partialFrames = counters.partialFrames;
+    stats_.lastRepairedAreaFraction = counters.lastRepairedAreaFraction;
     stats_.textureBytes = counters.textureBytes;
     ++stats_.framesRendered;
     view.submitted = true;

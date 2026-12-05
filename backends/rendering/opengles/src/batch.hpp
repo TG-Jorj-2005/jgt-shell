@@ -62,6 +62,7 @@ struct Geometry {
 
 bool valid(Color color) noexcept;
 bool valid(Scale scale) noexcept;
+PhysicalRect intersect(PhysicalRect a, PhysicalRect b);
 // Reuses the vectors' capacity. Geometry is ready to draw only on success.
 Result<void> buildGeometry(Geometry&, std::span<const DrawCommand>, PhysicalSize, Scale);
 
@@ -69,5 +70,34 @@ Result<void> buildGeometry(Geometry&, std::span<const DrawCommand>, PhysicalSize
 // requests full damage (first frame, unspecified or excessive damage).
 std::span<const PhysicalRect> bufferDamage(std::span<PhysicalRect, maxDamageRects> storage,
                                           std::span<const LogicalRect>, PhysicalSize, Scale);
+
+// Buffer-age repair (ADR-0004, render.partialRedraw). Rects are buffer pixels with a
+// top-left origin. The history keeps the damage of the most recent presented frames,
+// newest first, so a back buffer of age N needs this frame's damage plus N - 1 entries.
+inline constexpr std::size_t repairHistoryFrames = 3;
+
+struct RepairHistory {
+    std::array<PhysicalRect, repairHistoryFrames> rects{};
+    std::size_t count = 0;
+
+    void reset() noexcept { count = 0; }
+    void push(PhysicalRect damage) noexcept;
+};
+
+struct RepairPlan {
+    PhysicalRect damage; // what changed since the previous presented frame
+    PhysicalRect repair; // what must be redrawn in this back buffer
+    bool partial = false;
+};
+
+PhysicalRect unite(PhysicalRect a, PhysicalRect b) noexcept;
+PhysicalRect flipY(PhysicalRect rect, PhysicalSize size) noexcept;
+// Bounding box of the logical damage in top-left buffer pixels, or the full buffer
+// when the damage is empty, invalid or too large.
+PhysicalRect sceneDamage(std::span<const LogicalRect>, PhysicalSize, Scale);
+// comparable: the previous presented frame had the same size, scale, clear colour and
+// configure generation. age: EGL_BUFFER_AGE_EXT, 0 when unknown or unused.
+RepairPlan planRepair(bool partialRedraw, bool comparable, PhysicalRect damage, PhysicalSize size,
+                      int age, const RepairHistory& history) noexcept;
 
 } // namespace jgt::gles::detail

@@ -59,13 +59,6 @@ PhysicalRect pixels(Bounds b, PhysicalSize size, bool outward) {
     return {x, y, edge(b.right, size.width, false) - x, edge(b.bottom, size.height, false) - y};
 }
 
-PhysicalRect intersect(PhysicalRect a, PhysicalRect b) {
-    const auto x = std::max(a.x, b.x);
-    const auto y = std::max(a.y, b.y);
-    return {x, y, std::max(0, std::min(a.x + a.width, b.x + b.width) - x),
-                  std::max(0, std::min(a.y + a.height, b.y + b.height) - y)};
-}
-
 std::array<LogicalPoint, 4> corners(LogicalRect r) {
     return {{{r.x, r.y}, {r.x + r.width, r.y},
              {r.x + r.width, r.y + r.height}, {r.x, r.y + r.height}}};
@@ -320,6 +313,13 @@ bool valid(Scale scale) noexcept {
     return finite(scale.x, scale.y) && scale.x > 0 && scale.y > 0;
 }
 
+PhysicalRect intersect(PhysicalRect a, PhysicalRect b) {
+    const auto x = std::max(a.x, b.x);
+    const auto y = std::max(a.y, b.y);
+    return {x, y, std::max(0, std::min(a.x + a.width, b.x + b.width) - x),
+                  std::max(0, std::min(a.y + a.height, b.y + b.height) - y)};
+}
+
 Result<void> buildGeometry(Geometry& geometry, std::span<const DrawCommand> commands,
                            PhysicalSize size, Scale scale) try {
     geometry.vertices.clear();
@@ -367,6 +367,58 @@ std::span<const PhysicalRect> bufferDamage(std::span<PhysicalRect, maxDamageRect
         }
     }
     return storage.first(count);
+}
+
+void RepairHistory::push(PhysicalRect damage) noexcept {
+    for (auto i = rects.size() - 1; i > 0; --i) {
+        rects[i] = rects[i - 1];
+    }
+    rects[0] = damage;
+    count = std::min(count + 1, rects.size());
+}
+
+PhysicalRect unite(PhysicalRect a, PhysicalRect b) noexcept {
+    const auto x = std::min(a.x, b.x);
+    const auto y = std::min(a.y, b.y);
+    return {x, y, std::max(a.x + a.width, b.x + b.width) - x,
+                  std::max(a.y + a.height, b.y + b.height) - y};
+}
+
+PhysicalRect flipY(PhysicalRect rect, PhysicalSize size) noexcept {
+    rect.y = size.height - rect.y - rect.height;
+    return rect;
+}
+
+PhysicalRect sceneDamage(std::span<const LogicalRect> damage, PhysicalSize size, Scale scale) {
+    std::array<PhysicalRect, maxDamageRects> storage;
+    const auto rects = bufferDamage(storage, damage, size, scale);
+    if (rects.empty()) {
+        return {0, 0, size.width, size.height};
+    }
+    auto bounds = rects.front();
+    for (const auto rect : rects.subspan(1)) {
+        bounds = unite(bounds, rect);
+    }
+    return flipY(bounds, size);
+}
+
+RepairPlan planRepair(bool partialRedraw, bool comparable, PhysicalRect damage, PhysicalSize size,
+                      int age, const RepairHistory& history) noexcept {
+    const PhysicalRect full{0, 0, size.width, size.height};
+    if (!partialRedraw || !comparable) {
+        return {full, full, false};
+    }
+    damage = intersect(damage, full);
+    // Age 0 is undefined content. An age beyond the kept history cannot be repaired.
+    if (age <= 0 || static_cast<std::size_t>(age - 1) > history.count) {
+        return {damage, full, false};
+    }
+    auto repair = damage;
+    for (std::size_t i = 0; i + 1 < static_cast<std::size_t>(age); ++i) {
+        repair = unite(repair, history.rects[i]);
+    }
+    repair = intersect(repair, full);
+    return {damage, repair, repair != full};
 }
 
 } // namespace jgt::gles::detail

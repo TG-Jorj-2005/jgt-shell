@@ -17,6 +17,7 @@ struct RendererOptions {
     std::move_only_function<void(const Error&, std::string_view)> shaderDiagnostic;
     // Optional vendor manifest used only during the initial display initialization.
     std::filesystem::path vendorLibraryFile{};
+    bool partialRedraw = false;
 };
 
 enum class VendorPinResult { NotRequested, Applied, UserOverride, EnvironmentUpdateFailed };
@@ -28,6 +29,14 @@ struct RendererInfo {
     std::string_view eglVersion;
     std::string_view glVendor;
     std::string_view glVersion;
+};
+
+struct TargetRenderStats {
+    // Damage posted with the last swap, in buffer pixels with a top-left origin. With
+    // render.partialRedraw off it is the full buffer.
+    std::optional<engine::PhysicalRect> lastSwapDamage;
+    // Share of the buffer redrawn by the last presented frame (1.0 for a full repaint).
+    double lastRepairedAreaFraction = 1.0;
 };
 
 // Loop-thread only. Each attached Wayland surface must outlive its attachment.
@@ -56,6 +65,7 @@ public:
     void abandon(engine::FramePlan&&) noexcept override;
     Result<void> rebuild() override;
     engine::RenderStats stats() const noexcept override;
+    TargetRenderStats targetStats(engine::TargetId) const noexcept;
 
 private:
     struct Impl;

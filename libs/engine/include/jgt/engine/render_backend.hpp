@@ -39,6 +39,9 @@ struct RenderStats {
     std::uint64_t drawCalls = 0;
     std::uint64_t batches = 0;
     std::size_t textureBytes = 0;
+    std::uint64_t fullFrames = 0;
+    std::uint64_t partialFrames = 0;
+    double lastRepairedAreaFraction = 0;
 };
 
 class RenderBackend {
@@ -54,7 +57,8 @@ public:
     // One active frame. Each draw span must balance its own stacks.
     virtual Result<FramePlan> beginFrame(TargetId, const FrameInput&) = 0;
     virtual Result<void> draw(const FramePlan&, std::span<const DrawCommand>) = 0;
-    // An override replaces the logical damage supplied at beginFrame.
+    // Supply damage before drawing. A late override must fit within any repair
+    // region chosen at beginFrame.
     virtual Result<PresentReceipt> present(
         FramePlan&&, std::optional<std::span<const LogicalRect>> damage = {}) = 0;
     virtual void abandon(FramePlan&&) noexcept = 0;

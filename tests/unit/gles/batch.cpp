@@ -1,3 +1,5 @@
+#include <array>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include "batch.hpp"
@@ -106,4 +108,78 @@ TEST_CASE("GLES damage rounds outward and uses the buffer's lower-left origin", 
     REQUIRE(damage.size() == 2);
     CHECK(damage[0] == PhysicalRect{0, 7, 4, 9});
     CHECK(damage[1] == PhysicalRect{10, 0, 2, 2});
+}
+
+TEST_CASE("GLES scene damage is a top-left bounding box rounded outward at fractional scale",
+          "[unit][gles][partial]") {
+    const std::array<LogicalRect, 2> logical{{{1, 1, 2, 2}, {10, 3, 1, 1}}};
+    // 1.5x: x 1.5..4.5 and 15..16.5 round outward to 1..17; y 1.5..4.5 and 4.5..6 to 1..6.
+    CHECK(sceneDamage(logical, {1200, 60}, Scale{1.5F, 1.5F}) == PhysicalRect{1, 1, 16, 5});
+    CHECK(sceneDamage({}, {1200, 60}, Scale{1.5F, 1.5F}) == PhysicalRect{0, 0, 1200, 60});
+    const std::array<LogicalRect, 1> outside{{{-10, -10, 2000, 2000}}};
+    CHECK(sceneDamage(outside, {800, 40}, Scale{1, 1}) == PhysicalRect{0, 0, 800, 40});
+}
+
+TEST_CASE("GLES buffer-age repair unions the damage of the frames the back buffer missed",
+          "[unit][gles][partial]") {
+    const PhysicalSize size{100, 50};
+    const PhysicalRect full{0, 0, 100, 50};
+    const PhysicalRect now{10, 10, 5, 5};
+    RepairHistory history;
+    history.push({40, 0, 10, 10}); // three frames ago
+    history.push({0, 40, 10, 10}); // two frames ago
+    history.push({80, 20, 5, 5});  // previous frame
+
+    SECTION("off or not comparable repaints and damages the full buffer") {
+        for (const auto plan : {planRepair(false, true, now, size, 1, history),
+                                planRepair(true, false, now, size, 1, history)}) {
+            CHECK(plan.damage == full);
+            CHECK(plan.repair == full);
+            CHECK_FALSE(plan.partial);
+        }
+    }
+    SECTION("age 0 or unknown repaints fully but posts only the new damage") {
+        const auto plan = planRepair(true, true, now, size, 0, history);
+        CHECK(plan.damage == now);
+        CHECK(plan.repair == full);
+        CHECK_FALSE(plan.partial);
+    }
+    SECTION("age 1 repairs only this frame's damage") {
+        const auto plan = planRepair(true, true, now, size, 1, history);
+        CHECK(plan.repair == now);
+        CHECK(plan.partial);
+    }
+    SECTION("age 2 adds the previous frame") {
+        CHECK(planRepair(true, true, now, size, 2, history).repair == PhysicalRect{10, 10, 75, 15});
+    }
+    SECTION("age 3 adds the two previous frames") {
+        CHECK(planRepair(true, true, now, size, 3, history).repair == PhysicalRect{0, 10, 85, 40});
+    }
+    SECTION("age 4 uses the whole kept history") {
+        const auto plan = planRepair(true, true, now, size, 4, history);
+        CHECK(plan.repair == PhysicalRect{0, 0, 85, 50});
+        CHECK(plan.partial);
+    }
+    SECTION("an age beyond the kept history repaints fully") {
+        CHECK_FALSE(planRepair(true, true, now, size, 5, history).partial);
+        RepairHistory short_history;
+        short_history.push(now);
+        CHECK_FALSE(planRepair(true, true, now, size, 3, short_history).partial);
+        CHECK(planRepair(true, true, now, size, 2, short_history).partial);
+    }
+    SECTION("damage covering the buffer is a full repaint") {
+        CHECK_FALSE(planRepair(true, true, full, size, 1, history).partial);
+    }
+}
+
+TEST_CASE("GLES repair history keeps the newest three frames", "[unit][gles][partial]") {
+    RepairHistory history;
+    for (int i = 0; i < 5; ++i) {
+        history.push({i, 0, 1, 1});
+    }
+    REQUIRE(history.count == repairHistoryFrames);
+    CHECK(history.rects[0] == PhysicalRect{4, 0, 1, 1});
+    CHECK(history.rects[2] == PhysicalRect{2, 0, 1, 1});
+    history.reset();
+    CHECK(history.count == 0);
 }

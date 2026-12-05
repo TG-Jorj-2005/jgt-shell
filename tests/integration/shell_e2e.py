@@ -396,7 +396,11 @@ def interact_scaled(sway, output, pointer, keyboard, fake, expect, timeout):
                         for name, item in outputs(status).items())
                 and outputs(status)[output]["workspaces"] == 2)
 
-    expect(bars_match, "two bars with their output's logical and buffer sizes")
+    status = expect(bars_match, "two bars with their output's logical and buffer sizes")
+    for name, item in outputs(status).items():
+        # Phase 2: a full repaint posts damage_buffer covering exactly the buffer in buffer
+        # pixels, including at 1.5x (render.partialRedraw is off by default).
+        assert item["bar_last_swap_damage"] == [0, 0, *sizes[name][1]], (name, item["bar_last_swap_damage"])
     assert fake.received_actions() == [], "unexpected action before clicking"
     rect = rects[output]
     # The first pill is at x=8..40 in surface-local coordinates. It starts

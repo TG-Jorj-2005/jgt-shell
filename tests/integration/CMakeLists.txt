@@ -35,6 +35,26 @@ else()
     add_test(NAME gles_smoke COMMAND "${CMAKE_COMMAND}" -E echo "SKIP: Mesa glvnd vendor file unavailable")
     set_tests_properties(gles_smoke PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
 endif()
+add_executable(jgt_gles_partial gles_partial.cpp)
+target_link_libraries(jgt_gles_partial PRIVATE
+    jgt_render_gles jgt_platform_wayland jgt_diagnostics PkgConfig::JGT_TEST_GLES)
+jgt_set_warnings(jgt_gles_partial)
+jgt_enable_sanitizers(jgt_gles_partial)
+if(EXISTS "${mesa_vendor}")
+    add_test(NAME gles_partial_redraw COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+        "${CMAKE_COMMAND}" -E env --unset=__EGL_VENDOR_LIBRARY_FILENAMES LIBGL_ALWAYS_SOFTWARE=1
+        $<TARGET_FILE:jgt_gles_partial> "${mesa_vendor}")
+else()
+    add_test(NAME gles_partial_redraw COMMAND sh -c "echo 'SKIP: Mesa glvnd vendor file unavailable'; exit 77")
+endif()
+# The same check on the boot-VGA hardware GPU, where the compositor holds dmabuf buffers and
+# back buffers reach ages 2 and 3; software rendering under Pixman only ever reuses age 1.
+add_test(NAME gles_partial_redraw_hw COMMAND "${CMAKE_COMMAND}" -E env JGT_HEADLESS_SWAY_RENDERER=gles2
+    "JGT_HEADLESS_SWAY_MESA_VENDOR=${mesa_vendor}" "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+    "${CMAKE_COMMAND}" -E env --unset=__EGL_VENDOR_LIBRARY_FILENAMES --unset=LIBGL_ALWAYS_SOFTWARE
+    $<TARGET_FILE:jgt_gles_partial> "${mesa_vendor}")
+set_tests_properties(gles_partial_redraw gles_partial_redraw_hw PROPERTIES LABELS "integration;gpu"
+    SKIP_RETURN_CODE 77 TIMEOUT 30)
 add_test(NAME gles_init_failure COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
     "${CMAKE_COMMAND}" -E env --unset=__EGL_VENDOR_LIBRARY_FILENAMES LIBGL_ALWAYS_SOFTWARE=1
     $<TARGET_FILE:jgt_gles_smoke> "${CMAKE_CURRENT_BINARY_DIR}/absent-vendor.json" --expect-init-failure)

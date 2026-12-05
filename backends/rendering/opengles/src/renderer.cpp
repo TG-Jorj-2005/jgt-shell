@@ -77,15 +77,37 @@ auto lostError() {
     return fail(ErrorCode::GPU_003, "Graphics context was lost or reset");
 }
 
+std::array<EGLint, 4> eglRect(PhysicalRect rect, PhysicalSize size) {
+    rect = flipY(rect, size);
+    return {rect.x, rect.y, rect.width, rect.height};
+}
+
+struct FrameGeometry {
+    PhysicalSize size;
+    Scale scale;
+    Color clearColor;
+    std::uint64_t generation;
+
+    bool operator==(const FrameGeometry& other) const {
+        return size == other.size && scale.x == other.scale.x && scale.y == other.scale.y &&
+               clearColor == other.clearColor && generation == other.generation;
+    }
+};
+
 struct Target {
-    wayland::Surface* owner;
+    wayland::Surface* owner = nullptr;
     std::unique_ptr<wayland::EglWindowBridge> window;
     EGLDisplay display = EGL_NO_DISPLAY;
     EGLSurface surface = EGL_NO_SURFACE;
     std::uint64_t resizeGeneration = 0;
-    std::uint64_t presentGeneration = 0;
+    // Geometry of the last presented frame; reset by an abandoned or failed frame.
+    std::optional<FrameGeometry> lastFrame;
+    RepairHistory history;
+    TargetRenderStats stats;
     bool intervalSet = false;
+    bool damageRegionSet = false;
 
+    Target() = default;
     Target(wayland::Surface& value, std::unique_ptr<wayland::EglWindowBridge> bridge)
         : owner(&value), window(std::move(bridge)) {}
     ~Target() { releaseSurface(); }
@@ -97,7 +119,10 @@ struct Target {
         }
         intervalSet = false;
         resizeGeneration = 0;
-        presentGeneration = 0;
+        lastFrame.reset();
+        history.reset();
+        stats = {};
+        damageRegionSet = false;
     }
 };
 
@@ -110,10 +135,10 @@ struct TextureRecord {
 
 struct ActiveFrame {
     FramePlan plan;
-    PhysicalSize size;
-    Scale scale;
-    std::span<const PhysicalRect> damage;
-    std::uint64_t generation;
+    FrameGeometry geometry;
+    PhysicalRect sceneDamage;
+    PhysicalRect repair;
+    bool partial;
     std::size_t verticesUsed = 0;
     std::size_t indicesUsed = 0;
     bool failed = false;
@@ -154,10 +179,12 @@ void setColor(GLint location, Color value) {
     glUniform4f(location, value.r, value.g, value.b, value.a);
 }
 
-void setStyle(const Uniforms& u, const BatchKey& key, std::span<const ClipMask> masks,
-              PhysicalSize size, GLuint texture) {
-    const auto& scissor = key.scissor;
-    glScissor(scissor.x, size.height - scissor.y - scissor.height, scissor.width, scissor.height);
+void setScissor(PhysicalRect box, PhysicalSize size) {
+    box = flipY(box, size);
+    glScissor(box.x, box.y, box.width, box.height);
+}
+
+void setStyle(const Uniforms& u, const BatchKey& key, std::span<const ClipMask> masks, GLuint texture) {
     glUniform1i(u.mode, static_cast<GLint>(key.mode));
     glBindTexture(GL_TEXTURE_2D, texture);
     GLsizei count = 0;
@@ -227,6 +254,8 @@ struct Renderer::Impl {
     Target* bound = nullptr;
     PFNEGLCREATEPLATFORMWINDOWSURFACEEXTPROC createWindowExt = nullptr;
     PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC swapDamage = nullptr;
+    PFNEGLSETDAMAGEREGIONKHRPROC setDamageRegion = nullptr;
+    bool bufferAge = false;
     PFNGLGETGRAPHICSRESETSTATUSKHRPROC resetStatus = nullptr;
     bool initialized = false;
     bool surfaceless = false;
@@ -246,8 +275,6 @@ struct Renderer::Impl {
     GLint maxTextureSize = 0;
     std::array<GLint, 2> maxViewport{};
     Geometry geometry;
-    // At most one frame borrows this damage storage at a time.
-    std::array<PhysicalRect, maxDamageRects> damageStorage;
     std::optional<ActiveFrame> frame;
     RenderStats counters;
     std::uint64_t nextTarget = 1;
@@ -259,6 +286,9 @@ struct Renderer::Impl {
     Result<void> makeCurrent(Target* target);
     Result<void> resourcesCurrent();
     Result<void> createPipeline();
+    Result<FramePlan> startFrame(TargetId id, Target& target, const FrameInput& input, EGLint age,
+                                 bool canSetDamageRegion = false);
+    PresentReceipt recordPresented(Target& target, const ActiveFrame& frame) noexcept;
     void shutdown() noexcept;
     void unbind() noexcept;
     Result<void> checkGl(std::string_view message);
@@ -401,6 +431,8 @@ void Renderer::Impl::shutdown() noexcept {
     resetStatus = nullptr;
     createWindowExt = nullptr;
     swapDamage = nullptr;
+    setDamageRegion = nullptr;
+    bufferAge = false;
     counters = {};
 }
 
@@ -497,6 +529,10 @@ Result<void> Renderer::Impl::init(const std::filesystem::path& vendorLibraryFile
     }
     if (!swapDamage && extension(extensions, "EGL_EXT_swap_buffers_with_damage")) {
         swapDamage = proc<PFNEGLSWAPBUFFERSWITHDAMAGEEXTPROC>("eglSwapBuffersWithDamageEXT");
+    }
+    bufferAge = extension(extensions, "EGL_EXT_buffer_age");
+    if (extension(extensions, "EGL_KHR_partial_update")) {
+        setDamageRegion = proc<PFNEGLSETDAMAGEREGIONKHRPROC>("eglSetDamageRegionKHR");
     }
 
     for (auto& [id, target] : targets) {
@@ -850,7 +886,19 @@ Result<FramePlan> Renderer::beginFrame(TargetId id, const FrameInput& input) try
         input.size.height <= 0 || input.size.width > p.maxViewport[0] || input.size.height > p.maxViewport[1]) {
         return graphicsError("Invalid GLES frame size, scale or clear color");
     }
-    const auto damage = bufferDamage(p.damageStorage, input.damage, input.size, input.scale);
+    // A KHR damage region lasts until swap. Recreate an abandoned EGL surface
+    // before putting a different region (or a full repaint) into its back buffer.
+    if (target.damageRegionSet) {
+        if (p.bound == &target) {
+            p.unbind();
+        }
+        target.releaseSurface();
+    }
+    if (target.surface == EGL_NO_SURFACE) {
+        if (auto made = p.makeSurface(target); !made) {
+            return std::unexpected(made.error());
+        }
+    }
     if (target.resizeGeneration != state.generation) {
         if (auto resized = target.window->resize(state.generation); !resized) {
             return std::unexpected(resized.error());
@@ -860,8 +908,55 @@ Result<FramePlan> Renderer::beginFrame(TargetId id, const FrameInput& input) try
     if (auto bound = p.makeCurrent(&target); !bound) {
         return std::unexpected(bound.error());
     }
+    EGLint age = 0;
+    bool ageKnown = false;
+    if (p.options.partialRedraw && p.bufferAge) {
+        ageKnown = eglQuerySurface(p.display, target.surface, EGL_BUFFER_AGE_EXT, &age) == EGL_TRUE;
+        if (!ageKnown) {
+            const auto error = p.eglError("Could not query EGL back buffer age");
+            if (p.lost) {
+                return error;
+            }
+        }
+    }
+    return p.startFrame(id, target, input, ageKnown && p.swapDamage ? age : 0,
+                        ageKnown && p.swapDamage && p.setDamageRegion);
+} catch (...) {
+    return fail(ErrorCode::RES_002, "Could not prepare the GLES frame");
+}
+
+Result<FramePlan> Renderer::Impl::startFrame(TargetId id, Target& target, const FrameInput& input,
+                                            EGLint age, bool canSetDamageRegion) {
+    const FrameGeometry frameGeometry{input.size, input.scale, input.clearColor, input.targetGeneration};
+    const PhysicalRect full{0, 0, input.size.width, input.size.height};
+    const bool comparable = std::exchange(target.lastFrame, std::nullopt) == frameGeometry;
+    if (!comparable) {
+        target.history.reset();
+    }
+    const auto damage = options.partialRedraw ? sceneDamage(input.damage, input.size, input.scale) : full;
+    auto plan = planRepair(options.partialRedraw, comparable, damage, input.size, age, target.history);
+    if (canSetDamageRegion) {
+        // KHR_partial_update: everything outside this region is undefined after the call.
+        auto rect = eglRect(plan.repair, input.size);
+        target.damageRegionSet = setDamageRegion(display, target.surface, rect.data(), 1) == EGL_TRUE;
+        if (!target.damageRegionSet) {
+            const auto error = eglError("Could not set the EGL back buffer damage region");
+            if (lost) {
+                return error;
+            }
+            plan.repair = full;
+            plan.partial = false;
+        }
+    }
+    const auto repair = plan.repair;
+    const bool partial = plan.partial;
     glViewport(0, 0, input.size.width, input.size.height);
-    glDisable(GL_SCISSOR_TEST);
+    if (partial) {
+        glEnable(GL_SCISSOR_TEST);
+        setScissor(repair, input.size);
+    } else {
+        glDisable(GL_SCISSOR_TEST);
+    }
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glDisable(GL_DITHER);
@@ -871,25 +966,22 @@ Result<FramePlan> Renderer::beginFrame(TargetId id, const FrameInput& input) try
     const auto& color = input.clearColor;
     glClearColor(color.r, color.g, color.b, color.a);
     glClear(GL_COLOR_BUFFER_BIT);
-    glUseProgram(p.program.get());
-    glUniform2f(p.uniforms.viewport, static_cast<float>(input.size.width), static_cast<float>(input.size.height));
+    glUseProgram(program.get());
+    glUniform2f(uniforms.viewport, static_cast<float>(input.size.width), static_cast<float>(input.size.height));
     glActiveTexture(GL_TEXTURE0);
-    glBindVertexArray(p.vao.get());
-    glBindBuffer(GL_ARRAY_BUFFER, p.vbo.get());
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p.ibo.get());
-    glBindBufferBase(GL_UNIFORM_BUFFER, clipBinding, p.clipBuffer.get());
+    glBindVertexArray(vao.get());
+    glBindBuffer(GL_ARRAY_BUFFER, vbo.get());
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo.get());
+    glBindBufferBase(GL_UNIFORM_BUFFER, clipBinding, clipBuffer.get());
     orphanStream();
-    if (auto cleared = p.checkGl("Could not begin the GLES frame"); !cleared) {
-        target.presentGeneration = 0;
+    if (auto cleared = checkGl("Could not begin the GLES frame"); !cleared) {
         return std::unexpected(cleared.error());
     }
-    const FramePlan plan{id, p.nextFrame++};
-    p.counters.drawCalls = 0;
-    p.counters.batches = 0;
-    p.frame.emplace(ActiveFrame{plan, input.size, input.scale, damage, state.generation});
-    return plan;
-} catch (...) {
-    return fail(ErrorCode::RES_002, "Could not prepare the GLES frame");
+    counters.drawCalls = 0;
+    counters.batches = 0;
+    const FramePlan framePlan{id, nextFrame++};
+    frame.emplace(ActiveFrame{framePlan, frameGeometry, plan.damage, repair, partial});
+    return framePlan;
 }
 
 Result<void> Renderer::draw(const FramePlan& plan, std::span<const DrawCommand> commands) {
@@ -902,7 +994,7 @@ Result<void> Renderer::draw(const FramePlan& plan, std::span<const DrawCommand> 
     }
     auto& f = *p.frame;
     auto& geometry = p.geometry;
-    if (auto built = buildGeometry(geometry, commands, f.size, f.scale); !built) {
+    if (auto built = buildGeometry(geometry, commands, f.geometry.size, f.geometry.scale); !built) {
         f.failed = true;
         return built;
     }
@@ -937,19 +1029,26 @@ Result<void> Renderer::draw(const FramePlan& plan, std::span<const DrawCommand> 
                     static_cast<GLsizeiptr>(indexBytes), geometry.indices.data());
     configureVertices(f.verticesUsed);
     glEnable(GL_SCISSOR_TEST);
+    std::size_t draws = 0;
     for (const auto& batch : geometry.batches) {
+        const auto scissor = f.partial ? intersect(batch.key.scissor, f.repair) : batch.key.scissor;
+        if (scissor.width == 0 || scissor.height == 0) {
+            continue;
+        }
         const auto texture = batch.key.texture.value ? p.textures.at(batch.key.texture.value).object.get() : 0U;
-        setStyle(p.uniforms, batch.key, geometry.masks, f.size, texture);
+        setScissor(scissor, f.geometry.size);
+        setStyle(p.uniforms, batch.key, geometry.masks, texture);
         const auto offset = f.indicesUsed + batch.firstIndex * sizeof(std::uint32_t);
         glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(batch.indexCount), GL_UNSIGNED_INT,
                        reinterpret_cast<const void*>(offset));
+        ++draws;
     }
     f.verticesUsed += vertexBytes;
     f.indicesUsed += indexBytes;
     const auto drawn = p.checkGl("GLES drawing failed");
     if (drawn) {
-        p.counters.drawCalls += geometry.batches.size();
-        p.counters.batches += geometry.batches.size();
+        p.counters.drawCalls += draws;
+        p.counters.batches += draws;
     } else {
         f.failed = true;
     }
@@ -965,8 +1064,6 @@ Result<PresentReceipt> Renderer::present(FramePlan&& plan,
     auto f = std::move(*p.frame);
     p.frame.reset();
     auto& target = *p.targets.at(plan.target.value);
-    const bool full = target.presentGeneration != f.generation;
-    target.presentGeneration = 0;
     if (p.lost) {
         return lostError();
     }
@@ -979,36 +1076,37 @@ Result<PresentReceipt> Renderer::present(FramePlan&& plan,
     if (auto ready = p.checkGl("GLES frame is invalid before presentation"); !ready) {
         return std::unexpected(ready.error());
     }
-    std::array<EGLint, 4 * maxDamageRects> rects{};
-    EGLint rectCount = 0;
-    if (p.swapDamage) {
-        if (!full && overrideDamage) {
-            f.damage = bufferDamage(p.damageStorage, *overrideDamage, f.size, f.scale);
-        }
-        if (full || f.damage.empty()) {
-            rects[2] = f.size.width;
-            rects[3] = f.size.height;
-            rectCount = 1;
-        } else {
-            for (const auto& rect : f.damage) {
-                const auto offset = static_cast<std::size_t>(rectCount++) * 4;
-                rects[offset] = rect.x;
-                rects[offset + 1] = rect.y;
-                rects[offset + 2] = rect.width;
-                rects[offset + 3] = rect.height;
-            }
+    const auto size = f.geometry.size;
+    const PhysicalRect full{0, 0, size.width, size.height};
+    // Compositor damage is what changed since the previous presented frame. The repair
+    // region may be larger (older frames' damage in a stale back buffer) but is not posted.
+    auto damage = f.sceneDamage;
+    if (overrideDamage && damage != full) {
+        damage = sceneDamage(*overrideDamage, size, f.geometry.scale);
+        if (f.partial) {
+            // Pixels outside the repair region were not redrawn, so they cannot have changed.
+            damage = intersect(damage, f.repair);
         }
     }
-    if (auto armed = target.owner->armPresentation(f.generation); !armed) {
+    const auto rect = eglRect(damage, size);
+    if (auto armed = target.owner->armPresentation(f.geometry.generation); !armed) {
         return std::unexpected(armed.error());
     }
-    const auto swapped = p.swapDamage ? p.swapDamage(p.display, target.surface, rects.data(), rectCount)
+    const auto swapped = p.swapDamage ? p.swapDamage(p.display, target.surface, rect.data(), 1)
                                       : eglSwapBuffers(p.display, target.surface);
+    target.damageRegionSet = false;
     if (!swapped) {
         return p.eglError("Wayland EGL swap failed. Recreate the surface if its frame callback remains armed");
     }
-    target.presentGeneration = f.generation;
-    return PresentReceipt{plan.target, plan.serial, f.generation};
+    target.lastFrame = f.geometry;
+    target.history.push(p.swapDamage ? damage : full);
+    target.stats.lastSwapDamage = p.swapDamage ? damage : full;
+    const auto area = static_cast<double>(size.width) * size.height;
+    target.stats.lastRepairedAreaFraction =
+        area > 0 ? static_cast<double>(f.repair.width) * f.repair.height / area : 1.0;
+    ++(f.partial ? p.counters.partialFrames : p.counters.fullFrames);
+    p.counters.lastRepairedAreaFraction = target.stats.lastRepairedAreaFraction;
+    return PresentReceipt{plan.target, plan.serial, f.geometry.generation};
 } catch (...) {
     return fail(ErrorCode::RES_002, "Could not prepare GLES presentation damage");
 }
@@ -1016,9 +1114,15 @@ Result<PresentReceipt> Renderer::present(FramePlan&& plan,
 void Renderer::abandon(FramePlan&& plan) noexcept {
     auto& p = *impl_;
     if (p.active(plan)) {
-        p.targets.at(plan.target.value)->presentGeneration = 0;
+        // The back buffer may hold a partial frame; the next frame repaints in full.
+        p.targets.at(plan.target.value)->lastFrame.reset();
         p.frame.reset();
     }
+}
+
+TargetRenderStats Renderer::targetStats(TargetId id) const noexcept {
+    const auto found = impl_->targets.find(id.value);
+    return found == impl_->targets.end() ? TargetRenderStats{} : found->second->stats;
 }
 
 Result<void> Renderer::rebuild() try {

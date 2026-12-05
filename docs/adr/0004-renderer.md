@@ -54,6 +54,31 @@ Damage tracking can reduce GPU work. Buffer age and scale changes add correctnes
 - Phase 3 gate. Compare partial and full redraw pixels through resize, scale change, buffer age 0 or unknown, clipping, animation and mixed 60/144 Hz outputs before `render.partialRedraw` can default on.
 - Phase 3 gate. Measure frame-time distributions and missed presentations with and without damage tracking.
 
+## Implementation status (Phase 3, 2026-12-05)
+
+`render.partialRedraw` is implemented and stays **off by default**.
+
+- The OpenGL ES backend queries `EGL_EXT_buffer_age`. It repairs the bounding box of this frame's scene damage plus the damage of the `age - 1` previous frames, keeping three frames of history.
+  - Age 0 or unknown is a full repaint.
+  - So are a size, scale, clear colour or configure-generation change, an abandoned frame and an age beyond the history.
+- Drawing and clearing are scissored to the repair box. `eglSetDamageRegionKHR` is used when `EGL_KHR_partial_update` exists.
+- The compositor receives only this frame's damage through swap-with-damage. With the option off, it receives the full buffer.
+- Status reports per-bar `bar_last_swap_damage`, and `render.full_frames`, `partial_frames` and `last_repaired_area_fraction`.
+
+Pixel equality is verified:
+- `gles_partial_redraw` and `gles_partial_redraw_hw` draw 24 frames, comparing every back buffer byte for byte against a full repaint. Each frame has a colour change, a moving translucent element and a nested rounded clip whose content changes.
+  - On llvmpipe under Pixman, the back buffer is always age 1.
+  - On Intel iris with a GLES2 compositor, ages reach 3.
+  - A mutation that ignores the history fails only the hardware run.
+- Unit tests cover ages 0 to 5, history overflow and fractional-scale rounding.
+- Resize and scale change are covered by the full-repaint rule (unit-tested) and the E2E damage assertion at 1.5x.
+
+Not yet measured:
+- GPU time, power or frame-time benefit;
+- mixed 60/144 Hz outputs.
+
+The option therefore remains opt-in, as the Decision section requires.
+
 ## Review (v2, 2026-12-04)
 
 The red-team review found two problems. First, v1 both required opt-in for software rendering and prescribed Lite for it. Verdict: PARTIAL. The setting is now tri-state with a visible default (`notify`) instead of refuse-by-default. The spec forbids *silent* enabling, and refusing would leave no shell when the hardware path breaks after a driver update. Second, the review suggested starting with full redraw. Verdict: ACCEPTED (staged damage). Source: `DECISIONS.md` v2 §7.
