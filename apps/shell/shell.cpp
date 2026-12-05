@@ -21,6 +21,7 @@
 #include <systemd/sd-daemon.h>
 
 #include <jgt/config/config.hpp>
+#include <jgt/core/token_bucket.hpp>
 #include <jgt/desktop/views.hpp>
 #include <jgt/diagnostics/health.hpp>
 #include <jgt/diagnostics/logger.hpp>
@@ -42,6 +43,8 @@ using WallClock = system_clock;
 constexpr std::size_t mib = 1024 * 1024;
 constexpr std::size_t maxOutputNameBytes = 255;
 constexpr auto barKeyboardIdle = seconds(10);
+constexpr int barFocusBurst = 8;
+constexpr auto barFocusRefill = seconds(2);
 
 std::string_view linkName(CompositorLink link) {
     switch (link) {
@@ -327,6 +330,7 @@ private:
     core::Subscription outputsChanged_, capabilitiesChanged_, compositorState_, compositorStatus_;
     core::TimerHandle clock_, frameExit_, textureTick_, configHealthyTimer_;
     core::TimerHandle barKeyboardTimer_;
+    core::TokenBucket barFocusBudget_{barFocusBurst, barFocusRefill, core::monoNow()};
     Output* keyboardBar_ = nullptr; // Borrows the active entry in outputs_.
     // Set by the first wl_keyboard.enter of the current bar keyboard session. A leave or key
     // read before it belongs to the previous session on the same surface (the compositor sends
@@ -440,7 +444,14 @@ Result<ipc::Json> Shell::focusBar(const ipc::Json& params) {
     if (output == outputs_.end()) {
         return fail(ErrorCode::IPC_006, "No mapped bar on the requested output");
     }
-    if (keyboardBar_ && keyboardBar_ != &*output) {
+    if (keyboardBar_ == &*output) {
+        return ipc::Json{{"output", output->identity.name}};
+    }
+    auto budget = barFocusBudget_;
+    if (!budget.tryConsume(core::monoNow())) {
+        return fail(ErrorCode::IPC_002, "bar.focus rate limit exceeded");
+    }
+    if (keyboardBar_) {
         leaveBarKeyboard();
         if (failure_) {
             return std::unexpected(*failure_);
@@ -449,14 +460,13 @@ Result<ipc::Json> Shell::focusBar(const ipc::Json& params) {
     if (auto armed = armBarKeyboardTimeout(); !armed) {
         return std::unexpected(armed.error());
     }
-    if (!keyboardBar_) {
-        if (auto changed = output->setBarKeyboardMode(wayland::KeyboardMode::Exclusive); !changed) {
-            barKeyboardTimer_.cancel();
-            return std::unexpected(changed.error());
-        }
-        keyboardBar_ = &*output;
-        barKeyboardEntered_ = false;
+    if (auto changed = output->setBarKeyboardMode(wayland::KeyboardMode::Exclusive); !changed) {
+        barKeyboardTimer_.cancel();
+        return std::unexpected(changed.error());
     }
+    keyboardBar_ = &*output;
+    barKeyboardEntered_ = false;
+    barFocusBudget_ = budget;
     return ipc::Json{{"output", output->identity.name}};
 }
 

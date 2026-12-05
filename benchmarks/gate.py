@@ -2,9 +2,12 @@
 """Evaluate the Phase 3 memory gate from a benchmark matrix summary."""
 
 import argparse
+from contextlib import contextmanager
+import ctypes
 import errno
 import json
 import math
+import mmap
 import os
 from pathlib import Path
 import stat
@@ -25,7 +28,8 @@ PAIRS = {
 }
 RSS_BUDGETS = {"Lite": (45, 80), "Balanced": (60, 100), "Ultra": (80, 150)}
 KIB_PER_MIB = 1024
-COLD_LABEL = "cold, best effort without root"
+COLD_LABEL = "VERIFIED cold start (JGT binary evicted)"
+FRESH_XDG_LABEL = "fresh-XDG start, page cache not evicted"
 SETTLED_SECONDS = 5
 BEFORE_TICK = 0.5
 AFTER_TICK = 1.0
@@ -120,7 +124,8 @@ def same_uid_mappings(proc, uid, candidates):
     return shared, sorted(unreadable)
 
 
-def advise_drop(identity, path):
+@contextmanager
+def open_candidate(identity, path):
     if path.endswith(" (deleted)"):
         raise OSError(errno.ENOENT, "mapping was deleted")
     descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOFOLLOW)
@@ -128,28 +133,71 @@ def advise_drop(identity, path):
         opened = os.fstat(descriptor)
         if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != identity:
             raise OSError(errno.EINVAL, "mapping no longer identifies a regular file")
-        os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
+        yield descriptor, opened.st_size
     finally:
         os.close(descriptor)
 
 
-def cold_eviction(candidates, proc=Path("/proc"), uid=None, advise=advise_drop):
+def advise_drop(descriptor):
+    os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
+
+
+_libc = ctypes.CDLL(None, use_errno=True)
+_libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int,
+                      ctypes.c_int, ctypes.c_long]
+_libc.mmap.restype = ctypes.c_void_p
+_libc.mincore.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_ubyte)]
+_libc.mincore.restype = ctypes.c_int
+_libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+_libc.munmap.restype = ctypes.c_int
+
+
+def resident_file_bytes(descriptor, size):
+    if size == 0:
+        return 0
+    page_size = mmap.PAGESIZE
+    pages = (ctypes.c_ubyte * ((size + page_size - 1) // page_size))()
+    address = _libc.mmap(None, size, mmap.PROT_READ, mmap.MAP_SHARED, descriptor, 0)
+    if address == ctypes.c_void_p(-1).value:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    try:
+        if _libc.mincore(address, size, pages) != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error))
+        return sum(page & 1 for page in pages) * page_size
+    finally:
+        _libc.munmap(address, size)
+
+
+def cold_eviction(candidates, target_identity, *, proc=Path("/proc"), uid=None,
+                  advise=advise_drop, residency=resident_file_bytes):
     shared, unreadable = same_uid_mappings(proc, os.getuid() if uid is None else uid, candidates)
-    report = {"label": COLD_LABEL, "evicted": [], "skipped_shared": [], "skipped_other": [],
-              "unreadable_proc_pids": unreadable}
+    report = {"label": FRESH_XDG_LABEL, "target_binary_evicted": False,
+              "evicted": [], "partially_resident": [], "skipped_shared": [], "skipped_other": [],
+              "unreadable_proc_pids": unreadable, "evicted_bytes": 0, "residual_resident_bytes": 0}
     for identity, path in sorted(candidates.items(), key=lambda item: item[1]):
         label = redact_home(path)
         if identity in shared:
             report["skipped_shared"].append(label)
             continue
         try:
-            if unreadable:
-                raise OSError(errno.EACCES, "mapping ownership could not be established")
-            advise(identity, path)
+            with open_candidate(identity, path) as (descriptor, size):
+                try:
+                    before = residency(descriptor, size)
+                finally:
+                    advise(descriptor)
+                after = residency(descriptor, size)
         except OSError as error:
             report["skipped_other"].append({"path": label, "reason": error.strerror})
         else:
-            report["evicted"].append(label)
+            category = "partially_resident" if after else "evicted"
+            report[category].append({"path": label, "resident_bytes_before": before,
+                                     "resident_bytes_after": after})
+            report["evicted_bytes"] += max(0, before - after)
+            report["residual_resident_bytes"] += after
+            if identity == target_identity and after == 0:
+                report.update(label=COLD_LABEL, target_binary_evicted=True)
     return report
 
 

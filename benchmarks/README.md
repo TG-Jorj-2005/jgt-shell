@@ -158,10 +158,19 @@ python3 benchmarks/gate.py build/bench/g4-niri-product/summary.json
   target launches. This captures the whole shell subset with its solid
   wallpaper. JGT also reports the separate wallpaper shm extent.
 - JGT records settled frames in a minute-safe window and frame-counter
-  changes bracketed around minute ticks. The cold startup probe runs after
-  the ordinary launch using fresh XDG state and cache and POSIX file advice
-  on candidate mappings exclusive to the same UID. Check the eviction and
-  skip lists alongside the best-effort spawn-to-READY time.
+  changes bracketed around minute ticks. After the ordinary launch exits,
+  the startup probe uses fresh XDG state and cache. It skips files mapped by
+  readable same-UID processes and records unreadable PIDs without blocking
+  eviction. For the other eligible files it measures page residency with
+  `mincore(2)` before and after `POSIX_FADV_DONTNEED`. The report lists each
+  measured file's before and after resident bytes and totals the bytes dropped
+  and the residual resident bytes. Linux may mask residency for files the
+  runner lacks permission to inspect, which conservatively counts those
+  pages as resident.
+- A spawn-to-READY sample is a VERIFIED cold start when the JGT executable
+  has zero observed resident bytes after the advice. Shared or still-resident
+  libraries may remain warm. Other samples are labelled “fresh-XDG start,
+  page cache not evicted” and have their own timing distribution.
 - A separate main-process smaps snapshot groups RSS, PSS, private clean plus
   dirty, anonymous and swap by mapping type. The variant table reports the
   median per category in KiB. Each top-25 entry is one mapping, ranked by PSS.

@@ -8,6 +8,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -25,6 +26,10 @@ EXPECTED_ACTIONS = [{"Action": {"FocusWorkspace": {"reference": {"Id": 2}}}}]
 
 
 class Skip(Exception):
+    pass
+
+
+class ShellRequestError(AssertionError):
     pass
 
 
@@ -200,6 +205,9 @@ def shell_request(runtime, timeout, method, params, *, expected_error=None):
             if request_id == 2 and expected_error:
                 assert reply.get("error", {}).get("code") == expected_error, reply
                 return
+            if request_id == 2 and "error" in reply:
+                assert "result" not in reply, reply
+                raise ShellRequestError(reply["error"])
             assert "result" in reply, reply
     return reply["result"]
 
@@ -394,7 +402,41 @@ def add_scaled_output(sway, timeout):
     return output
 
 
-def interact_scaled(sway, output, pointer, keyboard, fake, runtime, expect, timeout):
+def assert_bar_wire_damage(log, buffer_sizes, *, full_repaint=False):
+    output_name = re.compile(r'\bwl_output#(\d+)\.name\("([^"]+)"\)$')
+    layer = re.compile(
+        r' -> zwlr_layer_shell_v1#\d+\.get_layer_surface\(new id zwlr_layer_surface_v1#\d+, '
+        r'wl_surface#(\d+), wl_output#(\d+), \d+, "jgt-bar"\)$')
+    request = re.compile(r' -> wl_surface#(\d+)\.(damage_buffer|commit)\(([^()]*)\)$')
+    names, bars, pending, last_commit = {}, {}, {}, {}
+    with log.open() as stream:
+        for line in stream:
+            if not line.startswith("["):
+                continue
+            if match := output_name.search(line):
+                names[match[1]] = match[2]
+            elif match := layer.search(line):
+                surface, output_id = match.groups()
+                bars[surface] = names[output_id]
+            elif (match := request.search(line)) and match[1] in bars:
+                surface, method, arguments = match.groups()
+                name = bars[surface]
+                width, height = buffer_sizes[name]
+                if method == "commit":
+                    last_commit[surface] = pending.pop(surface, [])
+                else:
+                    rect = [int(value) for value in arguments.split(",")]
+                    x, y, w, h = rect
+                    assert 0 <= x and 0 <= y and 0 < w <= width - x and 0 < h <= height - y, \
+                        (name, rect, [width, height])
+                    pending.setdefault(surface, []).append(rect)
+    assert len(bars) == len(buffer_sizes) and set(bars.values()) == buffer_sizes.keys(), bars
+    if full_repaint:
+        for surface, name in bars.items():
+            assert last_commit[surface] == [[0, 0, *buffer_sizes[name]]], (name, last_commit[surface])
+
+
+def interact_scaled(sway, output, pointer, keyboard, fake, runtime, log, expect, timeout):
     rects = sway.outputs()
     sizes = {OUTPUT: ([1280, 40], [1280, 40]), output: ([800, 40], [1200, 60])}
 
@@ -409,6 +451,8 @@ def interact_scaled(sway, output, pointer, keyboard, fake, runtime, expect, time
         # Phase 2: a full repaint posts damage_buffer covering exactly the buffer in buffer
         # pixels, including at 1.5x (render.partialRedraw is off by default).
         assert item["bar_last_swap_damage"] == [0, 0, *sizes[name][1]], (name, item["bar_last_swap_damage"])
+    buffer_sizes = {name: item["bar_buffer_size"] for name, item in outputs(status).items()}
+    assert_bar_wire_damage(log, buffer_sizes, full_repaint=True)
     assert fake.received_actions() == [], "unexpected action before clicking"
     rect = rects[output]
     # The first pill is at x=8..40 in surface-local coordinates. It starts
@@ -452,6 +496,8 @@ def interact_scaled(sway, output, pointer, keyboard, fake, runtime, expect, time
         keyboard.tap(1)  # KEY_ESC
         wait_keyboard(default_output, "none", 3)
 
+    # Allow two new sessions even when the eight earlier requests ran in one burst.
+    time.sleep(4)
     shell_request(runtime, timeout, "bar.focus", {"output": OUTPUT})
     wait_keyboard(OUTPUT, "exclusive")
     pointer.click(rect["width"] // 2, 20, rect["width"], rect["height"])
@@ -460,8 +506,36 @@ def interact_scaled(sway, output, pointer, keyboard, fake, runtime, expect, time
     start = time.monotonic()
     shell_request(runtime, timeout, "bar.focus", {"output": output})
     wait_keyboard(output, "exclusive")
-    wait_keyboard(output, "none", 12)
-    assert time.monotonic() - start >= 9.5, "bar keyboard timeout fired early"
+    time.sleep(max(0, start + 5 - time.monotonic()))
+    assert shell_request(runtime, timeout, "bar.focus", {"output": output}) == {"output": output}
+    wait_keyboard(output, "exclusive")
+    wait_keyboard(output, "none", start + 11 - time.monotonic())
+    elapsed = time.monotonic() - start
+    assert 9.5 <= elapsed <= 11, f"bar keyboard timeout after {elapsed:.2f} s from the first request"
+
+    active = None
+    for attempt in range(10):
+        requested = OUTPUT if attempt % 2 == 0 else output
+        try:
+            assert shell_request(runtime, timeout, "bar.focus", {"output": requested}) == {"output": requested}
+        except ShellRequestError as error:
+            assert error.args[0] == {"code": "JGT-IPC-002", "message": "bar.focus rate limit exceeded"}, error
+            break
+        active = requested
+        time.sleep(0.05)  # Let Sway process the focus switch before switching again.
+    else:
+        raise AssertionError("bar.focus accepted 10 new or switched sessions without rate limiting")
+    assert active is not None
+    modes = outputs(shell_status(runtime, timeout))
+    assert modes[active]["bar_keyboard"] == "exclusive" and modes[requested]["bar_keyboard"] == "none", modes
+    assert shell_request(runtime, timeout, "bar.focus", {"output": active}) == {"output": active}
+    time.sleep(2.2)
+    assert shell_request(runtime, timeout, "bar.focus", {"output": requested}) == {"output": requested}
+    wait_keyboard(requested, "exclusive")
+    time.sleep(0.2)  # Let Sway deliver the keyboard enter after the output switch.
+    keyboard.tap(1)  # KEY_ESC
+    wait_keyboard(requested, "none", 3)
+    return buffer_sizes
 
 
 def resources(pid):
@@ -696,6 +770,8 @@ def run(args, runtime, wayland, log):
             env["LD_PRELOAD"] = args.preload
             large = add_large_outputs(sway, 2, timeout)
         if args.mode == "fractional":
+            # Only the shell connected to the private compositor and fake niri emits this trace.
+            env["WAYLAND_DEBUG"] = "client"
             workspace_output = add_scaled_output(sway, timeout)
             sock = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
             pointer = OutputPointer(sock, wayland, workspace_output, timeout)
@@ -729,7 +805,8 @@ def run(args, runtime, wayland, log):
             replacement = stack.enter_context(closing(FakeNiri(OUTPUT, 1280, 720, ("test-reconnected",))))
             niri_loss_and_recovery(fake, replacement, path, expect)
         elif args.mode == "fractional":
-            interact_scaled(sway, workspace_output, pointer, keyboard, fake, runtime, expect, timeout)
+            buffer_sizes = interact_scaled(sway, workspace_output, pointer, keyboard, fake, runtime, log, expect,
+                                           timeout)
             assert_settled_idle(expect)
         elif args.mode == "ledger-pressure":
             ledger_pressure(sway, large, log, expect)
@@ -743,6 +820,8 @@ def run(args, runtime, wayland, log):
 
         process.send_signal(signal.SIGTERM)
         assert process.wait(timeout=timeout) == 0, f"SIGTERM produced exit status {process.returncode}"
+        if args.mode == "fractional":
+            assert_bar_wire_damage(log, buffer_sizes)
 
 
 def main():

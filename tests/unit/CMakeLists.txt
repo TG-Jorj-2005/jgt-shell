@@ -7,6 +7,7 @@ pkg_check_modules(JGT_TEST_WEBP REQUIRED IMPORTED_TARGET libwebp)
 
 add_executable(jgt_unit_tests
     core/error_catalogue.cpp
+    core/token_bucket.cpp
     diagnostics/logger.cpp
     os/atomic_file.cpp
     os/event_loop.cpp

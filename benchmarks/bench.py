@@ -28,8 +28,8 @@ sys.dont_write_bytecode = True  # The runner must leave the measured checkout un
 from attribution import (CATEGORIES, GL_KEYS, MEMORY_FIELDS, SOFTWARE_NAMES, graphics_text,
                          parse_drm_fdinfo, parse_maps, parse_smaps, process_graphics_fds,
                          process_private_memory, qml_gl_fields, redact_home, validate_process_binary)
-from gate import (AFTER_TICK, COLD_LABEL, GATE_RUNS, MEMORY_OFFSETS, PAIRS, SETTLED_SECONDS, SETTLING_SECONDS,
-                  cold_eviction, dgpu_changes, idle_schedule, process_maps, rss_budgets,
+from gate import (AFTER_TICK, COLD_LABEL, FRESH_XDG_LABEL, GATE_RUNS, MEMORY_OFFSETS, PAIRS, SETTLED_SECONDS,
+                  SETTLING_SECONDS, cold_eviction, dgpu_changes, idle_schedule, process_maps, rss_budgets,
                   safe_idle_delay, sampled_frames, variant_samples)
 from provenance import check_unchanged, executable_info, git, verify_build, verify_version
 
@@ -940,7 +940,7 @@ def collect_attribution(session, target, record):
         record["memory"]["attribution"] = parse_smaps(stream, str(session.args.target_binary))
 
 
-def measure_cold(session, candidates, record):
+def measure_cold(session, candidates, target_identity, record):
     overrides = {}
     for kind in ("CACHE", "STATE"):
         path = session.target_directory / f"cold-{kind.lower()}"
@@ -948,7 +948,7 @@ def measure_cold(session, candidates, record):
         overrides[f"XDG_{kind}_HOME"] = str(path)
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
         notify.bind(str(session.target_directory / "notify-cold"))
-        record["cold_start"] = cold_eviction(candidates)
+        record["cold_start"] = cold_eviction(candidates, target_identity)
         target, startup = session.start_target(notify, overrides, name="target-cold")
     validate_process_binary(PROC / str(target.pid), session.args.target_binary)
     record["cold_start"]["startup_ms"] = startup
@@ -971,7 +971,7 @@ def run_once(args, record, session):
         candidates = process_maps(maps) if native else {}
         if native:
             executable = args.target_binary.stat()
-            candidates[executable.st_dev, executable.st_ino] = str(args.target_binary)
+            target_identity = (executable.st_dev, executable.st_ino)
         if session.fake_niri is not None:
             wait_for(lambda: True if session.fake_niri.stream is not None else None,
                      "the target's fake niri EventStream", [target, *session.required])
@@ -993,6 +993,7 @@ def run_once(args, record, session):
         session.check_host(force=True)
         if native:
             candidates.update(process_maps(maps))
+            candidates[target_identity] = str(args.target_binary)
         if target.poll() is not None:
             raise RuntimeError("target exited before SIGTERM")
         target.send_signal(signal.SIGTERM)
@@ -1005,7 +1006,7 @@ def run_once(args, record, session):
             stats = read_stats(session.target_directory / "target.log")
             stats["graphics_stack"] = native_graphics(stats.get("graphics_stack"))
             record["frame_stats"] = stats
-            measure_cold(session, candidates, record)
+            measure_cold(session, candidates, target_identity, record)
         if any(process.poll() is not None for process in session.required):
             raise RuntimeError("the compositor or a fixture window exited during the run")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
@@ -1020,7 +1021,9 @@ def run_once(args, record, session):
 def scalar_metrics(run):
     result = {key: run[key] for key in ("startup_ms", "exit_code") if key in run}
     if "cold_start" in run:
-        result["cold_start.startup_ms"] = run["cold_start"].get("startup_ms")
+        probe = run["cold_start"]
+        metric = "cold_start.startup_ms" if probe.get("target_binary_evicted") is True else "fresh_xdg_start.startup_ms"
+        result[metric] = probe.get("startup_ms")
     for scope in ("main", "tree", "niri", "target_tree_plus_niri", "niri_baseline_without_target",
                   "target_tree_plus_niri_delta"):
         result.update({f"{scope}.{name}": value
@@ -1134,8 +1137,11 @@ def summary_lines(summary, *, include_order=True):
                       f"{data['completed']} of {data['attempted']} runs completed.", ""])
         if gate := data["settled_window_gate"]:
             lines.extend([f"Zero-frame settled window — {gate['pass']} pass, {gate['fail']} fail, "
-                          f"{gate['unverified']} unverified.", "",
-                          f"Startup with dropped file cache — {COLD_LABEL}.", ""])
+                          f"{gate['unverified']} unverified.", ""])
+        for label, metric in ((COLD_LABEL, "cold_start.startup_ms"),
+                              (FRESH_XDG_LABEL, "fresh_xdg_start.startup_ms")):
+            if metric in data["metrics"]:
+                lines.extend([f"{label} — {data['metrics'][metric]['n']} samples.", ""])
         lines.extend(["| Metric | Median | Min | Max | Samples |", "|---|---:|---:|---:|---:|"])
         for name, stats in data["metrics"].items():
             values = ["—" if stats[key] is None else f"{stats[key]:.6g}"
@@ -1332,27 +1338,57 @@ def test_gate():
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch)
         proc = path / "proc"
-        line = "10-20 r--p 00 08:02 {} {}\n"
-        for pid, uid, inode in ((10, 1000, 42), (11, 1001, 43)):
+        files = {}
+        for name in ("shared", "private copy", "partial", "removed (deleted)"):
+            candidate = path / name
+            candidate.write_bytes(b"fixture")
+            st = candidate.stat()
+            files[name] = (st.st_dev, st.st_ino)
+
+        def line(identity, filename):
+            device, inode = identity
+            return f"10-20 r--p 00 {os.major(device):x}:{os.minor(device):x} {inode} {filename}\n"
+
+        for pid, uid in ((10, 1000), (11, 1001), (12, 1000)):
             process = proc / str(pid)
             process.mkdir(parents=True)
             (process / "status").write_text(f"Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
-            (process / "maps").write_text(line.format(inode, "/usr/lib/another hard link"))
+        (proc / "10/maps").write_text(line(files["shared"], "/usr/lib/another hard link"))
+        (proc / "11/maps").write_text(line(files["private copy"], "/usr/lib/another hard link"))
+        (proc / "12/maps").mkdir()  # A maps read fails even when the self-test runs as root.
         mapped = path / "target-maps"
-        mapped.write_text(line.format(42, "/usr/lib/shared") + line.format(43, "/usr/lib/private copy")
-                          + line.format(44, "/usr/lib/removed (deleted)"))
-        requested = []
+        mapped.write_text("".join(line(identity, path / name) for name, identity in files.items()))
 
-        def advise(_identity, filename):
-            requested.append(filename)
-            if filename.endswith("(deleted)"):
-                raise OSError(errno.ENOENT, "mapping was deleted")
+        for target, label, evicted in (("private copy", COLD_LABEL, True), ("partial", FRESH_XDG_LABEL, False)):
+            requested = set()
 
-        files = process_maps(mapped)
-        report = cold_eviction(files, proc, 1000, advise)
-        assert report["evicted"] == ["/usr/lib/private copy"] and report["skipped_shared"] == ["/usr/lib/shared"]
-        assert requested == ["/usr/lib/private copy", "/usr/lib/removed (deleted)"]
-        assert report["skipped_other"][0]["reason"] == "mapping was deleted"
+            def advise(descriptor):
+                requested.add(os.fstat(descriptor).st_ino)
+
+            def residency(descriptor, size):
+                assert size == len(b"fixture")
+                inode = os.fstat(descriptor).st_ino
+                if inode not in requested:
+                    return 8192
+                return 4096 if inode == files["partial"][1] else 0
+
+            report = cold_eviction(process_maps(mapped), files[target], proc=proc, uid=1000,
+                                   advise=advise, residency=residency)
+            assert report["unreadable_proc_pids"] == [12]
+            assert report["skipped_shared"] == [redact_home(str(path / "shared"))]
+            assert requested == {files[name][1] for name in ("private copy", "partial")}
+            assert report["skipped_other"][0]["reason"] == "mapping was deleted"
+            assert report["evicted"] == [{"path": redact_home(str(path / "private copy")),
+                                          "resident_bytes_before": 8192,
+                                          "resident_bytes_after": 0}]
+            assert report["partially_resident"] == [{"path": redact_home(str(path / "partial")),
+                                                     "resident_bytes_before": 8192,
+                                                     "resident_bytes_after": 4096}]
+            assert report["evicted_bytes"] == 12288 and report["residual_resident_bytes"] == 4096
+            assert report["label"] == label and report["target_binary_evicted"] is evicted
+            report["startup_ms"] = 20
+            metric = "cold_start.startup_ms" if evicted else "fresh_xdg_start.startup_ms"
+            assert scalar_metrics({"cold_start": report}) == {metric: 20}
 
         settings = {"compositor": "headless-gpu", "renderer": "gles2", "software": False,
                     "egl_vendor": "system", "warmup_s": 0, "idle_s": 1}
@@ -1497,6 +1533,8 @@ def self_test():
     assert switches["ipc_reply_ms"] == 310 and switches["ipc_errors"] == 1
     records = [{"target": "jgt", "status": "ok", "startup_ms": value,
                 "memory": {"attribution": attribution}} for value in (10, 30)]
+    records[0]["cold_start"] = {"startup_ms": 8, "target_binary_evicted": True}
+    records[1]["cold_start"] = {"startup_ms": 25, "target_binary_evicted": False}
     invalid = {"run": 2, "sample": 2, "attempt": 1, "target": "jgt", "startup_ms": 500,
                "status": "invalid-host-locked", "error": "no nested Wayland frame callback for 5 s"}
     summary = summarize([*records, invalid], {"compositor": "nested-niri", "renderer": "niri",
@@ -1510,6 +1548,9 @@ def self_test():
         write_summary(path, summary)
         rendered = read(path / "summary.md")
         assert invalid["status"] in rendered and "| stacks | 27 | 7 | 10 | 8 | 2 |" in rendered
+        assert COLD_LABEL in rendered and FRESH_XDG_LABEL in rendered
+        assert "| cold_start.startup_ms | 8 | 8 | 8 | 1 |" in rendered
+        assert "| fresh_xdg_start.startup_ms | 25 | 25 | 25 | 1 |" in rendered
         dev = path / "dev"
         sysfs = path / "sys"
         fake_chars = sysfs / "dev/char"

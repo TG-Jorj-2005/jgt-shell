@@ -84,8 +84,12 @@ Result<std::string> encode(const Json& value, std::size_t cap) {
     return frame;
 }
 
-Json wireError(const Json& id, ErrorCode code) {
-    return {{"id", id}, {"error", {{"code", errorInfo(code)->id}}}};
+Json wireError(const Json& id, ErrorCode code, std::string_view message = {}) {
+    Json error{{"code", errorInfo(code)->id}};
+    if (!message.empty()) {
+        error["message"] = message;
+    }
+    return {{"id", id}, {"error", std::move(error)}};
 }
 
 bool unsignedInteger(const Json& value) {
@@ -362,8 +366,11 @@ struct Server::State : std::enable_shared_from_this<State> {
             return false;
         }
         if (!result) {
-            report(result.error().code);
-            return enqueue(peer, wireError(id, result.error().code));
+            const auto& error = result.error();
+            report(error.code);
+            // Handler policy rejections carry a fixed, diagnostic-safe reason.
+            const auto reason = error.code == ErrorCode::IPC_002 ? error.message : std::string_view{};
+            return enqueue(peer, wireError(id, error.code, reason));
         }
         return enqueue(peer, {{"id", id}, {"result", std::move(*result)}});
     }
