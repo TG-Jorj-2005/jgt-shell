@@ -4,7 +4,6 @@ set_target_properties(jgtctl PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY
 target_sources(jgtctl PRIVATE $<TARGET_OBJECTS:jgt_theme>)
 target_include_directories(jgtctl PRIVATE "$<TARGET_PROPERTY:jgt_theme,INTERFACE_INCLUDE_DIRECTORIES>")
 target_link_libraries(jgtctl PRIVATE
-    jgt_core jgt_diagnostics jgt_config jgt_ipc jgt_platform_os)
-target_compile_definitions(jgtctl PRIVATE JGT_VERSION="${PROJECT_VERSION}")
+    jgt_build_info jgt_core jgt_diagnostics jgt_config jgt_ipc jgt_platform_os)
 jgt_set_warnings(jgtctl)
 jgt_enable_sanitizers(jgtctl)

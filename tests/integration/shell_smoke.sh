@@ -4,10 +4,7 @@ set -eu
 shell=$1
 mode=$2
 unset NIRI_SOCKET NOTIFY_SOCKET
-number='[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?'
-sample="($number|null)"
-percentiles="\"p50\":$sample,\"p95\":$sample,\"p99\":$sample,\"samples\":[0-9]+"
-stats="^\{\"draw_calls\":[1-9][0-9]*,\"frame_cpu_us\":\{\"max\":$number,$percentiles\},\"frames_rendered\":([3-9]|[1-9][0-9]+),\"frames_skipped_idle\":[0-9]+,\"presented_interval_us\":(null|\{$percentiles\}),\"texture_bytes\":[1-9][0-9]*\}$"
+check="$(dirname "$0")/check_stats.py"
 if [ "$mode" = frames ]; then
     config="$XDG_CONFIG_HOME/shell-smoke.json"
     printf '%s\n' '{"schemaVersion":1,"bar":{"showSeconds":true}}' > "$config"
@@ -16,7 +13,7 @@ if [ "$mode" = frames ]; then
         cat "$log" >&2
         exit 1
     fi
-    if ! grep -Eq "$stats" "$log"; then
+    if ! python3 -I "$check" "$log"; then
         cat "$log" >&2
         exit 1
     fi
@@ -31,7 +28,7 @@ else
         exit 1
     fi
     trap - EXIT
-    if ! grep -Eq "$stats" "$log"; then
+    if ! python3 -I "$check" "$log"; then
         cat "$log" >&2
         exit 1
     fi

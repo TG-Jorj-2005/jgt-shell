@@ -29,6 +29,15 @@ Proc proc(const char* name) {
     return reinterpret_cast<Proc>(eglGetProcAddress(name));
 }
 
+std::string graphicsString(const char* value) {
+    std::string text;
+    for (std::size_t i = 0; value && i < 256 && value[i] != '\0'; ++i) {
+        const auto character = value[i];
+        text += character >= ' ' && character <= '~' ? character : '?';
+    }
+    return text;
+}
+
 bool extension(const char* extensions, std::string_view wanted) {
     std::string_view list = extensions ? extensions : "";
     while (!list.empty()) {
@@ -217,6 +226,7 @@ struct Renderer::Impl {
     VertexArray vao;
     Uniforms uniforms{};
     std::string renderer;
+    std::string eglVendor, eglVersion, glVendor, glVersion;
     bool software = false;
     GLint maxTextureSize = 0;
     std::array<GLint, 2> maxViewport{};
@@ -394,6 +404,8 @@ Result<void> Renderer::Impl::init() {
         return eglError("Could not initialize EGL on the Wayland display");
     }
     initialized = true;
+    eglVendor = graphicsString(eglQueryString(display, EGL_VENDOR));
+    eglVersion = graphicsString(eglQueryString(display, EGL_VERSION));
     const auto* extensions = eglQueryString(display, EGL_EXTENSIONS);
     if (major == 1 && minor < 5) {
         if (!extension(clientExtensions, "EGL_EXT_platform_wayland") ||
@@ -491,16 +503,16 @@ Result<void> Renderer::Impl::init() {
             compiler(2);
         }
     }
-    if (const auto* name = reinterpret_cast<const char*>(glGetString(GL_RENDERER))) {
-        renderer = name;
-    } else {
-        renderer.clear();
-    }
+    renderer = graphicsString(reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
+    glVendor = graphicsString(reinterpret_cast<const char*>(glGetString(GL_VENDOR)));
+    glVersion = graphicsString(reinterpret_cast<const char*>(glGetString(GL_VERSION)));
     std::string lowercase = renderer;
     std::ranges::transform(lowercase, lowercase.begin(), [](char c) {
         return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
     });
-    software = lowercase.contains("llvmpipe") || lowercase.contains("softpipe") || lowercase.contains("swrast");
+    software = lowercase.contains("llvmpipe") || lowercase.contains("softpipe") ||
+        lowercase.contains("swrast") || lowercase.contains("swiftshader") ||
+        lowercase.contains("software rasterizer");
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
     glGetIntegerv(GL_MAX_VIEWPORT_DIMS, maxViewport.data());
     if (auto ready = checkGl("Could not query GLES renderer capabilities"); !ready) {
@@ -668,7 +680,8 @@ void Renderer::detach(TargetId id) noexcept {
 }
 
 RendererInfo Renderer::info() const noexcept {
-    return {impl_->renderer, impl_->software};
+    return {impl_->renderer, impl_->software, impl_->eglVendor, impl_->eglVersion,
+            impl_->glVendor, impl_->glVersion};
 }
 
 Result<TextureId> Renderer::createTexture(TextureFormat format, PhysicalSize size) try {

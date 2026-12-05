@@ -11,6 +11,10 @@
 #include <list>
 #include <type_traits>
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
 #include <linux/input-event-codes.h>
 #include <systemd/sd-daemon.h>
 
@@ -198,6 +202,8 @@ private:
     Result<void> ensureWorkers();
     Result<void> startIpc();
     ipc::Json status() const;
+    ipc::Json graphicsStack() const;
+    ipc::Json memoryAttribution() const;
     void ready();
 
     const Options& options_;
@@ -319,9 +325,66 @@ ipc::Json Shell::status() const {
     const auto link = niriStatus ? niriStatus->link : CompositorLink::Unavailable;
     return {{"ready", ready_}, {"outputs", outputs_.size()}, {"output_details", std::move(details)},
         {"compositor_available", static_cast<bool>(snapshot_)}, {"safe_mode", options_.safeMode},
-        {"lite", lite_}, {"render", stats_.json()}, {"niri", {{"link", linkName(link)},
+        {"lite", lite_}, {"render", stats_.json()}, {"graphics_stack", graphicsStack()},
+        {"memory_attribution", memoryAttribution()}, {"niri", {{"link", linkName(link)},
             {"workspaces", snapshot_ && !snapshot_->workspacesStale ? snapshot_->workspaces.size() : 0},
             {"windows", snapshot_ && !snapshot_->windowsStale ? snapshot_->windows.size() : 0}}}};
+}
+
+ipc::Json Shell::graphicsStack() const {
+    if (!renderer_) {
+        return nullptr;
+    }
+    const auto info = renderer_->info();
+    return {{"egl_vendor", info.eglVendor}, {"egl_version", info.eglVersion},
+            {"gl_vendor", info.glVendor}, {"gl_renderer", info.renderer},
+            {"gl_version", info.glVersion}, {"software", info.software}};
+}
+
+ipc::Json Shell::memoryAttribution() const {
+    using ipc::Json;
+    Json heap = nullptr;
+#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
+#if __GLIBC_PREREQ(2, 33)
+    const auto allocator = ::mallinfo2();
+    heap = {{"arena", allocator.arena}, {"hblkhd", allocator.hblkhd},
+            {"uordblks", allocator.uordblks}, {"fordblks", allocator.fordblks}};
+#endif
+#endif
+    const auto atlas = atlas_ ? atlas_->bytes() : AtlasByteBudget{};
+    auto buffers = Json::array();
+    std::size_t outputIndex = 0;
+    const auto estimate = [&](std::string_view role, wayland::Size pixels, unsigned count) {
+        if (pixels.width > 0 && pixels.height > 0) {
+            const auto bytes = static_cast<std::uint64_t>(pixels.width) *
+                static_cast<std::uint64_t>(pixels.height) * 4 * count;
+            buffers.push_back({{"output_index", outputIndex}, {"surface", role},
+                {"width_px", pixels.width}, {"height_px", pixels.height},
+                {"swap_buffers", count}, {"estimated_bytes", bytes}});
+        }
+    };
+    for (const auto& output : outputs_) {
+        const auto& background = output.background;
+        if (background.buffer && !background.surface->current().closed) {
+            estimate("wallpaper", background.buffer->size(), 1);
+        }
+        const auto addView = [&](std::string_view role, const View& view) {
+            if (view.mapped()) {
+                // EGL does not report the driver's swap chain length.
+                estimate(role, view.surface->current().pixels, 2);
+            }
+        };
+        addView("bar", output.bar);
+        addView("dock", output.dock);
+        addView("popup", output.popup);
+        ++outputIndex;
+    }
+    return {{"glyph_atlas_r8_bytes", atlas.coverage}, {"glyph_atlas_rgba_bytes", atlas.color},
+            {"texture_cache_bytes", textures_ ? textures_->bytes() : 0},
+            {"gpu_texture_bytes", renderer_ ? renderer_->stats().textureBytes : 0},
+            {"surface_buffers", std::move(buffers)},
+            {"worker_pool_threads", workers_ ? workers_->workerCount() : 0},
+            {"mallinfo2_bytes", std::move(heap)}};
 }
 
 Result<void> Shell::run() {
@@ -367,7 +430,10 @@ Result<void> Shell::run() {
     const auto dispatched = failure_ ? Result<void>{std::unexpected(*failure_)} : display_->run();
     if (options_.stats) {
         const auto caps = display_->capabilities().snapshot().value;
-        std::cerr << stats_.exitJson(caps && caps->presentation).dump() << '\n';
+        auto stats = stats_.exitJson(caps && caps->presentation);
+        stats["graphics_stack"] = graphicsStack();
+        stats["memory_attribution"] = memoryAttribution();
+        std::cerr << stats.dump() << '\n';
     }
     if (failure_) {
         return std::unexpected(*failure_);
@@ -679,7 +745,15 @@ Result<void> Shell::ensureRenderer(View& view) {
             return std::unexpected(created.error());
         }
         renderer_ = std::move(*created);
-        if (renderer_->info().software) {
+        const auto info = renderer_->info();
+        diagnostics::LogFields fields;
+        fields.graphics = diagnostics::GraphicsFields{
+            info.eglVendor, info.eglVersion, info.glVendor, info.renderer,
+            info.glVersion, info.software};
+        logger_.write({.level = diagnostics::Level::Info, .module = ModuleId::Graphics,
+                       .code = {}, .operation = diagnostics::Operation::Initialize,
+                       .fields = fields});
+        if (info.software) {
             switch (config_.graphics.softwareRendering) {
             case config::SoftwareRendering::Refuse:
                 return fail(ErrorCode::GPU_005, "Software rendering refused by graphics policy");

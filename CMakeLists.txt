@@ -14,6 +14,20 @@ include(CTest)
 
 option(JGT_BUILD_SVG_SPIKE "Build the librsvg and LunaSVG comparison benchmark" OFF)
 
+find_package(Git QUIET)
+set(jgt_build_info_dir "${PROJECT_BINARY_DIR}/generated")
+add_custom_target(jgt_build_info_header ALL
+    BYPRODUCTS "${jgt_build_info_dir}/jgt/build_info.hpp"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+        "-DHEADER=${jgt_build_info_dir}/jgt/build_info.hpp"
+        "-DVERSION=${PROJECT_VERSION}" "-DBUILD_TYPE=${CMAKE_BUILD_TYPE}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/BuildInfo.cmake"
+    VERBATIM)
+add_library(jgt_build_info INTERFACE)
+add_dependencies(jgt_build_info jgt_build_info_header)
+target_include_directories(jgt_build_info INTERFACE "${jgt_build_info_dir}")
+
 add_subdirectory(libs/core)
 add_subdirectory(libs/diagnostics)
 add_subdirectory(libs/platform/api)

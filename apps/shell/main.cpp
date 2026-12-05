@@ -3,16 +3,22 @@
 #include <charconv>
 #include <iostream>
 
+#include <jgt/build_info.hpp>
+
 namespace {
 
 void usage(std::ostream& out) {
     out << "Usage: jgt-shell [--config PATH] [--safe-mode] [--exit-after-frames N]"
-           " [--stats-on-exit] [--help]\n";
+           " [--stats-on-exit] [--help] [--version]\n";
 }
 
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (argc == 2 && std::string_view(argv[1]) == "--version") {
+        std::cout << "jgt-shell " << jgt::build::versionLine << '\n';
+        return 0;
+    }
     jgt::shell::Options options;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];

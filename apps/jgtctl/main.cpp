@@ -6,6 +6,7 @@
 #include <iostream>
 #include <sys/stat.h>
 
+#include <jgt/build_info.hpp>
 #include <jgt/config/config.hpp>
 #include <jgt/core/detail/bounded_json.hpp>
 #include <jgt/ipc/ipc.hpp>
@@ -72,6 +73,9 @@ struct Report {
     int print(bool json) const {
         if (json) {
             std::cout << Json{{"schemaVersion", 1}, {"exitCode", exit}, {"shellReachable", reachable},
+                              {"build", {{"version", build::version}, {"revision", build::revision},
+                                         {"describe", build::description}, {"dirty", build::dirty},
+                                         {"build_type", build::type}}},
                               {"checks", checks}}.dump() << '\n';
         } else {
             for (const auto& check : checks) {
@@ -231,7 +235,7 @@ int run(int argc, char** argv) {
     }
     const std::string_view command(argv[1]);
     if (command == "version" && argc == 2) {
-        std::cout << "jgtctl " JGT_VERSION "\n";
+        std::cout << "jgtctl " << build::versionLine << '\n';
         return Ok;
     }
 

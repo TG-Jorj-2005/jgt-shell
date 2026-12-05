@@ -28,7 +28,7 @@ struct InputEvent {
     std::uint32_t group = 0;
     bool pressed = false;
     bool repeated = false;
-    std::string text;
+    std::string text{};
 };
 
 enum class Cursor { Default, Pointer, Text, Crosshair, Move, Wait };

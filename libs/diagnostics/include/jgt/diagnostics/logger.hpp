@@ -21,12 +21,22 @@ enum class ModuleId {
 enum class Operation { Initialize, Start, Run, Stop, Read, Write, Dispatch, Render, Recover };
 enum class RecoveryResult { NotAttempted, Succeeded, Failed, Deferred };
 
+struct GraphicsFields {
+    std::string_view eglVendor;
+    std::string_view eglVersion;
+    std::string_view glVendor;
+    std::string_view glRenderer;
+    std::string_view glVersion;
+    bool software = false;
+};
+
 struct LogFields {
     std::optional<std::uint64_t> id;
     std::optional<std::uint64_t> count;
     std::optional<std::uint64_t> durationMicroseconds;
     std::optional<int> systemError;
     std::optional<std::string_view> appId;
+    std::optional<GraphicsFields> graphics{};
 };
 
 struct LogRecord {

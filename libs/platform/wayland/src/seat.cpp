@@ -26,6 +26,11 @@ constexpr wl_pointer_listener pointerListener{
 #ifdef WL_POINTER_AXIS_RELATIVE_DIRECTION_SINCE_VERSION
     listen<Seat, &Seat::axisDirection>,
 #endif
+#ifdef WL_POINTER_WARP_SINCE_VERSION
+    // wl_pointer.warp needs wl_seat v11. display.cpp binds wl_seat at most at v9, so the
+    // compositor never sends it. Raise that limit only after adding a handler here.
+    nullptr,
+#endif
 };
 constexpr wl_keyboard_listener keyboardListener{
     listen<Seat, &Seat::keymap>, listen<Seat, &Seat::keyboardEnter>, listen<Seat, &Seat::keyboardLeave>,

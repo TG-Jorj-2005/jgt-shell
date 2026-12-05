@@ -243,6 +243,19 @@ void Logger::write(const LogRecord& record) noexcept {
             appendQuoted(text, app);
             text += ',';
         }
+        if (const auto& graphics = record.fields.graphics; graphics && record.module == ModuleId::Graphics) {
+            const auto appendGraphics = [&](std::string_view name, std::string_view value) {
+                std::format_to(std::back_inserter(text), "\"{}\":", name);
+                appendQuoted(text, value.substr(0, 256));
+                text += ',';
+            };
+            appendGraphics("egl_vendor", graphics->eglVendor);
+            appendGraphics("egl_version", graphics->eglVersion);
+            appendGraphics("gl_vendor", graphics->glVendor);
+            appendGraphics("gl_renderer", graphics->glRenderer);
+            appendGraphics("gl_version", graphics->glVersion);
+            text += graphics->software ? "\"software\":true," : "\"software\":false,";
+        }
         if (bucket.suppressed != 0) {
             appendNumber("suppressed", std::optional{bucket.suppressed});
         }

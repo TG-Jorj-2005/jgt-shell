@@ -21,6 +21,13 @@ import tempfile
 import threading
 import time
 
+sys.dont_write_bytecode = True  # The runner must leave the measured checkout untouched.
+
+from attribution import (CATEGORIES, GL_KEYS, MEMORY_FIELDS, SOFTWARE_NAMES, graphics_text,
+                         parse_drm_fdinfo, parse_maps, parse_smaps, process_graphics_fds,
+                         qml_gl_fields, redact_home, validate_process_binary)
+from provenance import check_unchanged, executable_info, git, verify_build, verify_version
+
 MESA_VENDOR = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -245,6 +252,7 @@ class Session:
         self.last_lock_check = -math.inf
         self.heartbeat_started = None
         self.last_frame = {}
+        self.qml_graphics = {}
         self.env = os.environ.copy()
         for key in (
             "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "WAYLAND_DEBUG", "DISPLAY", "SWAYSOCK",
@@ -255,6 +263,7 @@ class Session:
             "WLR_RENDER_DRM_DEVICE", "WLR_RENDERER_ALLOW_SOFTWARE", "WLR_HEADLESS_OUTPUTS",
             "DRI_PRIME", "GBM_BACKEND", "MESA_LOADER_DRIVER_OVERRIDE", "__NV_PRIME_RENDER_OFFLOAD",
             "LIBGL_ALWAYS_INDIRECT", "GALLIUM_DRIVER", "QSG_RHI_BACKEND", "QT_QUICK_BACKEND",
+            "QSG_INFO", "QT_LOGGING_RULES", "QT_LOGGING_CONF", "QT_MESSAGE_PATTERN",
             "__EGL_VENDOR_LIBRARY_FILENAMES", "__EGL_VENDOR_LIBRARY_DIRS",
         ):
             self.env.pop(key, None)
@@ -443,7 +452,7 @@ class Session:
             env["__EGL_VENDOR_LIBRARY_FILENAMES"] = MESA_VENDOR
             env.pop("__EGL_VENDOR_LIBRARY_DIRS", None)
         if self.args.target == "jgt":
-            command = [str(self.args.jgt_binary), "--stats-on-exit"]
+            command = [str(self.args.target_binary), "--stats-on-exit"]
             started = time.monotonic()
             self.target = target = self.spawn(command, "target", env)
             deadline = started + 15
@@ -454,20 +463,24 @@ class Session:
         else:
             env["QT_QPA_PLATFORM"] = "wayland"
             env["QSG_RHI_BACKEND"] = "opengl"
+            env["QSG_INFO"] = "1"
             ready = threading.Event()
             ready_at = []
 
             def read_stdout():
                 with target.stdout:
                     for line in target.stdout:
+                        self.qml_graphics.update(qml_gl_fields(line.decode(errors="replace").rstrip()))
                         if not ready_at and line.rstrip().endswith(b"JGT-QML-READY"):
                             ready_at.append(time.monotonic())
                             ready.set()
 
             started = time.monotonic()
-            command = ["quickshell", "--no-color", "--log-rules", "qml.debug=true",
+            command = [str(self.args.target_binary), "--no-color", "--log-rules",
+                       "qml.debug=true;qt.rhi.general=true;qt.scenegraph.general=true",
                        "--path", str(ROOT / "benchmarks/qml-subset/shell.qml")]
-            self.target = target = self.spawn(command, "target", env, stdout=subprocess.PIPE)
+            self.target = target = self.spawn(command, "target", env, stdout=subprocess.PIPE,
+                                              stderr=subprocess.STDOUT)
             threading.Thread(target=read_stdout, daemon=True).start()
             deadline = started + 15
             while time.monotonic() < deadline and target.poll() is None:
@@ -542,10 +555,10 @@ def read_exact(conn, size, deadline):
     return data
 
 
-def frame_snapshot(directory):
+def status_snapshot(directory):
     started = time.monotonic()
     deadline = started + FRAME_QUERY_TIMEOUT
-    frames, error = None, None
+    status, error = None, None
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(FRAME_QUERY_TIMEOUT)
@@ -563,15 +576,26 @@ def frame_snapshot(directory):
                 reply = json.loads(read_exact(conn, size, deadline))
                 if reply["id"] != request_id:
                     raise ValueError("unexpected IPC reply ID")
-            frames = reply["result"]["render"]["frames_rendered"]
-            if type(frames) is not int or frames < 0:
-                raise ValueError("invalid frame counter")
+            status = reply["result"]
+            if not isinstance(status, dict):
+                raise ValueError("invalid status reply")
     except TimeoutError:
         error = "timeout"
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         error = "invalid or unavailable status reply"
     finished = time.monotonic()
-    return frames if error is None else None, finished, (finished - started) * 1000, error
+    return status if error is None else None, finished, (finished - started) * 1000, error
+
+
+def frame_snapshot(directory):
+    status, finished, latency, error = status_snapshot(directory)
+    if status is None:
+        return None, finished, latency, error
+    render = status.get("render")
+    frames = render.get("frames_rendered") if isinstance(render, dict) else None
+    if type(frames) is not int or frames < 0:
+        return None, finished, latency, "invalid frame counter"
+    return frames, finished, latency, None
 
 
 def nested_switch(session, index):
@@ -664,6 +688,41 @@ def read_stats(path):
     raise RuntimeError("jgt-shell exited without frame statistics")
 
 
+def native_graphics(stack):
+    keys = (*GL_KEYS, "egl_vendor", "egl_version")
+    if not isinstance(stack, dict) or type(stack.get("software")) is not bool or not all(
+        isinstance(stack.get(key), str) and stack[key].strip() for key in keys
+    ):
+        raise ValueError("jgt-shell did not report complete EGL and GL context information")
+    return {**{key: graphics_text(stack[key]) for key in keys}, "software": stack["software"]}
+
+
+def collect_attribution(session, target, record):
+    proc = PROC / str(target.pid)
+    validate_process_binary(proc, session.args.target_binary)
+    if session.args.target == "jgt":
+        status, _, _, error = status_snapshot(session.directory)
+        if status is None:
+            raise RuntimeError(f"post-warmup status query failed ({error})")
+        stack = native_graphics(status.get("graphics_stack"))
+        memory = status.get("memory_attribution")
+        if not isinstance(memory, dict):
+            raise ValueError("jgt-shell did not report memory attribution")
+        record["native_memory"] = memory
+    else:
+        stack = session.qml_graphics.copy()
+        if not all(stack.get(key) for key in GL_KEYS):
+            raise ValueError("Qt startup log did not report GL vendor, renderer and version")
+        stack.update(egl_vendor=None, egl_version=None,
+                     software=any(name in stack["gl_renderer"].lower() for name in SOFTWARE_NAMES))
+    with (proc / "maps").open(errors="replace") as stream:
+        libraries = parse_maps(stream)
+    record["graphics_stack"] = {**stack, "mapped_gl_libraries": libraries,
+                                **process_graphics_fds(proc)}
+    with (proc / "smaps").open(errors="replace") as stream:
+        record["memory"]["attribution"] = parse_smaps(stream, str(session.args.target_binary))
+
+
 def run_once(args, record, settings, node, allow_fallback):
     with tempfile.TemporaryDirectory(prefix="jgt-bench-", dir="/tmp") as scratch:
         directory = Path(scratch)
@@ -682,6 +741,7 @@ def run_once(args, record, settings, node, allow_fallback):
             memory = counters(target.pid, idle=True, memory=True)["processes"]
             record["memory"] = {"main": memory[target.pid], "tree": memory_tree(memory),
                                 "processes": memory}
+            collect_attribution(session, target, record)
             record["idle"] = measure_idle(target.pid, args.idle, session)
             record["idle_survived"] = target.poll() is None
             record["interaction_scope"] = "fake-niri" if session.fake_niri is not None else "niri"
@@ -696,7 +756,9 @@ def run_once(args, record, settings, node, allow_fallback):
                 raise RuntimeError(f"unexpected target exit status {record['exit_code']} after SIGTERM")
             record["terminated"] = True
             if args.target == "jgt":
-                record["frame_stats"] = read_stats(directory / "target.log")
+                stats = read_stats(directory / "target.log")
+                stats["graphics_stack"] = native_graphics(stats.get("graphics_stack"))
+                record["frame_stats"] = stats
             if any(process.poll() is not None for process in session.required):
                 raise RuntimeError("the compositor or a fixture window exited during the run")
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
@@ -718,6 +780,8 @@ def scalar_metrics(run):
     result.update({f"interaction.{name}": value for name, value in run.get("interaction", {}).items()
                    if isinstance(value, (int, float)) or value is None})
     for name, value in (run.get("frame_stats") or {}).items():
+        if name in ("graphics_stack", "memory_attribution"):
+            continue
         if isinstance(value, dict):
             result.update({f"frames.{name}.{stat}": metric for stat, metric in value.items()})
         elif value is None and name == "presented_interval_us":
@@ -734,7 +798,8 @@ def summarize(records, settings):
               "invalid_runs": [{key: run[key] for key in ("run", "sample", "attempt", "target", "status", "error")}
                                for run in records if run["status"] != "ok"]}
     for target, runs in grouped.items():
-        samples = [scalar_metrics(run) for run in runs if run["status"] == "ok"]
+        successful = [run for run in runs if run["status"] == "ok"]
+        samples = [scalar_metrics(run) for run in successful]
         metrics = {}
         for name in sorted({name for sample in samples for name in sample}):
             values = [sample[name] for sample in samples if sample.get(name) is not None]
@@ -754,8 +819,16 @@ def summarize(records, settings):
                 values = [sample[metric] for sample in samples if sample.get(metric) is not None]
                 budgets[label] = {"limit": limit, "over": sum(value > limit for value in values),
                                   "n": len(values)}
+        attribution = [run["memory"]["attribution"]["categories"] for run in successful
+                       if "attribution" in run.get("memory", {})]
         result["targets"][target] = {"completed": len(samples), "attempted": len(runs),
-                                     "metrics": metrics, "budget_comparisons": budgets}
+                                     "metrics": metrics, "budget_comparisons": budgets,
+                                     "memory_attribution_median_kib": {
+                                         category: {f"{key}_kib": statistics.median(
+                                             sample[category][f"{key}_kib"] for sample in attribution
+                                         ) for key in MEMORY_FIELDS}
+                                         for category in CATEGORIES
+                                     } if attribution else {}}
     return result
 
 
@@ -768,14 +841,14 @@ def write_summary(out, summary):
     settings = summary["settings"]
     renderer = settings["renderer"] + (" (software)" if settings["software"] else "")
     lines = ["# JGT subset benchmark", "",
-             f"{settings['compositor']}, renderer {renderer}, EGL vendor {settings['egl_vendor']}, "
+             f"{settings['compositor']}, renderer {renderer}, requested EGL policy {settings['egl_vendor']}, "
              f"{settings['warmup_s']} s warmup, {settings['idle_s']} s idle.", "",
              "Idle RSS budgets are 45 MiB for Lite and 60 MiB for Balanced. "
              "Idle CPU budget is 0.1% of one logical CPU. PSS and USS gating remains OPEN-5.", ""]
     if settings.get("software_reason"):
         lines.extend([f"Software rendering selection — {settings['software_reason']}.", ""])
     for target, data in summary["targets"].items():
-        lines.extend([f"## {target}", "",
+        lines.extend([f"## {target} / {settings['egl_vendor']}", "",
                       f"{data['completed']} of {data['attempted']} runs completed.", "",
                       "| Metric | Median | Min | Max | Samples |", "|---|---:|---:|---:|---:|"])
         for name, stats in data["metrics"].items():
@@ -783,6 +856,14 @@ def write_summary(out, summary):
                       for key in ("median", "min", "max", "n")]
             lines.append(f"| {name} | {' | '.join(values)} |")
         lines.append("")
+        if data["memory_attribution_median_kib"]:
+            lines.extend(["### Main-process memory attribution (median KiB)", "",
+                          "| Category | RSS | PSS | Private | Anonymous | Swap |",
+                          "|---|---:|---:|---:|---:|---:|"])
+            for category, values in data["memory_attribution_median_kib"].items():
+                columns = " | ".join(f"{values[f'{key}_kib']:g}" for key in MEMORY_FIELDS)
+                lines.append(f"| {category} | {columns} |")
+            lines.append("")
         for label, stats in data["budget_comparisons"].items():
             lines.append(f"- {stats['over']} of {stats['n']} samples exceeded the "
                          f"{label} budget of {stats['limit']:g}.")
@@ -811,6 +892,7 @@ def parse_args():
                         help="retry each invalid run up to N times (default: 2)")
     parser.add_argument("--egl-vendor", choices=("system", "mesa"), default="system")
     parser.add_argument("--jgt-binary", type=Path, default=ROOT / "build/release/apps/shell/jgt-shell")
+    parser.add_argument("--allow-dirty", action="store_true", help="permit and record an uncommitted build")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--self-test", action="store_true", help="test the fixture and metrics without a compositor")
     args = parser.parse_args()
@@ -833,7 +915,78 @@ def parse_args():
     return args
 
 
+def test_attribution():
+    cases = (
+        ("[heap]", "heap_anon"), ("", "heap_anon"), ("[stack]", "stacks"),
+        ("[anon: stack and tls:123]", "stacks"), ("/test/libEGL_mesa.so.0", "gl_egl"),
+        ("/test/libEGL_nvidia.so.0", "gl_egl"), ("/test/libnvidia-glcore.so.1", "gl_egl"),
+        ("/test/libgallium-26.0.so", "gl_egl"), ("/test/libLLVM.so.22", "gl_egl"),
+        ("/test/iris_dri.so", "gl_egl"), ("/test/i915_dri.so", "gl_egl"),
+        ("/test/libdrm_intel.so.1", "gl_egl"), ("/dev/dri/renderD128", "drm_gpu_buffers"),
+        ("/dmabuf (deleted)", "drm_gpu_buffers"), ("/memfd:gbm-buffer (deleted)", "drm_gpu_buffers"),
+        ("/memfd:jgt-wayland-shm (deleted)", "wayland_shm"),
+        ("/dev/shm/wl_shm-private-token (deleted)", "wayland_shm"),
+        ("/test/libharfbuzz.so.0", "text_fonts"), ("/test/private/Test Font.ttc", "text_fonts"),
+        ("/test/fontconfig/test.cache-8", "text_fonts"), ("/test/librsvg-2.so.2", "image_svg"),
+        ("/test/libQt6Core.so.6", "qt"), ("/test/qmlcache/test.qmlc", "qt"),
+        ("/test/libgio-2.0.so.0", "glib"), ("/test/libc.so.6", "c_cpp_runtime"),
+        ("/test/jgt-shell", "executable"), ("/test/libmount.so.1", "other"),
+        ("/memfd:0000:01:00.0 (deleted)", "other"),
+    )
+    mappings = [
+        f"{i:x}1000-{i:x}2000 r--p 00000000 00:01 2 {path}\n"
+        f"Rss: {i + 10} kB\nPss: {i} kB\nPrivate_Clean: 2 kB\nPrivate_Dirty: 3 kB\n"
+        "Anonymous: 4 kB\nSwap: 1 kB\n"
+        for i, (path, _) in enumerate(cases, 1)
+    ]
+    result = parse_smaps("".join(mappings).splitlines(), "/test/jgt-shell")
+    for category, values in result["categories"].items():
+        indices = [i for i, (_, expected) in enumerate(cases, 1) if expected == category]
+        assert values == {"rss_kib": sum(i + 10 for i in indices), "pss_kib": sum(indices),
+                          "private_kib": 5 * len(indices), "anonymous_kib": 4 * len(indices),
+                          "swap_kib": len(indices)}
+    top = result["top_25_by_pss"]
+    assert [row["pss_kib"] for row in top] == list(range(len(cases), len(cases) - 25, -1))
+    top_json = json.dumps(top)
+    assert "Test Font.ttc" in top_json and all(
+        value not in top_json for value in ("/test", "0000:01:00.0", "renderD128", "private-token")
+    )
+    assert parse_maps("".join(mappings).splitlines()) == sorted(
+        Path(path).name for path, category in cases if category == "gl_egl"
+    )
+    try:
+        parse_smaps([mappings[0].splitlines()[0]], "/test/jgt-shell")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("incomplete smaps was accepted")
+
+    raw = ("drm-driver:\ti915\ndrm-pdev:\t0000:01:00.0\ndrm-client-id:\t12\n"
+           "drm-total-system:\t8 KiB\ndrm-resident-stolen:\t1 MiB\ndrm-shared-vram:\t42 B\n"
+           "drm-total-invalid:\t5 ns\ndrm-engine-render:\t1000 ns\nserial:\tprivate\n")
+    assert parse_drm_fdinfo(raw) == ("i915", {"drm-total-system": 8192,
+                                           "drm-resident-stolen": 1048576, "drm-shared-vram": 42})
+    assert qml_gl_fields("DEBUG qt.scenegraph.general: GL_VENDOR:   Mesa") == {"gl_vendor": "Mesa"}
+    assert qml_gl_fields("INFO qt.rhi.general: OpenGL VENDOR: Mesa RENDERER: Intel (0000:01:00.0) "
+                         "VERSION: 4.6 Mesa 26") == {"gl_vendor": "Mesa", "gl_renderer": "Intel (<redacted>)",
+                                                    "gl_version": "4.6 Mesa 26"}
+
+    head = "a" * 40
+    version = f"jgt-shell 0.1.0 revision={head} describe=v0.1.0 dirty=false build_type=Release"
+    assert verify_version(version, head, False, "Release") == "v0.1.0"
+    for details in (("b" * 40, False, "Release"), (head, True, "Release"), (head, False, "Debug")):
+        try:
+            verify_version(version, *details)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("mismatched build provenance was accepted")
+    return result
+
+
 def self_test():
+    attribution = test_attribution()
+    print("PASS smaps, maps, DRM fdinfo, Qt GL logs, and build provenance")
     assert delta({1: 2, 2: 5}, {1: 6, 3: 4}) == 4
     assert window_delta([{"cpu": {1: ticks}} for ticks in (2, 5, 9)], "cpu") == 7
     assert rss_slope([{"elapsed_s": 0, "rss_kib": 100}, {"elapsed_s": 60, "rss_kib": 103}]) == 3
@@ -842,7 +995,8 @@ def self_test():
     assert switches["cpu_ms_per_switch"] == 4
     assert switches["frames_per_switch"] == 2
     assert switches["ipc_reply_ms"] == 310 and switches["ipc_errors"] == 1
-    records = [{"target": "jgt", "status": "ok", "startup_ms": value} for value in (10, 30)]
+    records = [{"target": "jgt", "status": "ok", "startup_ms": value,
+                "memory": {"attribution": attribution}} for value in (10, 30)]
     invalid = {"run": 2, "sample": 2, "attempt": 1, "target": "jgt", "startup_ms": 500,
                "status": "invalid-host-locked", "error": "no nested Wayland frame callback for 5 s"}
     summary = summarize([*records, invalid], {"compositor": "nested-niri", "renderer": "niri",
@@ -854,7 +1008,8 @@ def self_test():
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch)
         write_summary(path, summary)
-        assert invalid["status"] in read(path / "summary.md")
+        rendered = read(path / "summary.md")
+        assert invalid["status"] in rendered and "| stacks | 27 | 7 | 10 | 8 | 2 |" in rendered
         for name in ("renderD128", "renderD129"):
             (path / name / "device").mkdir(parents=True)
         assert render_node(path, path) == (path / "renderD128", None, False)
@@ -924,21 +1079,38 @@ def main():
     if args.self_test:
         return self_test()
     args.jgt_binary = args.jgt_binary.resolve()
+    args.out = args.out.resolve()
     commands = ["foot", "niri"] if args.compositor == "nested-niri" else ["sway", "swaymsg"]
-    if args.target == "qml":
-        commands.append("quickshell")
-    elif not args.jgt_binary.is_file() or not os.access(args.jgt_binary, os.X_OK):
-        raise SystemExit("jgt-shell is unavailable or not executable. Build release or pass --jgt-binary.")
-    for command in commands:
-        if not shutil.which(command):
-            raise SystemExit(f"required program unavailable: {command}")
     env = os.environ.copy()
     env.pop("__EGL_VENDOR_LIBRARY_FILENAMES", None)
     env.pop("__EGL_VENDOR_LIBRARY_DIRS", None)
+    try:
+        jgt_build = verify_build(args.jgt_binary, ROOT, env, args.allow_dirty)
+        if args.out.is_relative_to(ROOT):
+            try:
+                git(ROOT, "check-ignore", "--", str(args.out))
+            except subprocess.CalledProcessError:
+                raise ValueError("--out inside the checkout must be Git-ignored") from None
+        args.target_binary = args.jgt_binary
+        target_binary = {key: jgt_build[key] for key in ("path", "sha256", "version_output")}
+        if args.target == "qml":
+            executable = shutil.which("quickshell")
+            if executable is None:
+                raise ValueError("required program unavailable: quickshell")
+            args.target_binary = Path(executable).resolve()
+            target_binary = executable_info(args.target_binary, ROOT, env)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise SystemExit(redact_home(str(error))) from None
+
+    for command in commands:
+        if not shutil.which(command):
+            raise SystemExit(f"required program unavailable: {command}")
     versions = {command: subprocess.check_output([command, "--version"], env=env, text=True, timeout=5).strip()
                 for command in commands if command != "swaymsg"}
-    if "quickshell" in versions and not re.match(r"quickshell 0\.2\.1\b", versions["quickshell"]):
-        raise SystemExit("the QML subset requires Quickshell 0.2.1")
+    if args.target == "qml":
+        versions["quickshell"] = target_binary["version_output"]
+        if not re.match(r"quickshell 0\.2\.1\b", versions["quickshell"]):
+            raise SystemExit("the QML subset requires Quickshell 0.2.1")
     if "sway" in versions and not re.match(r"sway version 1\.12\b", versions["sway"]):
         raise SystemExit("the headless harness requires sway 1.12")
 
@@ -947,6 +1119,7 @@ def main():
                 "compositor_egl_vendor": "mesa" if args.compositor == "headless-gpu" and Path(MESA_VENDOR).is_file() else "system",
                 "warmup_s": args.warmup, "idle_s": args.idle, "requested_runs": args.runs,
                 "repeat_invalid": args.repeat_invalid, "versions": versions,
+                "jgt_build": jgt_build, "target_binary": target_binary,
                 "kernel": platform.release(), "machine": platform.machine(),
                 "clock_ticks_per_second": TICKS,
                 "compositor_config": NIRI_CONFIG if args.compositor == "nested-niri" else SWAY_CONFIG}
@@ -969,6 +1142,7 @@ def main():
     records = []
     completed = 0
     interrupted = False
+    provenance_failed = False
     signal.signal(signal.SIGTERM, interrupt)
     try:
         for sample in range(1, args.runs + 1):
@@ -978,16 +1152,24 @@ def main():
                           "attempt": attempt, "status": "ok", "exit_code": None, "frame_stats": None,
                           "ready": False, "idle_survived": False, "terminated": False}
                 try:
-                    run_once(args, record, settings, node, args.allow_software and completed == 0)
-                except KeyboardInterrupt:
-                    record.update(status="interrupted", error="interrupted")
-                except HostLocked as error:
-                    record.update(status="invalid-host-locked", error=str(error))
-                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                    record.update(status="invalid", error=str(error))
+                    check_unchanged(args, settings, ROOT)
+                    try:
+                        run_once(args, record, settings, node, args.allow_software and completed == 0)
+                    except KeyboardInterrupt:
+                        record.update(status="interrupted", error="interrupted")
+                    except HostLocked as error:
+                        record.update(status="invalid-host-locked", error=redact_home(str(error)))
+                    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                        record.update(status="invalid", error=redact_home(str(error)))
+                    check_unchanged(args, settings, ROOT)
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    provenance_failed = True
+                    record.update(status="invalid-provenance", error=redact_home(str(error)))
                 record["settings"] = settings.copy()
                 records.append(record)
                 write_json(args.out / f"run-{index:03d}.json", record)
+                if provenance_failed:
+                    break
                 if record["status"] == "ok":
                     completed += 1
                     break
@@ -997,12 +1179,14 @@ def main():
                     deadline = time.monotonic() + 30
                     while time.monotonic() < deadline and swaylock_running():
                         time.sleep(0.5)
+            if provenance_failed:
+                break
     except KeyboardInterrupt:
         interrupted = True
     write_summary(args.out, summarize(records, settings))
     if interrupted:
         return 130
-    return int(completed < args.runs)
+    return int(provenance_failed or completed < args.runs)
 
 
 if __name__ == "__main__":

@@ -1,76 +1,152 @@
 # Prototype performance benchmark
 
-Run from the repository root on Linux. Use Python 3, foot, niri and Quickshell
-0.2.1 for the matched comparison. Start the driver from a Wayland session with
-`XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY` set. Each niri run opens a nested window
-with a minimal config and its own Wayland and niri sockets. Keep that window
-visible and match the host output, scale, refresh, thermal state and background
-load across runs.
+Use Linux, Python 3.11 or newer, Sway 1.12 with a working headless GLES2
+renderer, Quickshell 0.2.1, and the Mesa GLVND manifest. From the repository
+root, run the four-variant matrix into a new Git-ignored or external directory.
 
 ```sh
-cmake --preset release
-cmake --build --preset release
-python3 benchmarks/bench.py --target jgt --compositor nested-niri --egl-vendor system --out build/bench/niri-jgt
-python3 benchmarks/bench.py --target qml --compositor nested-niri --egl-vendor system --out build/bench/niri-qml
+benchmarks/run_all.sh build/bench/task-02-audit
 ```
 
-The two held foot windows use distinct benchmark app IDs and separate
-workspaces. Both shells show the solid wallpaper, workspace pills, focused
-app ID, minute clock, running-app dock and clock calendar. Each interaction
-run alternates focus between the two workspaces 20 times, scheduled 250 ms apart.
-Calendar and dock clicks are available for manual parity checks.
+The script configures the release preset with a fresh cache, cleans and builds
+the release outputs, and stops on a configure or build error. It checks the
+binary's full revision against Git HEAD before measuring. Both executables'
+SHA-256 hashes and the checkout are checked through the matrix. Each variant
+requests five valid runs with 10 s warmup, 60 s idle and 20 switches at 250 ms
+intervals. A variant that exhausts its retries makes the matrix exit nonzero.
+The output contains four variant directories and a combined `summary.md`.
 
-Use `--egl-vendor mesa` with fresh output directories to repeat the comparison
-on a Mesa-served graphics device. It sets the Mesa GLVND manifest in the
-measured shell's environment. Every run creates private XDG paths and keeps
-desktop D-Bus, PipeWire and PulseAudio endpoints outside the fixture.
+The default requires a clean checkout. `--allow-dirty` permits exploratory runs
+and records both the opt-in and the actual dirty state. A dirty stamp identifies
+the base revision and the binary hash. It cannot identify the uncommitted
+source contents. The earlier archive labelled `574741d` lacks a verified binary
+revision and hash. Its release command piped the build through `grep` and
+`head`, so its exit status did not establish that the build succeeded.
 
-Use sway 1.12 for a headless check with a 1280×720 pixman compositor and
-llvmpipe clients. The shells exercise their fallback UI while the foot and
-workspace fixture runs through sway IPC.
+Run a single variant with `bench.py`. It verifies the native binary even for QML,
+records both the built and measured executables, and requires the embedded
+revision, dirty state and build type to agree with Git and the build cache.
+`--jgt-binary` selects a build whose executable lives under its CMake cache.
 
 ```sh
-python3 benchmarks/bench.py --target jgt --compositor headless-sway --egl-vendor mesa --runs 1 --warmup 1 --idle 10 --out build/bench/sway-jgt
-python3 benchmarks/bench.py --target qml --compositor headless-sway --egl-vendor mesa --runs 1 --warmup 1 --idle 10 --out build/bench/sway-qml
+python3 benchmarks/bench.py --target jgt --egl-vendor system --out build/bench/jgt-system
+python3 benchmarks/bench.py --target qml --egl-vendor mesa --out build/bench/qml-mesa
 ```
 
-## Outputs and interpretation
+For a software check, use `--compositor headless-sway --allow-software` with
+Mesa. For a real niri IPC exercise, use `--compositor nested-niri` with foot
+from a Wayland session. It opens a private niri window and places two held foot
+windows with distinct benchmark app IDs on separate workspaces. Keep the
+nested window visible, and hold the host output, scale, refresh and workload
+constant. A host lock or stalled frame heartbeat invalidates that attempt.
 
-- Each invocation writes numbered raw JSON files, `summary.json` and
-  `summary.md` under a fresh `--out` directory. Failed or interrupted runs retain
-  their status and available data. Summary medians, minima and maxima use
-  successful runs and report sample counts.
-- Startup is measured from spawn to the native `READY=1` notification or the
-  QML bar's first frame-swap marker. Warmup starts after readiness. Defaults
-  are five runs, 10 seconds of warmup and 60 seconds of idle sampling. System
-  caches remain in their current state. The default executable is
-  `build/release/apps/shell/jgt-shell`. Use `--jgt-binary` to select another build.
-- The post-warmup snapshot records main-process, per-process and tree memory,
-  threads and FDs. Tree RSS sums process RSS and can count shared pages more
-  than once. PSS apportions them and USS sums private clean and dirty pages.
-  The original idle RSS budgets remain 45 MiB for Lite and 60 MiB for
-  Balanced. Idle CPU has a 0.1% single-logical-CPU budget. OPEN-5 tracks
-  which PSS or USS goals will gate Phase 3.
-- During idle the script samples tree RSS every five seconds and at both
-  endpoints. The growth estimate is an ordinary least-squares slope. CPU
-  ticks, thread context switches and DRM render time are differenced over
-  adjacent samples for identities present at both boundaries. This sampling
-  can miss short-lived processes, threads and DRM clients. Context switches
-  are a wakeup proxy. DRM counters use device/client deduplication where
-  available. NVIDIA PCI runtime-active time is a device-wide counter in
-  milliseconds, so background activity can contribute. Unavailable counters
-  are null. The switch records include elapsed offsets and target CPU
-  milliseconds so the actual schedule and procfs tick resolution are visible.
-- Native exit JSON includes `frame_cpu_us` and `presented_interval_us`.
-  CPU time covers render-thread work from `beginFrame` through swap.
-  Presentation intervals use consecutive observed timestamps on each EGL
-  surface and can include idle gaps. Percentiles use the most recent 8,192
-  samples per metric and CPU max covers the run. The presentation object is
-  null when the protocol global is absent. `frames_rendered` includes the
-  wallpaper commit. `frames_skipped_idle` counts configured EGL views found
-  clean during a scheduled pass. It generates no additional render passes.
+## Conditions held constant within each EGL pair
+
+- The matrix uses private headless Sway with GLES2, the same render-node
+  selection policy, and a single 1920×1080 output at scale 1. The compositor
+  uses the Mesa manifest in both variants. Each target receives the same
+  requested target policy within a pair. `system` uses GLVND defaults and
+  `mesa` selects the Mesa manifest. The latter is a fixture environment
+  setting for the measured process.
+- Each run creates fresh XDG config, state, cache, data and runtime paths.
+  Targets use the same system data search roots, and session D-Bus, PipeWire
+  and PulseAudio are unavailable through the fixture environment. Input,
+  panel configuration and event schedules are generated by the harness. The
+  headless compositor has no physical output or input device.
+- Both targets receive the same fake niri outputs, workspace and application
+  IDs, initial focus, and sequence of alternating workspace and window focus
+  updates. The nested mode substitutes the same real niri and foot fixture for
+  both targets. Both subsets display a solid wallpaper, workspace pills, a
+  focused app ID, minute clock, running-app dock and clock calendar. The
+  timed workload exercises focus updates. Calendar and dock clicks are manual
+  parity checks.
+- The same harness sets readiness deadlines, warmup and idle durations,
+  post-warmup procfs sampling, idle sample cadence, switch schedule, retry
+  limits and invalidation rules. Summary statistics include successful runs
+  and give sample counts. Every recorded invalid attempt remains in the output.
+
+## Asymmetries and measurement limits
+
+- Native `READY=1` follows IPC setup and bar and wallpaper submission. The QML
+  marker follows the first bar frame swap and crosses a log pipe. Warmup starts
+  after readiness and, for the headless fixture, its EventStream subscription.
+  These timestamps measure target-specific readiness milestones.
+- JGT uses its GLES 3 renderer and the configured native theme, text stack
+  and allocator. Quickshell uses Qt Quick's OpenGL RHI, Qt text and scene
+  graph, its packaged build and the benchmark QML styling. The UI subsets
+  match features, with different pixel output, layout and buffer paths. The
+  native solid wallpaper can use a 1×1 shm buffer with Wayland viewporter.
+  The QML target enables `QSG_INFO` for context strings, which adds startup
+  logging. The full production shell and service workloads are outside the
+  comparison.
+- Only JGT exposes frame statistics and receives IPC frame-counter queries
+  during interaction. Its warmup status query captures native attribution
+  just before idle. These queries add native CPU work. Native frame CPU covers
+  render-thread work from `beginFrame` through swap, and samples include
+  startup and interaction. Presentation intervals are per EGL surface and
+  can include idle gaps. Percentiles use up to the latest 8,192 samples per
+  metric and CPU max spans the run. Presentation is null without the protocol
+  global. The rendered count includes wallpaper commits, and skipped-idle
+  frames count clean EGL views in passes scheduled for other work.
+- The default matrix order is JGT then QML for each EGL policy. Fresh private
+  XDG caches leave shared OS page caches and other system caches in their
+  current state. Temperature, CPU/GPU frequency, power source, background
+  load and minute-clock phase can vary between runs. The runner does not set
+  affinity, clear system caches or control the host power policy. When checking
+  run-order effects, use separate output directories and reverse target order.
+- Idle CPU is a percentage of one logical CPU. The procfs tick resolution is
+  10 ms at the reference 100 Hz, and the actual rate is recorded. One tick in
+  60 s changes idle CPU by about 0.017 percentage points. CPU and context
+  switches are differenced over identities seen at adjacent sample boundaries.
+  Short-lived processes, threads and DRM clients may be missed. Context
+  switches are a wakeup proxy. RSS growth is a least-squares slope with
+  samples every five seconds and at the endpoints. Switch records include
+  actual offsets and tick-quantized CPU, and scheduler delay can shift samples
+  away from their deadlines.
+- DRM engine counters are driver-dependent and use internal device/client
+  deduplication where available. NVIDIA runtime-active time is a device-wide
+  sysfs counter in milliseconds and can include independent activity. Missing
+  counters are null. A loaded vendor library or open device FD shows presence,
+  while the context strings show the renderer selected by the application.
+  The software flag is inferred from known renderer names.
+
+## Memory and graphics outputs
+
+- Each invocation writes numbered JSON records and JSON and Markdown summaries.
+  Provenance includes executable paths, SHA-256, version output, Git HEAD,
+  git describe, dirty state, the dirty opt-in and the CMake cache build type.
+  Paths within the checkout are relative and a home path prefix is abbreviated.
+- The post-warmup rollup covers the target process tree, with separate
+  main-process numbers. Tree RSS can count shared pages more than once.
+  PSS apportions them and USS sums private clean and dirty pages. The original
+  idle RSS budgets remain 45 MiB for Lite and 60 MiB for Balanced. The idle
+  CPU budget is 0.1% of one logical CPU. OPEN-5 tracks PSS and USS phase gates.
+- A separate main-process smaps snapshot groups RSS, PSS, private clean plus
+  dirty, anonymous and swap by mapping type. The variant table reports the
+  median per category in KiB. Each top-25 entry is one mapping, ranked by PSS.
+  File names use basenames and special mappings use labels. Classification
+  uses procfs path and name patterns. Unlabelled worker stacks can fall under
+  heap and anonymous. An unlabelled memfd can fall under other. Heap ownership
+  by library is generally invisible, and smaps reads and the rollup occur
+  consecutively, with per-mapping PSS rounding.
+- Every run records GL vendor, renderer and version, loaded EGL/GL driver
+  library basenames, DRM FD numbers and driver names, and the count of open
+  NVIDIA FDs. Native also reports the actual EGL vendor and version. QML
+  supplies its context strings through the Qt startup log and has null EGL
+  fields. DRM fdinfo memory is reported per FD and per driver in bytes.
+  The driver totals deduplicate duplicated clients when their kernel client ID
+  is available. The private identifiers never enter the evidence. Empty driver
+  accounting means the kernel or driver supplied no supported memory keys.
+- Native status and exit statistics report R8 and RGBA glyph atlas storage,
+  texture cache bytes, total renderer texture bytes, worker pool threads,
+  `mallinfo2` fields in bytes when glibc supports them, and individual surface
+  buffer estimates. The estimate uses width × height × 4 × buffer count, with
+  two buffers assumed for each EGL view and one using the actual wallpaper shm
+  extent. Atlas and cache texture bytes can overlap renderer texture bytes.
+  Allocator, procfs and DRM observations also describe overlapping domains and
+  should not be added together. Memory owned on the compositor side, kernel
+  allocations without fdinfo counters, and GPU memory outside these reported
+  counters are outside the measurement.
 
 For longer runs and release evidence, use the procedure in
-[PERFORMANCE.md](../PERFORMANCE.md). Run each target in alternating order with
-separate output directories, and record the renderer, output geometry and
-fixture conditions alongside the results.
+[PERFORMANCE.md](../PERFORMANCE.md).

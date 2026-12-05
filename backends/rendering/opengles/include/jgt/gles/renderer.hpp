@@ -19,6 +19,10 @@ struct RendererOptions {
 struct RendererInfo {
     std::string_view renderer;
     bool software = false;
+    std::string_view eglVendor;
+    std::string_view eglVersion;
+    std::string_view glVendor;
+    std::string_view glVersion;
 };
 
 // Loop-thread only. Each attached Wayland surface must outlive its attachment.
