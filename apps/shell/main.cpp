@@ -1,3 +1,4 @@
+#include "allocator.hpp"
 #include "shell.hpp"
 
 #include <charconv>
@@ -18,6 +19,7 @@ void usage(std::ostream& out) {
 } // namespace
 
 int main(int argc, char** argv) try {
+    jgt::shell::configureAllocator(); // Before any thread starts.
     if (argc == 2 && std::string_view(argv[1]) == "--version") {
         std::cout << "jgt-shell " << jgt::build::versionLine << '\n';
         return 0;

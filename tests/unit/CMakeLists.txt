@@ -23,6 +23,7 @@ add_executable(jgt_unit_tests
     engine/scene.cpp
     engine/text.cpp
     desktop/views.cpp
+    shell/allocator.cpp
     shell/egl_vendor.cpp
 )
 target_link_libraries(jgt_unit_tests PRIVATE

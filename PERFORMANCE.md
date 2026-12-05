@@ -244,7 +244,7 @@ The static wallpaper ([ADR-0014](docs/adr/0014-wallpaper-path.md)):
 
 - It uses one output-sized `wl_shm` commit and keeps no EGL swapchain.
 - After `wl_buffer.release` the client may free the buffer. It must rebuild on configure, hotplug or compositor restart.
-- Whether niri releases early is ASSUMPTION A-1, observed in Phase 3. Otherwise the buffer stays, about 7.9 MiB per full-HD output.
+- Whether niri releases early was ASSUMPTION A-1. It was observed false for niri 26.04 on 2026-12-05: niri releases a wallpaper buffer only when a new one replaces it. The buffer stays mapped, about 7.9 MiB per full-HD output, and PSS splits it between the shell and niri ([ADR-0014](docs/adr/0014-wallpaper-path.md#verification)).
 - Benchmarks measure both the shell and niri, so memory that moves into the compositor stays visible.
 - Transitions are deferred. Solid colours use a 1×1 shm buffer with viewporter.
 

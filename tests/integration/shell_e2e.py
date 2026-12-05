@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import time
+import zlib
 
 from fake_niri import FakeNiri
 
@@ -356,6 +357,59 @@ def rendered_outputs(status, names):
     details = outputs(status)
     return (status["ready"] and details.keys() == names
             and all(item["surfaces"] == 3 and item["bar_frames"] > 0 for item in details.values()))
+
+
+def write_png(path, width, height):
+    """Opaque RGB gradient PNG, written with the standard library only."""
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        rows.extend(bytes((40 + y * 120 // height, 60, 160 - y * 120 // height)) * width)
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
+                     chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b""))
+
+
+def pss_anon_kib(pid):
+    with open(f"/proc/{pid}/smaps_rollup") as rollup:
+        return next(int(line.split()[1]) for line in rollup if line.startswith("Pss_Anon:"))
+
+
+def wallpaper_reconfigure(sway, process, expect):
+    """A wallpaper rebuild must not leave its decode buffer behind as free heap.
+
+    Before the fixed mmap threshold (apps/shell/main.cpp), glibc raised its threshold to the first
+    freed decode buffer. The next decode then came from a worker arena whose freed top chunk
+    malloc_trim does not release, so each reconfigure kept one decoded image (3.5 MiB at 1280x720)
+    as free anonymous memory.
+    """
+    def settled(generation):
+        def check(item):
+            detail = outputs(item)[OUTPUT]
+            return (item["wallpaper_rebuilds"] == generation and detail["wallpaper_state"] == "current"
+                    and item["render"]["malloc_trim_calls"] > trims)
+        return check
+
+    trims = -1
+    status = expect(settled(0), "image wallpaper on the original output")
+    assert outputs(status)[OUTPUT]["wallpaper_size"] == [1280, 720], outputs(status)[OUTPUT]
+    time.sleep(1)
+    before = expect(lambda _: True, "status before the reconfigure")
+    baseline = pss_anon_kib(process.pid), before["memory_attribution"]["mallinfo2_bytes"]["fordblks"]
+    for generation, scale in ((1, "1.5"), (2, "1")):
+        trims = expect(lambda _: True, "trim count before the scale change")["render"]["malloc_trim_calls"]
+        sway.command("output", OUTPUT, "scale", scale)
+        expect(settled(generation), f"wallpaper rebuilt at scale {scale} and memory trimmed")
+    time.sleep(1)
+    after = expect(lambda _: True, "status after two reconfigures")
+    anon, free = pss_anon_kib(process.pid), after["memory_attribution"]["mallinfo2_bytes"]["fordblks"]
+    # One retained 1280x720 decode buffer is 3600 KiB. Allow less than half of it as noise.
+    assert anon - baseline[0] < 1536, f"Pss_Anon grew {anon - baseline[0]} KiB over two rebuilds"
+    assert free - baseline[1] < 1536 * 1024, f"free heap grew {(free - baseline[1]) // 1024} KiB over two rebuilds"
 
 
 def assert_settled_idle(expect, seconds=3.0):
@@ -756,7 +810,7 @@ def run(args, runtime, wayland, log):
             assert "JGT-GPU-001" in log.read_text(), "missing EGL initialization diagnostic"
             return
 
-        if args.mode in ("lifecycle", "fractional", "ledger-pressure"):
+        if args.mode in ("lifecycle", "fractional", "ledger-pressure", "wallpaper-reconfigure"):
             sway = Sway(wait_for(lambda _: sway_socket(runtime), "private Sway IPC socket", timeout))
             assert set(sway.outputs()) == {OUTPUT}, "expected one initial headless output"
             if args.mode == "lifecycle" and not sway.has_capability(1):
@@ -810,6 +864,8 @@ def run(args, runtime, wayland, log):
             assert_settled_idle(expect)
         elif args.mode == "ledger-pressure":
             ledger_pressure(sway, large, log, expect)
+        elif args.mode == "wallpaper-reconfigure":
+            wallpaper_reconfigure(sway, process, expect)
         elif args.mode == "corrupt-config":
             status = expect(lambda item: rendered_outputs(item, {OUTPUT}), "default shell surfaces")
             assert outputs(status)[OUTPUT]["bar_height"] == 40 and not status["safe_mode"], status
@@ -828,7 +884,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("shell")
     parser.add_argument("mode", choices=("lifecycle", "fractional", "corrupt-config", "gpu-failure", "unicode",
-                                         "ledger-pressure"))
+                                         "ledger-pressure", "wallpaper-reconfigure"))
     parser.add_argument("--mesa-vendor", required=True)
     parser.add_argument("--sanitized", action="store_true")
     parser.add_argument("--preload", help="test-only LD_PRELOAD library (ledger-pressure)")
@@ -836,7 +892,8 @@ def main():
     runtime, wayland = runtime_paths()
     log = runtime / "shell-e2e.log"
     try:
-        if args.mode in ("lifecycle", "fractional", "ledger-pressure") and not shutil.which("swaymsg"):
+        if (args.mode in ("lifecycle", "fractional", "ledger-pressure", "wallpaper-reconfigure")
+                and not shutil.which("swaymsg")):
             raise Skip("swaymsg unavailable")
         run(args, runtime, wayland, log)
     except Skip as error:
@@ -955,6 +1012,14 @@ if __name__ == "__main__":
             config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
             config.parent.mkdir(mode=0o700, exist_ok=True)
             config.write_text('{"schemaVersion":1,"bar":{"position":"top"}}')
+        elif len(sys.argv) > 2 and sys.argv[2] == "wallpaper-reconfigure":
+            config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
+            config.parent.mkdir(mode=0o700, exist_ok=True)
+            image = Path(os.environ["XDG_DATA_HOME"]) / "wallpaper.png"
+            image.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_png(image, 1280, 720)
+            config.write_text(json.dumps({"schemaVersion": 1, "profiles": {"graphics": {"mode": "lite"}},
+                                          "wallpaper": {"path": str(image)}}))
         elif len(sys.argv) > 2 and sys.argv[2] == "ledger-pressure":
             # The Lite profile has the smallest image ledger (ADR-0014).
             config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
