@@ -1,6 +1,6 @@
 # ADR-0015 Licence
 
-**Status** Proposed — user decision required  
+**Status** Accepted: MIT, approved by the user on 2026-12-04 (OPEN-2; recorded in `docs/reports/evidence/task-02/ORCHESTRATION.md`)  
 **Date** 2026-12-04
 
 ## Context

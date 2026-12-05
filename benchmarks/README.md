@@ -61,12 +61,12 @@ python3 benchmarks/gate.py build/bench/g4-niri-product/summary.json
 - The harness sets `__EGL_VENDOR_LIBRARY_FILENAMES` only inside its private
   runtime: for the private GLES2 compositor under the Mesa policy, and for
   targets in the `mesa` variant. Each injected target is labelled `fixture only`. This is
-  the test-harness exception in ADR-0016. It awaits owner acceptance, and
-  the `product` target instead sets `graphics.eglVendor = "auto"` in the
+  the test-harness exception in ADR-0016, which the owner accepted with
+  conditions on 2026-12-05. The `product` target instead sets `graphics.eglVendor = "auto"` in the
   private Lite config and records the shell's `egl_vendor_decision` when
   available. Select `product-mesa` or `product-system` according to the
   vendor chosen by JGT so that the QML baseline uses the matching policy. See
-  [ADR-0016](../docs/adr/0016-gpu-selection.md#test-harness-exception-pending-owner-acceptance-2026-12-05).
+  [ADR-0016](../docs/adr/0016-gpu-selection.md#test-harness-exception-accepted-by-the-owner-with-conditions-2026-12-05).
 
 ## Conditions held constant within each EGL pair
 
