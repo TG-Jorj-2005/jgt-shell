@@ -512,7 +512,7 @@ void SceneRoot::layout(LogicalSize size, Scale scale) {
     }
 }
 
-Result<void> SceneRoot::emit(DrawList& out, GlyphAtlas* atlas) {
+Result<void> SceneRoot::emit(DrawList& out, GlyphAtlas* atlas, TextureCache* textures) {
     if (!size_ || node_->layoutDirty_) {
         return fail(ErrorCode::CORE_003, "Scene must be laid out before draw emission");
     }
@@ -520,7 +520,7 @@ Result<void> SceneRoot::emit(DrawList& out, GlyphAtlas* atlas) {
     refreshInput();
     node_->collectDamage({}, area, true, false, false);
     const auto start = out.size();
-    if (auto painted = node_->paint(out, {scale_, atlas, colors_}); !painted) {
+    if (auto painted = node_->paint(out, {scale_, atlas, colors_, textures}); !painted) {
         out.resize(start);
         return painted;
     }

@@ -11,3 +11,14 @@ called_from_lib:libpango-1.0.so.0
 called_from_lib:libpangoft2-1.0.so.0
 called_from_lib:libpangocairo-1.0.so.0
 called_from_lib:libfontconfig.so.1
+# librsvg drives GIO, which unlocks GLib mutexes whose lock happened inside libglib. Ignoring only
+# libglib's interceptors made TSan report "unlock of an unlocked mutex" from libgio. Both
+# libraries are uninstrumented distribution builds, so they are treated the same way as GLib.
+called_from_lib:libgio-2.0.so.0
+called_from_lib:librsvg-2.so.2
+#
+# Not a suppression, recorded here for discoverability: the TSan test presets exclude
+# "ImageDecoder rejects corrupt and truncated input ...". libpng and libjpeg report errors by
+# longjmp from uninstrumented code to the setjmp in libs/engine/src/raster_codecs.c, and TSan
+# aborts in its LongJmp interceptor ("CHECK failed: tsan_interceptors_posix.cpp:583"). That is a
+# tool limitation, not a race. The test runs in the debug, Clang and ASan/UBSan presets.

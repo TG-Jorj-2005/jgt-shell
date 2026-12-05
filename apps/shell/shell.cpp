@@ -104,7 +104,7 @@ struct View {
 struct Background {
     std::unique_ptr<wayland::LayerSurface> surface;
     std::unique_ptr<wayland::ShmBuffer> buffer;
-    std::optional<Pixels> image;
+    std::optional<ReservedImage> image;
     std::uint64_t submittedGeneration = 0;
     std::uint64_t requestedGeneration = 0;
     os::RequestHandle decode;
@@ -193,7 +193,9 @@ private:
     Result<void> render(View&);
     Result<void> ensureRenderer(View&);
     Result<void> wallpaper(Output&);
-    void requestImage(Output&, std::uint64_t generation, wayland::Size);
+    void requestImage(Output&, std::uint64_t generation, wayland::Size, Color);
+    os::WorkerProfile workerProfile() const noexcept;
+    Result<void> ensureWorkers();
     Result<void> startIpc();
     ipc::Json status() const;
     void ready();
@@ -213,11 +215,12 @@ private:
     std::unique_ptr<ipc::Server> ipc_;
     std::unique_ptr<os::WorkerPool> workers_;
     std::optional<os::MemoryLedger> decodeLedger_;
+    std::unique_ptr<TextureCache> textures_;
     desktop::DockModel dockModel_;
     std::vector<desktop::DockApp> dockApps_;
     std::shared_ptr<const platform::CompositorSnapshot> snapshot_;
     core::Subscription outputsChanged_, capabilitiesChanged_, compositorState_, compositorStatus_;
-    core::TimerHandle clock_, frameExit_;
+    core::TimerHandle clock_, frameExit_, textureTick_;
     std::optional<Error> failure_;
     Stats stats_;
     const wayland::InputEvent* press_ = nullptr; // Borrows the current dispatched press.
@@ -234,6 +237,9 @@ void Shell::log(ModuleId module, ErrorCode code) {
 }
 
 void Shell::stop(Error error) {
+    if (textures_ && error.code == ErrorCode::GPU_003) {
+        textures_->invalidate();
+    }
     if (!failure_) {
         failure_ = error;
     }
@@ -379,6 +385,8 @@ void Shell::shutdown() {
     compositorStatus_.cancel();
     compositor_.reset();
     display_->onInput({});
+    textureTick_.cancel();
+    textures_.reset();
     if (workers_) {
         workers_->stopAccepting();
         for (auto& output : outputs_) {
@@ -686,6 +694,12 @@ Result<void> Shell::ensureRenderer(View& view) {
         const auto profile = lite_ ? AtlasProfile::Lite :
             config_.profile == config::Profile::Ultra ? AtlasProfile::Ultra : AtlasProfile::Balanced;
         atlas_ = std::make_unique<GlyphAtlas>(*renderer_, profile);
+        if (auto workers = ensureWorkers(); workers) {
+            textures_ = std::make_unique<TextureCache>(*renderer_, *workers_, *decodeLedger_,
+                TextureCache::profileBudget(workerProfile()), [this] { schedule(); });
+        } else {
+            log(ModuleId::Desktop, workers.error().code);
+        }
     }
     if (!view.target) {
         auto attached = renderer_->attach(*view.surface);
@@ -753,7 +767,7 @@ Result<void> Shell::render(View& view) {
             return glyphs;
         }
         DrawList list;
-        auto emitted = scene.emit(list, atlas_.get());
+        auto emitted = scene.emit(list, atlas_.get(), textures_.get());
         if (!emitted) {
             return emitted;
         }
@@ -762,11 +776,17 @@ Result<void> Shell::render(View& view) {
     if (!draw) {
         atlas_->endFrame();
         renderer_->abandon(std::move(*frame));
+        if (textures_) {
+            textures_->endFrame();
+        }
         return draw;
     }
     const auto shown = renderer_->present(std::move(*frame));
     const auto cpuEnd = cpuStart ? threadCpuTime() : std::nullopt;
     atlas_->endFrame();
+    if (textures_) {
+        textures_->endFrame();
+    }
     if (!shown) {
         return std::unexpected(shown.error());
     }
@@ -781,32 +801,38 @@ Result<void> Shell::render(View& view) {
     return {};
 }
 
-void Shell::requestImage(Output& output, std::uint64_t generation, wayland::Size size) {
-    auto& background = output.background;
-    background.requestedGeneration = generation;
-    const auto bytes = wallpaperBytes(size);
-    if (!bytes) {
-        log(ModuleId::Desktop, ErrorCode::IMG_002);
-        return;
-    }
+os::WorkerProfile Shell::workerProfile() const noexcept {
+    return lite_ ? os::WorkerProfile::Lite :
+        config_.profile == config::Profile::Ultra ? os::WorkerProfile::Ultra : os::WorkerProfile::Balanced;
+}
+
+Result<void> Shell::ensureWorkers() {
     if (!workers_) {
-        const bool ultra = config_.profile == config::Profile::Ultra;
-        decodeLedger_.emplace((lite_ ? 24 : ultra ? 96 : 48) * mib);
-        const auto profile = lite_ ? os::WorkerProfile::Lite :
-            ultra ? os::WorkerProfile::Ultra : os::WorkerProfile::Balanced;
+        const auto profile = workerProfile();
+        decodeLedger_.emplace((profile == os::WorkerProfile::Lite ? 24 :
+            profile == os::WorkerProfile::Ultra ? 96 : 48) * mib);
         auto pool = os::WorkerPool::create(loop_, profile, *decodeLedger_);
         if (!pool) {
-            log(ModuleId::Desktop, pool.error().code);
-            return;
+            return std::unexpected(pool.error());
         }
         workers_ = std::move(*pool);
     }
-    auto request = workers_->submit<Pixels>({{background.surface->id(), 0}, generation},
-        core::deadlineAfter(seconds(3)), os::JobPriority::Interactive, *bytes + 3 * mib,
-        [path = std::filesystem::path(*config_.wallpaper.path), size, color = argb(style_.color("background")),
+    return {};
+}
+
+void Shell::requestImage(Output& output, std::uint64_t generation, wayland::Size size, Color color) {
+    auto& background = output.background;
+    background.requestedGeneration = generation;
+    if (auto workers = ensureWorkers(); !workers) {
+        log(ModuleId::Desktop, workers.error().code);
+        return;
+    }
+    auto request = workers_->submit<ReservedImage>({{background.surface->id(), 0}, generation},
+        core::deadlineAfter(seconds(3)), os::JobPriority::Interactive, 0,
+        [path = std::filesystem::path(*config_.wallpaper.path), size, backgroundColor = argb(color),
          ledger = *decodeLedger_](os::CancellationToken token) {
-            return decodeWallpaper(path, size, color, ledger, std::move(token));
-        }, [this, &background, generation](Result<Pixels> pixels) {
+            return decodeWallpaper(path, size, backgroundColor, ledger, token);
+        }, [this, &background, generation](Result<ReservedImage> pixels) {
             background.decode.cancel();
             const auto& state = background.surface->current();
             if (state.closed || state.generation != generation) {
@@ -847,7 +873,7 @@ Result<void> Shell::wallpaper(Output& output) {
         if (background.requestedGeneration != state.generation) {
             background.decode.cancel();
             background.image.reset();
-            requestImage(output, state.generation, state.pixels);
+            requestImage(output, state.generation, state.pixels, color);
         }
         if (background.decode) {
             return {};
@@ -872,7 +898,7 @@ Result<void> Shell::wallpaper(Output& output) {
     if (solid) {
         std::ranges::fill(std::span(reinterpret_cast<std::uint32_t*>(pixels.data()), pixels.size() / 4), argb(color));
     } else {
-        std::memcpy(pixels.data(), background.image->data(), pixels.size());
+        std::memcpy(pixels.data(), background.image->image.pixels.data(), pixels.size());
     }
     if (auto committed = surface.commitShm(**buffer, state.generation); !committed) {
         return committed;
@@ -899,6 +925,21 @@ void Shell::ready() {
 }
 
 void Shell::pump() {
+    if (textures_ && !textureTick_ && textures_->hasPendingUploads()) {
+        textures_->uploadFrame(mib);
+        // Keep upload work bounded even when unrelated events trigger extra pumps.
+        auto timer = loop_.after(milliseconds(16), [this] {
+            textureTick_.cancel();
+            if (textures_ && textures_->hasPendingUploads()) {
+                schedule();
+            }
+        });
+        if (!timer) {
+            stop(timer.error());
+            return;
+        }
+        textureTick_ = std::move(*timer);
+    }
     if (std::exchange(topologyChanged_, false)) {
         if (auto synced = syncOutputs(); !synced) {
             stop(synced.error());

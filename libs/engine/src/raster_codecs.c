@@ -1,4 +1,4 @@
-#include "wallpaper_decode.h"
+#include "raster_codecs.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,17 +12,20 @@ static int valid_dimensions(unsigned width, unsigned height) {
            height <= JGT_IMAGE_SIDE_LIMIT && width <= JGT_IMAGE_BYTES_LIMIT / 4u / height;
 }
 
-static void scale_row(const struct jgt_decode* job, const unsigned char* row,
-                      unsigned source_width, unsigned y, unsigned channels) {
-    uint32_t* output = job->output + (size_t)y * job->width;
+static void scale_row(const struct jgt_decode* job, unsigned char* output,
+                      const unsigned char* row, unsigned source_width, unsigned channels,
+                      unsigned first_x, unsigned step_x) {
     for (unsigned x = 0; x < job->width; ++x) {
-        const unsigned char* pixel = row + (size_t)(x * source_width / job->width) * channels;
+        const unsigned source_x = x * source_width / job->width;
+        if (source_x < first_x || (source_x - first_x) % step_x != 0) {
+            continue;
+        }
+        const unsigned char* pixel = row + (size_t)source_x * channels;
         const unsigned alpha = channels == 4 ? pixel[3] : 255;
-        const unsigned inverse = 255 - alpha;
-        const uint32_t red = (pixel[0] * alpha + ((job->background >> 16) & 255) * inverse + 127) / 255;
-        const uint32_t green = (pixel[1] * alpha + ((job->background >> 8) & 255) * inverse + 127) / 255;
-        const uint32_t blue = (pixel[2] * alpha + (job->background & 255) * inverse + 127) / 255;
-        output[x] = UINT32_C(0xff000000) | (red << 16) | (green << 8) | blue;
+        output[4 * x + 0] = (unsigned char)((pixel[0] * alpha + 127) / 255);
+        output[4 * x + 1] = (unsigned char)((pixel[1] * alpha + 127) / 255);
+        output[4 * x + 2] = (unsigned char)((pixel[2] * alpha + 127) / 255);
+        output[4 * x + 3] = (unsigned char)alpha;
     }
 }
 
@@ -59,9 +62,6 @@ static enum jgt_decode_result read_png_rows(png_structp png, png_infop info, con
     if (!valid_dimensions(width, height)) {
         return JGT_DECODE_LIMIT;
     }
-    if (png_get_interlace_type(png, info) != PNG_INTERLACE_NONE) {
-        return JGT_DECODE_INVALID;
-    }
     const int depth = png_get_bit_depth(png, info);
     const int color = png_get_color_type(png, info);
     const int transparency = png_get_valid(png, info, PNG_INFO_tRNS) != 0;
@@ -83,26 +83,45 @@ static enum jgt_decode_result read_png_rows(png_structp png, png_infop info, con
     if (!(color & PNG_COLOR_MASK_ALPHA) && !transparency) {
         png_set_add_alpha(png, 255, PNG_FILLER_AFTER);
     }
+    const int passes = png_set_interlace_handling(png);
     png_read_update_info(png, info);
     if (png_get_rowbytes(png, info) != width * 4u) {
         return JGT_DECODE_INVALID;
     }
-    unsigned char row[JGT_IMAGE_SIDE_LIMIT * 4];
-    unsigned y = 0;
-    for (unsigned source_y = 0; source_y < height; ++source_y) {
-        if (job->cancelled(job->token)) {
-            return JGT_DECODE_CANCELLED;
-        }
-        png_read_row(png, row, NULL);
-        while (y < job->height && y * height / job->height == source_y) {
-            scale_row(job, row, width, y++, 4);
+    unsigned char* output = job->allocate(job->context);
+    if (!output) {
+        return JGT_DECODE_LIMIT;
+    }
+
+    // Only copy pixels supplied by this Adam7 pass. Each output pixel is written once.
+    static const unsigned first_x[] = {0, 4, 0, 2, 0, 1, 0};
+    static const unsigned first_y[] = {0, 0, 4, 0, 2, 0, 1};
+    static const unsigned step_x[] = {8, 8, 4, 4, 2, 2, 1};
+    static const unsigned step_y[] = {8, 8, 8, 4, 4, 2, 2};
+    unsigned char row[JGT_IMAGE_SIDE_LIMIT * 4] = {0};
+    for (int pass = 0; pass < passes; ++pass) {
+        const int pattern = passes == 1 ? 6 : pass;
+        unsigned y = 0;
+        for (unsigned source_y = 0; source_y < height; ++source_y) {
+            if (job->cancelled(job->context)) {
+                return JGT_DECODE_CANCELLED;
+            }
+            png_read_row(png, row, NULL);
+            while (y < job->height && y * height / job->height == source_y) {
+                if (passes == 1 || (source_y >= first_y[pattern] &&
+                    (source_y - first_y[pattern]) % step_y[pattern] == 0)) {
+                    scale_row(job, output + (size_t)y * job->width * 4u, row, width, 4,
+                              passes == 1 ? 0 : first_x[pattern], step_x[pattern]);
+                }
+                ++y;
+            }
         }
     }
     png_read_end(png, NULL);
     return JGT_DECODE_OK;
 }
 
-static enum jgt_decode_result decode_png(const struct jgt_decode* job) {
+enum jgt_decode_result jgt_decode_png(const struct jgt_decode* job) {
     png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, png_failure, ignore_png_warning);
     if (!png) {
         return JGT_DECODE_LIMIT;
@@ -143,11 +162,15 @@ static enum jgt_decode_result read_jpeg_rows(j_decompress_ptr jpeg, const struct
     if (!valid_dimensions(jpeg->image_width, jpeg->image_height)) {
         return JGT_DECODE_LIMIT;
     }
-    // Multiple scans require a full coefficient buffer and may use a backing file.
-    if (jpeg_has_multiple_scans(jpeg)) {
-        return JGT_DECODE_INVALID;
+    // Multi-scan input needs full coefficient storage. Keep it within the
+    // scratch reservation and leave headroom for MCU and scanline buffers.
+    if (jpeg_has_multiple_scans(jpeg) &&
+        ((jpeg->image_width + 31u) / 32u * 32u) *
+        ((jpeg->image_height + 31u) / 32u * 32u) > 1024u * 1024u / 8u) {
+        return JGT_DECODE_LIMIT;
     }
-    jpeg->out_color_space = JCS_RGB;
+    const int cmyk = jpeg->jpeg_color_space == JCS_CMYK || jpeg->jpeg_color_space == JCS_YCCK;
+    jpeg->out_color_space = cmyk ? JCS_CMYK : JCS_RGB;
     for (unsigned denominator = 8; denominator > 1; denominator /= 2) {
         if (jpeg->image_width / denominator >= job->width &&
             jpeg->image_height / denominator >= job->height) {
@@ -155,29 +178,44 @@ static enum jgt_decode_result read_jpeg_rows(j_decompress_ptr jpeg, const struct
             break;
         }
     }
-    if (!jpeg_start_decompress(jpeg) || jpeg->output_components != 3 ||
+    if (!jpeg_start_decompress(jpeg) || jpeg->output_components != (cmyk ? 4 : 3) ||
         !valid_dimensions(jpeg->output_width, jpeg->output_height)) {
         return JGT_DECODE_INVALID;
     }
-    unsigned char row[JGT_IMAGE_SIDE_LIMIT * 3];
+    unsigned char* output = job->allocate(job->context);
+    if (!output) {
+        return JGT_DECODE_LIMIT;
+    }
+    unsigned char row[JGT_IMAGE_SIDE_LIMIT * 4];
     JSAMPROW rows[] = {row};
     unsigned y = 0;
     while (jpeg->output_scanline < jpeg->output_height) {
-        if (job->cancelled(job->token)) {
+        if (job->cancelled(job->context)) {
             return JGT_DECODE_CANCELLED;
         }
         const unsigned source_y = jpeg->output_scanline;
         if (jpeg_read_scanlines(jpeg, rows, 1) != 1) {
             return JGT_DECODE_INVALID;
         }
+        if (cmyk) {
+            for (unsigned x = 0; x < jpeg->output_width; ++x) {
+                const unsigned char* pixel = row + 4u * x;
+                const unsigned k = jpeg->saw_Adobe_marker ? pixel[3] : 255u - pixel[3];
+                for (unsigned channel = 0; channel < 3; ++channel) {
+                    const unsigned ink = jpeg->saw_Adobe_marker ? pixel[channel] : 255u - pixel[channel];
+                    row[3u * x + channel] = (unsigned char)((ink * k + 127) / 255);
+                }
+            }
+        }
         while (y < job->height && y * jpeg->output_height / job->height == source_y) {
-            scale_row(job, row, jpeg->output_width, y++, 3);
+            scale_row(job, output + (size_t)y * job->width * 4u, row, jpeg->output_width, 3, 0, 1);
+            ++y;
         }
     }
     return jpeg_finish_decompress(jpeg) ? JGT_DECODE_OK : JGT_DECODE_INVALID;
 }
 
-static enum jgt_decode_result decode_jpeg(const struct jgt_decode* job) {
+enum jgt_decode_result jgt_decode_jpeg(const struct jgt_decode* job) {
     struct jpeg_decompress_struct* jpeg = calloc(1, sizeof(*jpeg));
     if (!jpeg) {
         return JGT_DECODE_LIMIT;
@@ -193,17 +231,4 @@ static enum jgt_decode_result decode_jpeg(const struct jgt_decode* job) {
     jpeg_destroy_decompress(jpeg);
     free(jpeg);
     return result;
-}
-
-enum jgt_decode_result jgt_decode_wallpaper(const struct jgt_decode* job) {
-    if (!valid_dimensions(job->width, job->height)) {
-        return JGT_DECODE_LIMIT;
-    }
-    if (job->input_size >= 8 && png_sig_cmp(job->input, 0, 8) == 0) {
-        return decode_png(job);
-    }
-    if (job->input_size >= 2 && job->input[0] == 0xff && job->input[1] == 0xd8) {
-        return decode_jpeg(job);
-    }
-    return JGT_DECODE_INVALID;
 }

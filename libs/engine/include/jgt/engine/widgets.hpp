@@ -1,6 +1,7 @@
 #pragma once
 
 #include <jgt/engine/scene.hpp>
+#include <jgt/engine/texture_cache.hpp>
 
 namespace jgt::engine {
 
@@ -128,9 +129,11 @@ private:
     std::function<void()> onActivate_;
 };
 
-class Icon : public Node {
+class ImageWidget : public Node {
 public:
-    explicit Icon(LogicalSize size = {16, 16});
+    explicit ImageWidget(LogicalSize size, std::filesystem::path source = {});
+    // Reassigning the same path explicitly reloads its file identity.
+    void setSource(std::filesystem::path, os::JobPriority = os::JobPriority::Interactive);
     void setTexture(TextureId);
 
 protected:
@@ -138,8 +141,25 @@ protected:
     Result<void> onPaint(DrawList&, const PaintContext&) const override;
 
 private:
+    TextureId acquire(TextureCache&, LogicalSize, Scale);
+
     LogicalSize size_;
-    TextureId texture_;
+    std::filesystem::path source_;
+    os::JobPriority priority_ = os::JobPriority::Interactive;
+    TextureId explicitTexture_;
+    TextureCache* cache_ = nullptr;
+    std::uint64_t generation_ = 0;
+    LogicalSize requestedSize_;
+    Scale requestedScale_;
+    TextureId loaded_;
+    bool attempted_ = false;
+    os::RequestHandle request_;
+};
+
+class Icon : public ImageWidget {
+public:
+    explicit Icon(LogicalSize size = {16, 16}, std::filesystem::path source = {})
+        : ImageWidget(size, std::move(source)) {}
 };
 
 class ScrollView : public Node {

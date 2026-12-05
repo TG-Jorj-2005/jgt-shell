@@ -360,22 +360,73 @@ Result<void> Button::onPaint(DrawList& out, const PaintContext&) const {
     return {};
 }
 
-Icon::Icon(LogicalSize size) : size_(size) {}
+ImageWidget::ImageWidget(LogicalSize size, std::filesystem::path source)
+    : size_(size), source_(std::move(source)) {}
 
-void Icon::setTexture(TextureId value) {
-    if (texture_ != value) {
-        texture_ = value;
-        invalidate(DirtyFlags::Paint);
+void ImageWidget::setSource(std::filesystem::path source, os::JobPriority priority) {
+    request_.cancel();
+    source_ = std::move(source);
+    priority_ = priority;
+    explicitTexture_ = {};
+    loaded_ = {};
+    attempted_ = false;
+    invalidate(DirtyFlags::Paint);
+}
+
+void ImageWidget::setTexture(TextureId value) {
+    if (explicitTexture_ != value || !source_.empty()) {
+        setSource({});
+        explicitTexture_ = value;
     }
 }
 
-LogicalSize Icon::onMeasure(Constraints) {
+LogicalSize ImageWidget::onMeasure(Constraints) {
     return size_;
 }
 
-Result<void> Icon::onPaint(DrawList& out, const PaintContext&) const {
-    if (texture_.value) {
-        out.emplace_back(Image{texture_, {0, 0, 1, 1}, localBounds(), 1});
+TextureId ImageWidget::acquire(TextureCache& cache, LogicalSize target, Scale scale) {
+    if (cache_ != &cache || generation_ != cache.generation() || requestedSize_ != target ||
+        requestedScale_.x != scale.x || requestedScale_.y != scale.y) {
+        request_.cancel();
+        cache_ = &cache;
+        generation_ = cache.generation();
+        requestedSize_ = target;
+        requestedScale_ = scale;
+        loaded_ = {};
+        attempted_ = false;
+    }
+    if (loaded_.value) {
+        if (cache.pinForFrame(loaded_)) {
+            return loaded_;
+        }
+        loaded_ = {};
+        attempted_ = false;
+    }
+    if (!attempted_ && target.width > 0 && target.height > 0) {
+        attempted_ = true;
+        auto requested = cache.request({source_, target, scale, priority_}, [this](Result<TextureId> result) {
+            if (result) {
+                loaded_ = *result;
+                invalidate(DirtyFlags::Paint);
+            }
+        });
+        if (requested) {
+            request_ = std::move(*requested);
+        }
+    }
+    return {};
+}
+
+Result<void> ImageWidget::onPaint(DrawList& out, const PaintContext& context) const {
+    auto texture = explicitTexture_;
+    if (!source_.empty() && context.textures) {
+        const auto bounds = localBounds();
+        // SceneRoot paints a mutable node tree. Requests and their invalidations belong to it.
+        texture = const_cast<ImageWidget&>(*this).acquire(*context.textures, {bounds.width, bounds.height},
+                                                         context.scale);
+    }
+    if (texture.value) {
+        out.emplace_back(Image{texture, {0, 0, 1, 1}, localBounds(), 1});
     }
     return {};
 }

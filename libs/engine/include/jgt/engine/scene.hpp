@@ -53,10 +53,13 @@ struct KeyEvent {
 using InputEvent = std::variant<PointerEnter, PointerLeave, PointerMotion, PointerButton, PointerAxis, KeyEvent>;
 using ColorResolver = std::function<Color(std::string_view)>;
 
+class TextureCache;
+
 struct PaintContext {
     Scale scale;
     GlyphAtlas* atlas;
     const ColorResolver& resolveColor;
+    TextureCache* textures = nullptr;
 };
 
 class SceneRoot;
@@ -176,7 +179,7 @@ public:
     void update(core::MonoTime now);
     void layout(LogicalSize, Scale = {});
     // A successful emit consumes dirtiness. Call redraw() if submission fails.
-    Result<void> emit(DrawList&, GlyphAtlas* = nullptr);
+    Result<void> emit(DrawList&, GlyphAtlas* = nullptr, TextureCache* = nullptr);
     bool needsFrame() const noexcept;
     std::optional<LogicalRect> damage() const noexcept;
     void redraw() noexcept;

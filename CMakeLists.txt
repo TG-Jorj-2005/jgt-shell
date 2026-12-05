@@ -12,6 +12,8 @@ include(JgtSanitizers)
 include(JgtAssets)
 include(CTest)
 
+option(JGT_BUILD_SVG_SPIKE "Build the librsvg and LunaSVG comparison benchmark" OFF)
+
 add_subdirectory(libs/core)
 add_subdirectory(libs/diagnostics)
 add_subdirectory(libs/platform/api)
@@ -28,6 +30,13 @@ add_subdirectory(apps/jgtctl)
 add_subdirectory(apps/gpu-probe)
 add_subdirectory(modules)
 add_subdirectory(apps/shell)
+
+if(JGT_BUILD_SVG_SPIKE)
+    add_executable(jgt_svg_spike benchmarks/svg_spike.cpp)
+    target_link_libraries(jgt_svg_spike PRIVATE jgt_engine nlohmann_json::nlohmann_json)
+    jgt_set_warnings(jgt_svg_spike)
+    jgt_enable_sanitizers(jgt_svg_spike)
+endif()
 
 if(BUILD_TESTING)
     add_subdirectory(tests)

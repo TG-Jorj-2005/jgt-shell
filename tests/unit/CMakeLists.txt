@@ -1,5 +1,9 @@
 include(Catch)
 find_package(Fontconfig REQUIRED)
+find_package(PNG REQUIRED)
+find_package(JPEG REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(JGT_TEST_WEBP REQUIRED IMPORTED_TARGET libwebp)
 
 add_executable(jgt_unit_tests
     core/error_catalogue.cpp
@@ -13,6 +17,7 @@ add_executable(jgt_unit_tests
     ipc/ipc.cpp
     wayland/checks.cpp
     gles/batch.cpp
+    engine/images.cpp
     engine/scene.cpp
     engine/text.cpp
     desktop/views.cpp
@@ -20,6 +25,7 @@ add_executable(jgt_unit_tests
 target_link_libraries(jgt_unit_tests PRIVATE
     jgt_core jgt_diagnostics jgt_platform_os jgt_config jgt_theme jgt_ipc jgt_platform_wayland
     jgt_render_gles jgt_engine jgt_desktop Catch2::Catch2WithMain Fontconfig::Fontconfig
+    PNG::PNG JPEG::JPEG PkgConfig::JGT_TEST_WEBP
 )
 target_include_directories(jgt_unit_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/libs/platform/wayland/src"
