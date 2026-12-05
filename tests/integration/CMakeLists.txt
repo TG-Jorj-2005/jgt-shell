@@ -128,5 +128,11 @@ if(NOT JGT_SANITIZERS OR (JGT_SANITIZERS STREQUAL "address,undefined" AND JGT_EN
             $<TARGET_FILE:jgt-shell> graphics-recovery $<TARGET_FILE:jgt_egl_swap_fault>)
         set_tests_properties(shell_e2e_graphics_recovery PROPERTIES LABELS "integration;wayland;gpu"
             SKIP_RETURN_CODE 77 TIMEOUT 60)
+        # Test-only LD_PRELOAD shim that hides wp_viewporter; the shell has no switch for it.
+        pkg_check_modules(JGT_TEST_WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
+        add_library(jgt_no_viewporter SHARED no_viewporter.cpp)
+        target_link_libraries(jgt_no_viewporter PRIVATE PkgConfig::JGT_TEST_WAYLAND ${CMAKE_DL_LIBS})
+        jgt_set_warnings(jgt_no_viewporter)
+        add_shell_e2e(shell_e2e_ledger_pressure ledger-pressure 90 --preload $<TARGET_FILE:jgt_no_viewporter>)
     endif()
 endif()

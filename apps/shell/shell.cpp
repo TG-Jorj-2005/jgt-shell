@@ -147,6 +147,25 @@ struct Background {
     core::Subscription changes;
 };
 
+// Diagnostic state of an output's wallpaper for the status JSON. "previous" means the last
+// committed backdrop was kept because a buffer for the current geometry exceeded the image ledger.
+std::string_view wallpaperState(const Background& background) {
+    const auto& state = background.surface->current();
+    if (state.closed) {
+        return "closed";
+    }
+    if (!state.configured || background.settledGeneration != state.generation) {
+        return "pending";
+    }
+    if (background.budgetBlocked) {
+        return "budget-blocked";
+    }
+    if (!background.buffer) {
+        return "none";
+    }
+    return background.committedGeometry == WallpaperGeometry(state) ? "current" : "previous";
+}
+
 struct Output {
     wayland::Output identity;
     std::uint32_t barScale120 = 0;
@@ -389,7 +408,10 @@ ipc::Json Shell::status() const {
         awaitingWallpaperRelease += background && output.background.buffer->busy();
         const auto surfaces = static_cast<int>(background) + output.bar.mapped() +
             output.dock.mapped() + output.popup.mapped();
+        const auto* wallpaper = output.background.buffer.get();
         details.push_back({{"name", output.identity.name}, {"surfaces", surfaces},
+            {"wallpaper_state", wallpaperState(output.background)},
+            {"wallpaper_size", wallpaper ? Json{wallpaper->size().width, wallpaper->size().height} : Json(nullptr)},
             {"popup_open", output.popup.mapped()}, {"workspaces", bar.workspaceCount()},
             {"dock_apps", output.dock.mapped() ?
                 static_cast<const desktop::Dock&>(output.dock.scene->node()).appCount() : 0},
@@ -504,6 +526,8 @@ ipc::Json Shell::memoryAttribution() const {
             {"surface_buffers", std::move(buffers)},
             {"wallpaper_shm_bytes", display_->shmBytes()},
             {"image_ledger_used_bytes", decodeLedger_ ? decodeLedger_->used() : 0},
+            {"image_ledger_peak_bytes", decodeLedger_ ? decodeLedger_->peak() : 0},
+            {"image_ledger_limit_bytes", decodeLedger_ ? decodeLedger_->limit() : 0},
             {"worker_pool_threads", workers_ ? workers_->workerCount() : 0},
             {"mallinfo2_bytes", std::move(heap)}};
 }

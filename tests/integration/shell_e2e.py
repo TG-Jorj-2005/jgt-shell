@@ -455,6 +455,102 @@ def hotplug_cycles(sway, process, expect, sanitized):
         assert final[2] - baseline[2] < 2048, "resident memory grew by at least 2 MiB"
 
 
+LARGE = [2560, 1440]
+
+
+def add_large_outputs(sway, count, timeout):
+    """Create outputs before the shell starts so it only ever sees their final size."""
+    names = []
+    x = sway.outputs()[OUTPUT]["width"]
+    for _ in range(count):
+        before = set(sway.outputs())
+        sway.command("create_output")
+        added = wait_for(lambda _: set(sway.outputs()) - before, "new Sway output", timeout)
+        assert len(added) == 1, added
+        name = added.pop()
+        sway.command("output", name, "mode", "--custom", "x".join(map(str, LARGE)), "position", str(x), "0")
+        expected = {"x": x, "y": 0, "width": LARGE[0], "height": LARGE[1]}
+        wait_for(lambda _: sway.outputs()[name] == expected, f"{name} at its final size", timeout)
+        names.append(name)
+        x += LARGE[0]
+    return names
+
+
+def ledger_pressure(sway, large, log, expect):
+    """ADR-0014 without wp_viewporter: a solid wallpaper needs a full-size shm buffer, so the Lite
+    image ledger cannot hold one for every output. RES-002 must leave the output blank or keep its
+    previous backdrop, never exceed the ledger, and release everything on unplug."""
+    small = 1280 * 720 * 4
+    big = LARGE[0] * LARGE[1] * 4
+
+    def settled(status, names):
+        details = outputs(status)
+        return (status["ready"] and details.keys() == names
+                and all(item["bar_frames"] > 0 and item["wallpaper_state"] != "pending"
+                        for item in details.values()))
+
+    def within_limit(memory):
+        assert memory["image_ledger_used_bytes"] <= memory["image_ledger_peak_bytes"] \
+            <= memory["image_ledger_limit_bytes"], memory
+
+    status = expect(lambda item: settled(item, {OUTPUT, *large}), "three outputs with settled wallpapers")
+    memory = status["memory_attribution"]
+    limit = memory["image_ledger_limit_bytes"]
+    assert status["lite"] and small + big <= limit < small + 2 * big, (status["lite"], limit)
+    within_limit(memory)
+    details = outputs(status)
+    # With wp_viewporter hidden the solid fill is a full-size buffer, not a scaled 1x1 one.
+    assert details[OUTPUT]["wallpaper_state"] == "current", details[OUTPUT]
+    assert details[OUTPUT]["wallpaper_size"] == [1280, 720], details[OUTPUT]
+    holders = [name for name in large if details[name]["wallpaper_state"] == "current"]
+    blocked = [name for name in large if details[name]["wallpaper_state"] == "budget-blocked"]
+    assert len(holders) == len(blocked) == 1, details
+    assert details[holders[0]]["wallpaper_size"] == LARGE, details
+    assert details[blocked[0]]["wallpaper_size"] is None and details[blocked[0]]["surfaces"] == 2, details
+    assert memory["wallpaper_shm_bytes"] == small + big, memory
+    other = memory["image_ledger_used_bytes"] - memory["wallpaper_shm_bytes"]
+    def logged_codes():
+        return [json.loads(line).get("code") for line in log.read_text().splitlines() if line.startswith("{")]
+
+    assert "JGT-RES-002" in logged_codes(), "missing JGT-RES-002 for the refused wallpaper reservation"
+    refusals = logged_codes().count("JGT-RES-002")
+
+    # Unplugging the holder releases its reservation; the blank output retries and recovers.
+    sway.command("output", holders[0], "unplug")
+    status = expect(lambda item: settled(item, {OUTPUT, blocked[0]})
+                    and outputs(item)[blocked[0]]["wallpaper_state"] == "current",
+                    "the budget-blocked output to recover its wallpaper after unplug")
+    assert outputs(status)[blocked[0]]["wallpaper_size"] == LARGE, outputs(status)
+    within_limit(status["memory_attribution"])
+
+    # A new output fits at 1280x720; growing it past the budget keeps its previous backdrop.
+    before = set(sway.outputs())
+    sway.command("create_output")
+    extra = wait_for(lambda _: set(sway.outputs()) - before, "runtime Sway output", 5).pop()
+    expect(lambda item: settled(item, {OUTPUT, blocked[0], extra})
+           and outputs(item)[extra]["wallpaper_state"] == "current", "a wallpaper on the runtime output")
+    sway.command("output", extra, "mode", "--custom", "x".join(map(str, LARGE)),
+                 "position", str(1280 + LARGE[0]), "0")
+    status = expect(lambda item: settled(item, {OUTPUT, blocked[0], extra})
+                    and outputs(item)[extra]["bar_logical_size"][0] == LARGE[0],
+                    "the runtime output resized past the image budget")
+    details = outputs(status)
+    assert details[extra]["wallpaper_state"] == "previous", details[extra]
+    assert logged_codes().count("JGT-RES-002") > refusals, "missing JGT-RES-002 for the resized output"
+    assert details[extra]["wallpaper_size"] == [1280, 720], details[extra]
+    assert status["memory_attribution"]["wallpaper_shm_bytes"] == 2 * small + big, status["memory_attribution"]
+    within_limit(status["memory_attribution"])
+
+    # Unplugging everything but the original output returns the ledger to its earlier usage.
+    for name in (blocked[0], extra):
+        sway.command("output", name, "unplug")
+    status = expect(lambda item: settled(item, {OUTPUT})
+                    and item["memory_attribution"]["wallpaper_shm_bytes"] == small
+                    and item["memory_attribution"]["image_ledger_used_bytes"] == small + other,
+                    f"wallpaper shm {small} and ledger {small + other} bytes after unplug")
+    within_limit(status["memory_attribution"])
+
+
 def niri_loss_and_recovery(fake, replacement, path, expect):
     before = expect(lambda item: desktop_matches(item, 2), "initial niri state")
     fake.close()
@@ -537,7 +633,7 @@ def run(args, runtime, wayland, log):
             assert "JGT-GPU-001" in log.read_text(), "missing EGL initialization diagnostic"
             return
 
-        if args.mode in ("lifecycle", "fractional"):
+        if args.mode in ("lifecycle", "fractional", "ledger-pressure"):
             sway = Sway(wait_for(lambda _: sway_socket(runtime), "private Sway IPC socket", timeout))
             assert set(sway.outputs()) == {OUTPUT}, "expected one initial headless output"
             if args.mode == "lifecycle" and not sway.has_capability(1):
@@ -545,6 +641,11 @@ def run(args, runtime, wayland, log):
                 enable_virtual_pointer(pointer, wayland, timeout)
                 wait_for(lambda _: sway.has_capability(1), "pointer capability on seat0", timeout)
         workspace_output = OUTPUT
+        if args.mode == "ledger-pressure":
+            if not args.preload or not Path(args.preload).is_file():
+                raise Skip("the no-viewporter preload library is unavailable")
+            env["LD_PRELOAD"] = args.preload
+            large = add_large_outputs(sway, 2, timeout)
         if args.mode == "fractional":
             workspace_output = add_scaled_output(sway, timeout)
             sock = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
@@ -581,6 +682,8 @@ def run(args, runtime, wayland, log):
         elif args.mode == "fractional":
             interact_scaled(sway, workspace_output, pointer, keyboard, fake, expect, timeout)
             assert_settled_idle(expect)
+        elif args.mode == "ledger-pressure":
+            ledger_pressure(sway, large, log, expect)
         elif args.mode == "corrupt-config":
             status = expect(lambda item: rendered_outputs(item, {OUTPUT}), "default shell surfaces")
             assert outputs(status)[OUTPUT]["bar_height"] == 40 and not status["safe_mode"], status
@@ -596,14 +699,16 @@ def run(args, runtime, wayland, log):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("shell")
-    parser.add_argument("mode", choices=("lifecycle", "fractional", "corrupt-config", "gpu-failure", "unicode"))
+    parser.add_argument("mode", choices=("lifecycle", "fractional", "corrupt-config", "gpu-failure", "unicode",
+                                         "ledger-pressure"))
     parser.add_argument("--mesa-vendor", required=True)
     parser.add_argument("--sanitized", action="store_true")
+    parser.add_argument("--preload", help="test-only LD_PRELOAD library (ledger-pressure)")
     args = parser.parse_args()
     runtime, wayland = runtime_paths()
     log = runtime / "shell-e2e.log"
     try:
-        if args.mode in ("lifecycle", "fractional") and not shutil.which("swaymsg"):
+        if args.mode in ("lifecycle", "fractional", "ledger-pressure") and not shutil.which("swaymsg"):
             raise Skip("swaymsg unavailable")
         run(args, runtime, wayland, log)
     except Skip as error:
@@ -722,4 +827,9 @@ if __name__ == "__main__":
             config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
             config.parent.mkdir(mode=0o700, exist_ok=True)
             config.write_text('{"schemaVersion":1,"bar":{"position":"top"}}')
+        elif len(sys.argv) > 2 and sys.argv[2] == "ledger-pressure":
+            # The Lite profile has the smallest image ledger (ADR-0014).
+            config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
+            config.parent.mkdir(mode=0o700, exist_ok=True)
+            config.write_text('{"schemaVersion":1,"profiles":{"graphics":{"mode":"lite"}}}')
         sys.exit(main())
