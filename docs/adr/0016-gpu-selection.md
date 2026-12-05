@@ -23,6 +23,17 @@ Evidence: `wayland-globals.txt`, `egl-gles-probe.txt`, `memory-floor.txt`, `glvn
 - Remove the variable from every child environment, so applications launched from the shell keep the system vendor order and PRIME offload keeps working.
 - Decide default-on in Phase 3, after tests with outputs on both GPUs (here eDP-1 is on Intel; HDMI-A-3 and eDP-2 are NVIDIA connectors), across runtime power states, and on NVIDIA-only and AMD machines when available.
 
+## Test-harness exception (pending owner acceptance, 2026-12-05)
+
+The rule "never set `__EGL_VENDOR_LIBRARY_FILENAMES` in a child environment" binds product code: `apps/`, `libs/`, `modules/` and `backends/`. Product code complies. The shell spawns no processes, `jgtctl` removes the variable from the `jgt-gpu-probe` environment, and `jgt-gpu-probe` unsets it before its first EGL call.
+
+Test and benchmark harnesses set it in two narrowly scoped cases:
+
+- **Private test compositors.** `benchmarks/bench.py` pins the private headless Sway to Mesa. The compositor already renders on a Mesa-served boot-VGA node. Under the default vendor order, wlroots' EGL device enumeration kept the discrete GPU runtime-active for 7.3 s of 8 s. With the pin, it stayed at 0 ms.
+- **The process under test, as the labelled variable of a measurement or fixture.** Examples are the `--egl-vendor mesa` what-if variant, which ADR-0016's Phase 3 gate requires, and the llvmpipe and init-failure fixtures in `tests/integration/`.
+
+Every such run records the requested policy. The harness never sets the variable on the host session, the user's QML shell or any process outside its private runtime directory. Until the owner accepts this exception, AGENTS.md keeps its unqualified wording, and `docs/reports/evidence/task-02/AUDIT.md` lists the exception as an open decision.
+
 ## Alternatives considered
 
 - Force Mesa by default to reduce resident mappings. This would override user or system choices and can fail on NVIDIA-backed sessions.

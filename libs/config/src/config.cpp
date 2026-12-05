@@ -215,13 +215,17 @@ Result<void> preserveInvalid(const fs::path& path, const Result<std::string>& by
     if (!::gmtime_r(&utc, &time) || !std::strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%SZ", &time)) {
         return fail(ErrorCode::CONFIG_002, "Could not timestamp invalid configuration");
     }
-    auto archived = path;
-    archived += ".invalid-" + std::string(stamp) + "-" +
+    const auto suffix = std::string(stamp) + "-" +
         std::to_string(duration_cast<nanoseconds>(now.time_since_epoch()).count());
-    if (bytes) {
-        return os::archiveFile(path, archived.filename().native(), *bytes);
+    // Bounded on every launch: an oversized original is kept as its first archiveCopyBytes,
+    // an unchanged invalid file is not archived again, and at most archiveKeep copies remain.
+    const auto archived = os::archiveInvalid(path, suffix,
+        bytes ? std::optional<std::string_view>(*bytes) : std::nullopt,
+        {.maxCopyBytes = archiveCopyBytes, .keep = archiveKeep});
+    if (!archived) {
+        return std::unexpected(archived.error());
     }
-    return os::archiveFile(path, archived.filename().native());
+    return {};
 }
 
 Result<std::string> readLastKnownGood(const fs::path& state) {

@@ -60,8 +60,8 @@ std::uint64_t combine(std::uint32_t hi, std::uint32_t lo) {
 
 } // namespace
 
-Surface::Surface(std::shared_ptr<Connection> owner, std::uint64_t id)
-    : connection(*owner), owner(std::move(owner)), id(id) {}
+Surface::Surface(std::shared_ptr<Connection> display, std::uint64_t surfaceId)
+    : connection(*display), owner(std::move(display)), id(surfaceId) {}
 
 Surface::~Surface() {
     if (native) {
@@ -173,11 +173,11 @@ void Surface::layerConfigure(std::uint32_t serial, std::uint32_t width, std::uin
         }
         fallback = {std::max(1, mode.width / info.scale), std::max(1, mode.height / info.scale)};
     }
-    const auto choose = [](std::uint32_t offered, int requested, int prior, int mode) {
+    const auto choose = [](std::uint32_t offered, int fallbackRequest, int prior, int mode) {
         if (offered != 0) {
             return static_cast<int>(offered);
         }
-        return requested > 0 ? requested : prior > 0 ? prior : mode;
+        return fallbackRequest > 0 ? fallbackRequest : prior > 0 ? prior : mode;
     };
     pendingLogical = {choose(width, requested.width, state.logical.width, fallback.width),
                       choose(height, requested.height, state.logical.height, fallback.height)};
@@ -276,6 +276,7 @@ Buffer::~Buffer() {
     proxy.reset();
     if (address) {
         ::munmap(address, bytes);
+        connection.shmBytes -= bytes;
     }
 }
 
@@ -360,7 +361,9 @@ Result<void> Surface::commitShm(ShmBuffer& buffer, std::uint64_t generation) try
     return detail::invalid("Could not retain the Wayland shm buffer");
 }
 
-Result<std::unique_ptr<ShmBuffer>> Display::createShm(Size size) try {
+std::size_t Display::shmBytes() const noexcept { return impl_->shmBytes; }
+
+Result<std::unique_ptr<ShmBuffer>> Display::createShm(Size size, const os::MemoryLedger* ledger) try {
     if (!impl_->ready || impl_->failure) {
         return detail::invalid("Wayland shm is unavailable");
     }
@@ -371,6 +374,13 @@ Result<std::unique_ptr<ShmBuffer>> Display::createShm(Size size) try {
     const auto stride = size.width * 4;
     const auto bytes = stride * size.height;
     auto buffer = std::make_shared<detail::Buffer>(*impl_);
+    if (ledger) {
+        auto reserved = ledger->reserve(static_cast<std::size_t>(bytes));
+        if (!reserved) {
+            return std::unexpected(reserved.error());
+        }
+        buffer->reservation = std::move(*reserved);
+    }
     os::UniqueFd fd(::memfd_create("jgt-wayland-shm", MFD_CLOEXEC | MFD_ALLOW_SEALING));
     if (!fd || ::ftruncate(fd.get(), bytes) < 0 ||
         ::fcntl(fd.get(), F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) < 0) {
@@ -383,6 +393,7 @@ Result<std::unique_ptr<ShmBuffer>> Display::createShm(Size size) try {
     }
     buffer->address = static_cast<std::byte*>(mapping);
     buffer->bytes = static_cast<std::size_t>(bytes);
+    impl_->shmBytes += buffer->bytes;
     buffer->size = size;
     detail::Handle<wl_shm_pool> pool(wl_shm_create_pool(impl_->shm.get(), fd.get(), bytes));
     if (!pool) {

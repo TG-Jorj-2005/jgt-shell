@@ -88,8 +88,8 @@ xkb_keymap* loadKeymap(xkb_context* context, int fd, std::uint32_t size) {
 
 } // namespace
 
-Seat::Seat(Connection& connection, wl_seat* native, std::uint64_t id)
-    : connection(connection), id(id), native(native) {
+Seat::Seat(Connection& display, wl_seat* seat, std::uint64_t seatId)
+    : connection(display), id(seatId), native(seat) {
     wl_seat_add_listener(native, &seatListener, this);
 }
 

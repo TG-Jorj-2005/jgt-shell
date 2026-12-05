@@ -19,6 +19,7 @@
 
 #include <jgt/diagnostics/logger.hpp>
 #include <jgt/os/event_loop.hpp>
+#include <jgt/os/memory_ledger.hpp>
 
 #include "checks.hpp"
 
@@ -151,6 +152,7 @@ struct Buffer {
     explicit Buffer(Connection& owner) : connection(owner) {}
     ~Buffer();
     Connection& connection;
+    os::MemoryLedger::Reservation reservation;
     void released();
     Handle<wl_buffer> proxy;
     Size size;
@@ -181,6 +183,7 @@ struct Connection {
     std::map<std::uint32_t, std::unique_ptr<Seat>> seats;
     std::unordered_map<wl_surface*, std::weak_ptr<Surface>> surfaces;
     std::unordered_map<wl_buffer*, std::shared_ptr<Buffer>> busyBuffers;
+    std::size_t shmBytes = 0;
     core::Publisher<Capabilities> capabilityPublication;
     core::Publisher<std::vector<Output>> outputPublication;
     Capabilities caps;

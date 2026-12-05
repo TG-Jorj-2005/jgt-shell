@@ -10,9 +10,13 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
+#include <utility>
 #include <sys/file.h>
 #include <sys/sendfile.h>
 #include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -353,6 +357,131 @@ Result<void> archiveFile(const fs::path& path, std::string_view archiveName,
     return publish(pending, *target, name.c_str(), RENAME_NOREPLACE);
 } catch (const std::bad_alloc&) {
     return storageError("Could not allocate archive path");
+}
+
+Result<ArchiveOutcome> archiveInvalid(const fs::path& path, std::string_view stamp,
+                                      std::optional<std::string_view> contents, ArchivePolicy policy) try {
+    if (policy.keep == 0) {
+        return storageError("Archive retention must keep at least one archive");
+    }
+    const auto file = locate(path);
+    if (!file) {
+        return std::unexpected(file.error());
+    }
+    const auto dir = file->directory.get();
+    if (auto checked = checkWritableDirectory(dir); !checked) {
+        return std::unexpected(checked.error());
+    }
+    const auto prefix = file->name + ".invalid-";
+
+    // Read at most maxCopyBytes of the source: a huge or growing file costs bounded time and space.
+    std::string bytes;
+    bool truncated = false;
+    if (contents) {
+        truncated = contents->size() > policy.maxCopyBytes;
+        bytes.assign(contents->substr(0, policy.maxCopyBytes));
+    } else {
+        UniqueFd source(::openat(dir, file->name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+        struct stat status {};
+        if (!source || ::fstat(source.get(), &status) != 0) {
+            return storageError("Could not open archive source", errno);
+        }
+        if (!S_ISREG(status.st_mode) || status.st_uid != ::geteuid() || status.st_size < 0) {
+            return storageError("Archive source is unsafe");
+        }
+        truncated = std::cmp_greater(status.st_size, policy.maxCopyBytes);
+        bytes.resize(std::min(static_cast<std::size_t>(status.st_size), policy.maxCopyBytes));
+        std::size_t filled = 0;
+        while (filled < bytes.size()) {
+            const auto count = ::read(source.get(), bytes.data() + filled, bytes.size() - filled);
+            if (count < 0 && errno == EINTR) {
+                continue;
+            }
+            if (count < 0) {
+                return storageError("Could not read archive source", errno);
+            }
+            if (count == 0) {
+                break; // The file shrank after fstat: archive what was read.
+            }
+            filled += static_cast<std::size_t>(count);
+        }
+        bytes.resize(filled);
+    }
+
+    // List this file's own archives. Names embed a UTC timestamp and nanoseconds, so name
+    // order is creation order. Symlinks, other users' files and special files are ignored.
+    std::vector<std::string> archives;
+    {
+        UniqueFd listing(::dup(dir));
+        if (!listing) {
+            return storageError("Could not list archive directory", errno);
+        }
+        std::unique_ptr<DIR, CloseDir> stream(::fdopendir(listing.get()));
+        if (!stream) {
+            return storageError("Could not list archive directory", errno);
+        }
+        listing.release();
+        for (;;) {
+            errno = 0;
+            const auto* entry = ::readdir(stream.get());
+            if (!entry) {
+                if (errno != 0) {
+                    return storageError("Could not read archive directory", errno);
+                }
+                break;
+            }
+            const std::string_view name(entry->d_name);
+            if (!name.starts_with(prefix)) {
+                continue;
+            }
+            struct stat status {};
+            if (::fstatat(dir, entry->d_name, &status, AT_SYMLINK_NOFOLLOW) == 0 &&
+                S_ISREG(status.st_mode) && status.st_uid == ::geteuid()) {
+                archives.emplace_back(name);
+            }
+        }
+    }
+    std::ranges::sort(archives);
+
+    constexpr std::string_view truncatedSuffix = "-truncated";
+    auto outcome = ArchiveOutcome::Archived;
+    if (!archives.empty() && archives.back().ends_with(truncatedSuffix) == truncated) {
+        const auto newest = readAt(dir, archives.back().c_str(), policy.maxCopyBytes);
+        if (newest && *newest == bytes) {
+            outcome = ArchiveOutcome::Duplicate;
+        }
+    }
+    if (outcome == ArchiveOutcome::Archived) {
+        auto name = prefix + std::string(stamp);
+        if (truncated) {
+            name += truncatedSuffix;
+        }
+        if (!validStorageName(name)) {
+            return storageError("Invalid archive filename");
+        }
+        if (auto written = writeAt(dir, name.c_str(), bytes, RENAME_NOREPLACE); !written) {
+            return std::unexpected(written.error());
+        }
+        archives.push_back(std::move(name));
+        std::ranges::sort(archives);
+    }
+
+    if (archives.size() <= policy.keep) {
+        return outcome;
+    }
+    for (std::size_t index = 0; index + policy.keep < archives.size(); ++index) {
+        if (::unlinkat(dir, archives[index].c_str(), 0) < 0 && errno != ENOENT) {
+            return storageError("Archive was written but pruning failed", errno, DurabilityUncertain);
+        }
+    }
+    if (auto synced = sync(dir, "Could not sync archive pruning", DurabilityUncertain); !synced) {
+        return std::unexpected(synced.error());
+    }
+    return outcome;
+} catch (const std::bad_alloc&) {
+    return storageError("Could not allocate archive state");
+} catch (const std::length_error&) {
+    return storageError("Could not allocate archive state");
 }
 
 Result<void> writeIfBaseHashMatches(const fs::path& path, std::string_view contents,

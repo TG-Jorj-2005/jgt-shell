@@ -40,6 +40,20 @@ windows with distinct benchmark app IDs on separate workspaces. Keep the
 nested window visible, and hold the host output, scale, refresh and workload
 constant. A host lock or stalled frame heartbeat invalidates that attempt.
 
+## GPU selection and the GLVND variable
+
+- The headless-gpu compositor uses the boot-VGA DRM render node. Without one
+  the harness refuses to run. It never falls back to the first node, which can
+  be a discrete GPU. Pass `--render-node /dev/dri/renderDN` to choose a node
+  explicitly. Each run records `render_node_source` (`boot_vga` or
+  `explicit`), the driver and `boot_vga_matched`.
+- The harness sets `__EGL_VENDOR_LIBRARY_FILENAMES` only inside its private
+  runtime: for the private compositor, which stays on Mesa so the discrete GPU
+  remains suspended, and for the target in the labelled `mesa` variant. This is
+  the test-harness exception in ADR-0016. It awaits owner acceptance, and
+  product code never sets the variable. See
+  [ADR-0016](../docs/adr/0016-gpu-selection.md#test-harness-exception-pending-owner-acceptance-2026-12-05).
+
 ## Conditions held constant within each EGL pair
 
 - The matrix uses private headless Sway with GLES2, the same render-node

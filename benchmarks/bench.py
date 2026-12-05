@@ -209,18 +209,30 @@ def sleep_until(deadline):
     time.sleep(max(0, deadline - time.monotonic()))
 
 
-def render_node(dev=Path("/dev/dri"), drm=Path("/sys/class/drm")):
-    nodes = sorted((node for node in entries(dev) if re.fullmatch(r"renderD[0-9]+", node.name)),
-                   key=lambda node: int(node.name[7:]))
-    if not nodes:
-        return None, None, False
-    boot = next((node for node in nodes if read(drm / node.name / "device/boot_vga").strip() == "1"), None)
-    node = boot or nodes[0]
+def render_node(dev=Path("/dev/dri"), drm=Path("/sys/class/drm"), explicit=None):
+    """Return (node, driver, boot_vga) for the private compositor.
+
+    Use the explicitly requested node, or else the boot-VGA render node. Never fall back to the
+    first node: on hybrid systems it can be a discrete GPU, and the harness must not wake it
+    (ADR-0016). Without a boot-VGA node and without an explicit choice, return (None, None, False).
+    """
+    if explicit is not None:
+        node = Path(explicit)
+        if not re.fullmatch(r"renderD[0-9]+", node.name) or not node.exists():
+            raise SystemExit(f"--render-node must name an existing DRM render node, not {explicit}")
+        boot = read(drm / node.name / "device/boot_vga").strip() == "1"
+    else:
+        nodes = sorted((node for node in entries(dev) if re.fullmatch(r"renderD[0-9]+", node.name)),
+                       key=lambda node: int(node.name[7:]))
+        node = next((node for node in nodes if read(drm / node.name / "device/boot_vga").strip() == "1"), None)
+        if node is None:
+            return None, None, False
+        boot = True
     try:
         driver = (drm / node.name / "device/driver").readlink().name
     except OSError:
         driver = None
-    return node, driver, boot is not None
+    return node, driver, boot
 
 
 class HostLocked(RuntimeError):
@@ -891,6 +903,9 @@ def parse_args():
     parser.add_argument("--repeat-invalid", type=int, default=2, metavar="N",
                         help="retry each invalid run up to N times (default: 2)")
     parser.add_argument("--egl-vendor", choices=("system", "mesa"), default="system")
+    parser.add_argument("--render-node", type=Path, metavar="PATH",
+                        help="DRM render node for the headless-gpu compositor (default: the boot-VGA node; "
+                             "the harness never falls back to another node by itself)")
     parser.add_argument("--jgt-binary", type=Path, default=ROOT / "build/release/apps/shell/jgt-shell")
     parser.add_argument("--allow-dirty", action="store_true", help="permit and record an uncommitted build")
     parser.add_argument("--out", type=Path)
@@ -1012,7 +1027,14 @@ def self_test():
         assert invalid["status"] in rendered and "| stacks | 27 | 7 | 10 | 8 | 2 |" in rendered
         for name in ("renderD128", "renderD129"):
             (path / name / "device").mkdir(parents=True)
-        assert render_node(path, path) == (path / "renderD128", None, False)
+        # No boot-VGA node: refuse rather than take the first (possibly discrete) node.
+        assert render_node(path, path) == (None, None, False)
+        assert render_node(path, path, explicit=path / "renderD128") == (path / "renderD128", None, False)
+        try:
+            render_node(path, path, explicit=path / "card0")
+            raise AssertionError("a non-render node was accepted")
+        except SystemExit:
+            pass
         device = path / "renderD129/device"
         (device / "boot_vga").write_text("1\n")
         (device / "driver").symlink_to("/sys/bus/pci/drivers/test_driver")
@@ -1128,13 +1150,16 @@ def main():
     elif args.compositor == "headless-sway":
         settings.update(renderer="pixman", software=True, software_reason="headless-sway requested")
     else:
-        node, driver, boot = render_node()
+        node, driver, boot = render_node(explicit=args.render_node)
         if node is None and not args.allow_software:
-            raise SystemExit("no DRM render node available for headless-gpu; use --allow-software for pixman")
+            raise SystemExit("no boot-VGA DRM render node found for headless-gpu; pass --render-node "
+                             "/dev/dri/renderDN to choose one explicitly, or --allow-software for pixman")
         settings.update(renderer="gles2" if node else "pixman", software=node is None,
-                        drm_driver=driver, boot_vga_matched=boot)
+                        drm_driver=driver, boot_vga_matched=boot,
+                        render_node_source=None if node is None else
+                        "explicit" if args.render_node is not None else "boot_vga")
         if node is None:
-            settings["software_reason"] = "no DRM render node available"
+            settings["software_reason"] = "no boot-VGA DRM render node"
 
     args.out.mkdir(parents=True, exist_ok=True)
     if any((args.out / name).exists() for name in ("summary.json", "summary.md")) or any(args.out.glob("run-*.json")):

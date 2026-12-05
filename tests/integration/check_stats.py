@@ -3,7 +3,8 @@
 
 Same conditions the former regex enforced (draw_calls >= 1, frames_rendered >= 3,
 frames_skipped_idle >= 0, texture_bytes >= 1, frame CPU and presentation percentiles), plus the
-graphics_stack and memory_attribution objects added for the Task 2 audit.
+graphics_stack and memory_attribution objects added for the Task 2 audit, including the
+requirement that the retained wallpaper shm bytes are charged to the image ledger.
 """
 import json
 import numbers
@@ -33,7 +34,11 @@ def valid(stats):
             and isinstance(gs, dict) and all(isinstance(gs.get(k), str) and gs[k] for k in
                                              ("egl_vendor", "egl_version", "gl_vendor", "gl_renderer", "gl_version"))
             and isinstance(gs.get("software"), bool)
-            and isinstance(mem, dict) and number(mem.get("gpu_texture_bytes")) and number(mem.get("glyph_atlas_r8_bytes")))
+            and isinstance(mem, dict) and number(mem.get("gpu_texture_bytes")) and number(mem.get("glyph_atlas_r8_bytes"))
+            # ADR-0014: retained wallpaper shm must be charged to the aggregate image ledger.
+            and isinstance(mem.get("wallpaper_shm_bytes"), int) and mem["wallpaper_shm_bytes"] >= 1
+            and isinstance(mem.get("image_ledger_used_bytes"), int)
+            and mem["image_ledger_used_bytes"] >= mem["wallpaper_shm_bytes"])
 
 
 def main():

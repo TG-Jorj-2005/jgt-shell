@@ -252,7 +252,10 @@ def hotplug(sway, expect):
     sway.command("create_output")
     added = wait_for(lambda _: set(sway.outputs()) - {OUTPUT}, "new Sway output", 5)
     assert len(added) == 1 and next(iter(added)).startswith("HEADLESS-"), added
-    expect(lambda item: rendered_outputs(item, {OUTPUT} | added), "surfaces on both headless outputs")
+    both = expect(lambda item: rendered_outputs(item, {OUTPUT} | added), "surfaces on both headless outputs")
+    memory = both["memory_attribution"]
+    # ADR-0014: every retained wallpaper shm byte is charged to the aggregate image ledger.
+    assert memory["image_ledger_used_bytes"] >= memory["wallpaper_shm_bytes"] > 0, memory
     sway.command("output", added.pop(), "unplug")
     expect(lambda item: rendered_outputs(item, {OUTPUT}), "only the original output after unplug")
     assert set(sway.outputs()) == {OUTPUT}, "the new output was not removed from Sway"
@@ -264,10 +267,16 @@ def resources(pid):
     return len(list((process / "fd").iterdir())), int(fields["Threads"]), int(fields["VmRSS"].split()[0])
 
 
+def wallpaper_memory(item):
+    memory = item["memory_attribution"]
+    return memory["wallpaper_shm_bytes"], memory["image_ledger_used_bytes"]
+
+
 def hotplug_cycles(sway, process, expect, sanitized):
     hotplug(sway, expect)  # Warm up the second output's llvmpipe and EGL allocations.
     time.sleep(0.25)
     baseline = resources(process.pid)
+    ledger = wallpaper_memory(expect(lambda item: rendered_outputs(item, {OUTPUT}), "one rendered output"))
     for _ in range(20):
         hotplug(sway, expect)
     # A removed output's buffers can still be resident for a moment after unplug: a 200-cycle
@@ -283,6 +292,9 @@ def hotplug_cycles(sway, process, expect, sanitized):
         if settled or time.monotonic() >= deadline:
             break
     print(f"20 hotplug cycles, baseline -> final (FDs, threads, RSS KiB): {baseline} -> {final}")
+    # A removed output's wallpaper buffer and its ledger reservation must be released, not leaked.
+    expect(lambda item: wallpaper_memory(item) == ledger,
+           f"wallpaper shm and image-ledger bytes to return to {ledger} after unplug")
     assert abs(final[0] - baseline[0]) <= 1, "file descriptor count did not return to baseline"
     assert abs(final[1] - baseline[1]) <= 1, "thread count did not return to baseline"
     if not sanitized:

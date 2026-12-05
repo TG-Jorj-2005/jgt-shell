@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <string>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <jgt/config/config.hpp>
@@ -230,4 +232,45 @@ TEST_CASE("Config archives an oversized invalid original independently of subseq
         }
     }
     FAIL("No oversized original was preserved");
+}
+
+TEST_CASE("Config archival is bounded across repeated launches", "[unit][config]") {
+    Fixture fixture;
+    const auto paths = fixture.paths();
+    const auto directory = paths.path(os::XdgDir::Config);
+    const auto active = directory / "config.json";
+    REQUIRE(paths.ensureDir(os::XdgDir::Config));
+    const auto archives = [&] {
+        std::vector<fs::path> found;
+        for (const auto& entry : fs::directory_iterator(directory)) {
+            if (entry.path().filename().string().starts_with("config.json.invalid-")) {
+                found.push_back(entry.path());
+            }
+        }
+        return found;
+    };
+
+    // An unchanged invalid file is archived once, not on every launch.
+    REQUIRE(os::atomicWrite(active, "{ broken"));
+    for (int launch = 0; launch < 3; ++launch) {
+        const auto loaded = ConfigStore(paths).load();
+        REQUIRE(loaded);
+        CHECK_FALSE(loaded->valid());
+    }
+    CHECK(archives().size() == 1);
+
+    // A file above the archive cap is kept as its first archiveCopyBytes only.
+    REQUIRE(os::atomicWrite(active, std::string(archiveCopyBytes + 4096, 'x')));
+    REQUIRE(ConfigStore(paths).load());
+    const auto truncated = std::ranges::count_if(archives(), [](const auto& path) {
+        return path.filename().string().ends_with("-truncated") && fs::file_size(path) == archiveCopyBytes;
+    });
+    CHECK(truncated == 1);
+
+    // Distinct invalid revisions are pruned to the newest archiveKeep.
+    for (std::size_t index = 0; index < archiveKeep + 2; ++index) {
+        REQUIRE(os::atomicWrite(active, "{ broken " + std::to_string(index)));
+        REQUIRE(ConfigStore(paths).load());
+    }
+    CHECK(archives().size() == archiveKeep);
 }

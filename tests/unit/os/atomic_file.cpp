@@ -1,6 +1,9 @@
+#include <algorithm>
 #include <cerrno>
+#include <string>
 #include <sys/stat.h>
 #include <thread>
+#include <vector>
 
 #include <jgt/os/atomic_file.hpp>
 
@@ -143,6 +146,64 @@ TEST_CASE("Invalid archives preserve existing files and symlinks", "[unit]") {
     }
     CHECK(fs::is_symlink(symlink));
     CHECK(readFileBounded(existing, 64) == "first archive");
+}
+
+TEST_CASE("Invalid archives are bounded, deduplicated and pruned", "[unit]") {
+    TempDirectory temp;
+    const auto source = temp.path / "config.json";
+    const auto archives = [&] {
+        std::vector<std::string> names;
+        for (const auto& entry : fs::directory_iterator(temp.path)) {
+            const auto name = entry.path().filename().string();
+            if (name.starts_with("config.json.invalid-") && !fs::is_symlink(entry.symlink_status())) {
+                names.push_back(name);
+            }
+        }
+        std::ranges::sort(names);
+        return names;
+    };
+    const ArchivePolicy policy{.maxCopyBytes = 4, .keep = 3};
+
+    // A source above the cap is archived as its first maxCopyBytes under a truncated name.
+    REQUIRE(atomicWrite(source, "0123456789"));
+    auto first = archiveInvalid(source, "20260101T000000Z-1", std::nullopt, policy);
+    REQUIRE(first);
+    CHECK(*first == ArchiveOutcome::Archived);
+    REQUIRE(archives() == std::vector<std::string>{"config.json.invalid-20260101T000000Z-1-truncated"});
+    CHECK(readFileBounded(temp.path / archives().front(), 64) == "0123");
+
+    // The same invalid bytes on the next launch are not archived again.
+    auto again = archiveInvalid(source, "20260101T000000Z-2", std::nullopt, policy);
+    REQUIRE(again);
+    CHECK(*again == ArchiveOutcome::Duplicate);
+    CHECK(archives().size() == 1);
+
+    // Contents already read follow the same rules; an untruncated copy differs from a truncated one.
+    auto small = archiveInvalid(source, "20260101T000000Z-3", std::string_view("0123"), policy);
+    REQUIRE(small);
+    CHECK(*small == ArchiveOutcome::Archived);
+    CHECK(archives().back() == "config.json.invalid-20260101T000000Z-3");
+
+    // A foreign symlink that matches the pattern is neither counted nor removed.
+    const auto foreign = temp.path / "config.json.invalid-00000000T000000Z-0";
+    fs::create_symlink(temp.path / "elsewhere", foreign);
+
+    // Only the newest `keep` regular archives remain.
+    for (int index = 4; index <= 7; ++index) {
+        const auto stamp = "20260101T000000Z-" + std::to_string(index);
+        const auto contents = "v" + std::to_string(index);
+        auto written = archiveInvalid(source, stamp, std::string_view(contents), policy);
+        REQUIRE(written);
+        CHECK(*written == ArchiveOutcome::Archived);
+    }
+    CHECK(archives() == std::vector<std::string>{"config.json.invalid-20260101T000000Z-5",
+                                                 "config.json.invalid-20260101T000000Z-6",
+                                                 "config.json.invalid-20260101T000000Z-7"});
+    CHECK(readFileBounded(temp.path / "config.json.invalid-20260101T000000Z-7", 64) == "v7");
+    CHECK(fs::is_symlink(fs::symlink_status(foreign)));
+
+    CHECK_FALSE(archiveInvalid(source, "20260101T000000Z-8", std::nullopt, {.maxCopyBytes = 4, .keep = 0}));
+    CHECK_FALSE(archiveInvalid(source, "bad/name", std::string_view("other"), policy));
 }
 
 TEST_CASE("Bounded reads preserve binary data and reject oversized or special files", "[unit]") {

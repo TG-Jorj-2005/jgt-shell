@@ -4,7 +4,9 @@
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
+#include <string_view>
 
 #include <jgt/core/result.hpp>
 #include <jgt/os/unique_fd.hpp>
@@ -37,6 +39,23 @@ Result<void> atomicWrite(const std::filesystem::path& path, std::string_view con
 // are supplied. An existing archive is preserved.
 Result<void> archiveFile(const std::filesystem::path& path, std::string_view archiveName,
                          std::optional<std::string_view> contents = std::nullopt);
+
+struct ArchivePolicy {
+    // A longer source is archived as its first maxCopyBytes bytes under a "-truncated" name.
+    std::size_t maxCopyBytes;
+    // The newest archives of this file that are kept. Older ones are removed. Must be at least 1.
+    std::size_t keep;
+};
+
+enum class ArchiveOutcome { Archived, Duplicate };
+
+// Archives path as <name>.invalid-<stamp>, from contents already read or from the file itself,
+// with bounded work: at most maxCopyBytes are read from the source and from the newest archive.
+// The copy is skipped (Duplicate) when the newest archive already holds the same bytes with the
+// same truncation. Afterwards the oldest of this file's own archives beyond policy.keep are
+// removed; only regular files owned by the caller are considered or removed.
+Result<ArchiveOutcome> archiveInvalid(const std::filesystem::path& path, std::string_view stamp,
+                                      std::optional<std::string_view> contents, ArchivePolicy policy);
 
 // A null base expects a missing file. Holds directory/.lock during compare and write.
 Result<void> writeIfBaseHashMatches(const std::filesystem::path& path, std::string_view contents,

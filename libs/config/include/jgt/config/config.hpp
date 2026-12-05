@@ -55,6 +55,9 @@ struct Issue {
 
 using Revision = std::optional<os::ContentHash>;
 inline constexpr std::size_t maxBytes = 1024 * 1024;
+// Invalid-config archives: the largest copy, and how many of the newest archives are kept.
+inline constexpr std::size_t archiveCopyBytes = 4 * maxBytes;
+inline constexpr std::size_t archiveKeep = 8;
 
 enum class Source { Active, LastKnownGood, Defaults };
 struct LoadedConfig {

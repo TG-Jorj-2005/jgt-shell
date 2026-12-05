@@ -109,7 +109,7 @@ struct Background {
     std::unique_ptr<wayland::LayerSurface> surface;
     std::unique_ptr<wayland::ShmBuffer> buffer;
     std::optional<ReservedImage> image;
-    std::uint64_t submittedGeneration = 0;
+    std::uint64_t settledGeneration = 0;
     std::uint64_t requestedGeneration = 0;
     os::RequestHandle decode;
     core::Subscription changes;
@@ -309,7 +309,7 @@ ipc::Json Shell::status() const {
         const auto& bar = static_cast<const desktop::Bar&>(output.bar.scene->node());
         const auto clock = bar.clockBounds();
         const auto& barState = output.bar.surface->current();
-        const bool background = output.background.submittedGeneration != 0 &&
+        const bool background = output.background.buffer &&
             !output.background.surface->current().closed;
         const auto surfaces = static_cast<int>(background) + output.bar.mapped() +
             output.dock.mapped() + output.popup.mapped();
@@ -383,6 +383,8 @@ ipc::Json Shell::memoryAttribution() const {
             {"texture_cache_bytes", textures_ ? textures_->bytes() : 0},
             {"gpu_texture_bytes", renderer_ ? renderer_->stats().textureBytes : 0},
             {"surface_buffers", std::move(buffers)},
+            {"wallpaper_shm_bytes", display_->shmBytes()},
+            {"image_ledger_used_bytes", decodeLedger_ ? decodeLedger_->used() : 0},
             {"worker_pool_threads", workers_ ? workers_->workerCount() : 0},
             {"mallinfo2_bytes", std::move(heap)}};
 }
@@ -881,10 +883,12 @@ os::WorkerProfile Shell::workerProfile() const noexcept {
 }
 
 Result<void> Shell::ensureWorkers() {
-    if (!workers_) {
-        const auto profile = workerProfile();
+    const auto profile = workerProfile();
+    if (!decodeLedger_) {
         decodeLedger_.emplace((profile == os::WorkerProfile::Lite ? 24 :
             profile == os::WorkerProfile::Ultra ? 96 : 48) * mib);
+    }
+    if (!workers_) {
         auto pool = os::WorkerPool::create(loop_, profile, *decodeLedger_);
         if (!pool) {
             return std::unexpected(pool.error());
@@ -930,7 +934,7 @@ Result<void> Shell::wallpaper(Output& output) {
     auto& background = output.background;
     auto& surface = *background.surface;
     const auto& state = surface.current();
-    if (state.closed || background.submittedGeneration == state.generation) {
+    if (state.closed || background.settledGeneration == state.generation) {
         return {};
     }
     if (state.configureSerial) {
@@ -938,12 +942,13 @@ Result<void> Shell::wallpaper(Output& output) {
             return accepted;
         }
     }
-    if (!state.configured) {
+    if (!state.configured || !decodeLedger_) {
+        // Resolve the renderer's profile before reserving wallpaper memory.
         return {};
     }
 
     const auto color = desktop::parseColor(config_.wallpaper.color).value_or(style_.color("background"));
-    if (config_.wallpaper.path && renderer_ && !options_.safeMode) {
+    if (config_.wallpaper.path && !options_.safeMode) {
         if (background.requestedGeneration != state.generation) {
             background.decode.cancel();
             background.image.reset();
@@ -952,9 +957,6 @@ Result<void> Shell::wallpaper(Output& output) {
         if (background.decode) {
             return {};
         }
-    } else if (config_.wallpaper.path && !options_.safeMode) {
-        // Resolve the renderer's profile before reserving decode memory.
-        return {};
     }
 
     surface.requestRedraw();
@@ -962,14 +964,24 @@ Result<void> Shell::wallpaper(Output& output) {
         return {};
     }
     const auto caps = display_->capabilities().snapshot().value;
-    const bool solid = !background.image;
-    const auto size = solid && caps && caps->viewporter ? wayland::Size{1, 1} : state.pixels;
-    auto buffer = display_->createShm(size);
+    const auto solidSize = caps && caps->viewporter ? wayland::Size{1, 1} : state.pixels;
+    auto buffer = display_->createShm(background.image ? state.pixels : solidSize, &*decodeLedger_);
+    if (!buffer && buffer.error().code == ErrorCode::RES_002 && background.image) {
+        log(ModuleId::Desktop, buffer.error().code);
+        background.image.reset();
+        buffer = display_->createShm(solidSize, &*decodeLedger_);
+    }
     if (!buffer) {
+        if (buffer.error().code == ErrorCode::RES_002) {
+            log(ModuleId::Desktop, buffer.error().code);
+            // Keep the previous backdrop if even the solid fill exceeds the budget.
+            background.settledGeneration = state.generation;
+            return {};
+        }
         return std::unexpected(buffer.error());
     }
     auto pixels = (*buffer)->writablePixels();
-    if (solid) {
+    if (!background.image) {
         std::ranges::fill(std::span(reinterpret_cast<std::uint32_t*>(pixels.data()), pixels.size() / 4), argb(color));
     } else {
         std::memcpy(pixels.data(), background.image->image.pixels.data(), pixels.size());
@@ -979,7 +991,7 @@ Result<void> Shell::wallpaper(Output& output) {
     }
     background.buffer = std::move(*buffer);
     background.image.reset();
-    background.submittedGeneration = state.generation;
+    background.settledGeneration = state.generation;
     ++stats_.framesRendered;
     return {};
 }
@@ -989,7 +1001,7 @@ void Shell::ready() {
         return;
     }
     ready_ = std::ranges::all_of(outputs_, [](const auto& output) {
-        return output.bar.submitted && output.background.submittedGeneration != 0;
+        return output.bar.submitted && output.background.settledGeneration != 0;
     });
     if (ready_ && std::getenv("NOTIFY_SOCKET")) {
         if (sd_notify(0, "READY=1") < 0) {

@@ -14,7 +14,7 @@
 #include <jgt/wayland/input.hpp>
 
 namespace jgt::diagnostics { class Logger; }
-namespace jgt::os { class EventLoop; class XdgPaths; }
+namespace jgt::os { class EventLoop; class MemoryLedger; class XdgPaths; }
 
 namespace jgt::wayland {
 namespace detail { struct Connection; struct Surface; struct Buffer; }
@@ -186,7 +186,8 @@ public:
     const core::Observable<std::vector<Output>>& outputs() const noexcept;
     // Startup is asynchronous. Create surfaces after capabilities become Available.
     Result<std::unique_ptr<LayerSurface>> createLayer(const LayerSurfaceSpec& spec);
-    Result<std::unique_ptr<ShmBuffer>> createShm(Size size);
+    Result<std::unique_ptr<ShmBuffer>> createShm(Size size, const os::MemoryLedger* ledger = nullptr);
+    std::size_t shmBytes() const noexcept;
     void onInput(std::move_only_function<void(std::span<const InputEvent>)> callback);
     Result<void> setCursor(std::uint64_t seat, Cursor cursor);
 
