@@ -2,7 +2,7 @@
 
 ## Summary
 
-**VERIFIED** Task 2 delivered the C++23 foundation and an isolated shell prototype with a bar, workspace controls, clock, focused app ID, basic dock, static wallpaper and xdg calendar popup. The user authorized the workspace, MIT licence and development packages. The prototype was exercised with headless Sway and fake niri. The verified release matrix at `6a2127d` shows the following for the native subset, in both EGL variants: lower PSS, USS, threads, FDs, idle wakeups and switch CPU, and quicker readiness. It misses the Lite and Balanced RSS budgets. Under the default vendor order, its PSS is 54.8% of the QML subset's, above the proposed 50%. The final audit recommends a **CONDITIONAL GO** for a Task 3 limited to Phase 2 closure and Phase 3 preparation. Phase 3 remains on hold. [Final audit](evidence/task-02/AUDIT.md) [Task 2 plan](../tasks/TASK-02-PLAN.md), [Orchestration record](evidence/task-02/ORCHESTRATION.md), [Headless prototype screenshot](evidence/task-02/headless-sway-prototype.png)
+**VERIFIED** Task 2 delivered the C++23 foundation and an isolated shell prototype with a bar, workspace controls, clock, focused app ID, basic dock, static wallpaper and xdg calendar popup. The user authorized the workspace, MIT licence and development packages. The prototype was exercised with headless Sway and fake niri. The verified release matrix at `1f4cda7`, the final source revision, shows the following for the native subset, in both EGL variants: lower PSS, USS, threads, FDs, idle wakeups and switch CPU, and quicker readiness. It misses the Lite and Balanced RSS budgets. Under the default vendor order, its PSS was 48.6% of the QML subset's in the final matrix, and 54.8% and 57.0% in two earlier verified matrices. The ratio depends on host page-cache state. Its anonymous-memory ratio is stable at about 55%, above the proposed 50%. The final audit recommends a **CONDITIONAL GO** for a Task 3 limited to Phase 2 closure and Phase 3 preparation. Phase 3 remains on hold. [Final audit](evidence/task-02/AUDIT.md) [Task 2 plan](../tasks/TASK-02-PLAN.md), [Orchestration record](evidence/task-02/ORCHESTRATION.md), [Headless prototype screenshot](evidence/task-02/headless-sway-prototype.png)
 
 ## Scope delivered vs. requested
 
@@ -20,7 +20,7 @@ The repository retains an unnumbered summary of the brief. The 15 rows below rec
 | 8 | Diagnostics, local IPC and CLI | Done | Stable codes, structured logs and health, read-only Doctor with optional bounded GPU child, config validation, version, status and recovery commands. The shell serves `status` and `quit` over bounded same-UID IPC. [P1 notes](../tasks/P1-NOTES.md), [P2 notes](../tasks/P2-NOTES.md), [CLI tests](../../tests/integration/jgtctl.cmake) |
 | 9 | Shell prototype | Done | Per-output bar, workspace focus, minute clock and app ID, grouped running-app dock, one-shot shm wallpaper, xdg calendar, READY and orderly signal handling. [P6 notes](../tasks/P6-NOTES.md), [Headless screenshot](evidence/task-02/headless-sway-prototype.png) |
 | 10 | Tests and acceptance | Partial | GCC, Clang and sanitizer suites passed in the orchestration environment. Headless Sway and fake niri cover lifecycle and recovery. No completed automated real-niri functional run. Nested niri was used for manual functional checks and an aborted timing attempt. [Test results](evidence/task-02/ORCHESTRATION.md), [E2E driver](../../tests/integration/shell_e2e.py), [Aborted run](evidence/task-02/bench-aborted-host-lock/README.txt) |
-| 11 | Matched performance benchmark | Partial | All 20 runs of the verified release matrix at `6a2127d` were valid. Every run missed the RSS budgets. The relative PSS criterion is met only with Mesa pinned. The full Phase 3 gate remains open. [Results](#performance-results), [Audit](evidence/task-02/AUDIT.md), [Method](../../benchmarks/run_all.sh) |
+| 11 | Matched performance benchmark | Partial | All 20 runs of the verified release matrix at `1f4cda7` were valid. Every run missed the RSS budgets. The relative criterion is met reliably only with Mesa pinned. The full Phase 3 gate remains open. [Results](#performance-results), [Audit](evidence/task-02/AUDIT.md), [Method](../../benchmarks/run_all.sh) |
 | 12 | Image pipeline and SVG spike | Partial | Asynchronous PNG/JPEG/WebP decode, bounded texture cache and two SVG backends. Three spike runs were captured. Peak PSS, mixed-workload cancellation and the final backend choice are open. [P4 notes](../tasks/P4-NOTES.md), [SVG data](evidence/task-02/svg-spike.jsonl) |
 | 13 | Security review and isolation | Done | Independent IPC, storage and niri review with fixes and regression tests. Two low-severity items remain open. No desktop deployment or service configuration changes. [Review](evidence/task-02/REVIEW.md), [Orchestration record](evidence/task-02/ORCHESTRATION.md) |
 | 14 | Documentation and handoff | Done | This report, implementation status, parity status, performance notes and test commands. [Architecture](../../ARCHITECTURE.md#implementation-status-task-2), [Parity](../../FEATURE_PARITY.md#native-status-after-task-2), [Performance](../../PERFORMANCE.md#task-2-measurements), [Testing](../../TESTING.md#task-2-shell-e2e-commands) |
@@ -58,10 +58,10 @@ cmake --preset release
 cmake --build --preset release
 ```
 
-| Final run at `6a2127d`, 2026-12-05 | Recorded result |
+| Final run at `1f4cda7`, 2026-12-05 | Recorded result |
 |---|---|
-| `debug` (GCC 16) | 110/110 |
-| `debug-clang` (Clang 23) | 110/110, zero warnings |
+| `debug` (GCC 16) | 110/110, zero warnings in a full clean rebuild |
+| `debug-clang` (Clang 23) | 110/110, zero warnings in the rebuild of the affected files |
 | `asan-ubsan`, with `ASAN_OPTIONS=detect_leaks=1` and the shell E2E variant | 107/107 |
 | `tsan` | 105/105. One decoder test is excluded from the TSan presets, because uninstrumented libpng/libjpeg `longjmp` triggers a TSan interceptor abort. `called_from_lib` suppressions cover calls from specific uninstrumented libraries. |
 | `release`, through `benchmarks/run_all.sh` (fresh, `--clean-first`) | Built. 14 GCC `-Wmaybe-uninitialized` warnings, all in unit-test translation units inside libstdc++ `std::move_only_function` moves. Product code has 0. |
@@ -87,7 +87,7 @@ build/svg-spike/jgt_svg_spike
 
 ## Performance results
 
-**MEASURED, VERIFIED BUILD.** These results come from the final matrix, built from a clean tree at `6a2127d`. `benchmarks/run_all.sh` ran a fresh configure and a `--clean-first` Release build, which succeeded. The executable recorded HEAD `6a2127d` and SHA-256 `f8724662…`, and both were re-checked before each run. All 20 runs were valid. [Final summary](evidence/task-02/bench-final/summary.md), [Final audit](evidence/task-02/AUDIT.md)
+**MEASURED, VERIFIED BUILD.** These results come from the final matrix, built from a clean tree at `1f4cda7`. `benchmarks/run_all.sh` ran a fresh configure and a `--clean-first` Release build, which succeeded. The executable recorded HEAD `1f4cda7` and SHA-256 `32d3b138…`, and both were re-checked before each run. All 20 runs were valid. [Final summary](evidence/task-02/bench-final/summary.md), [Final audit](evidence/task-02/AUDIT.md)
 
 Run conditions were the same for JGT Release and Quickshell 0.2.1 within each EGL pair:
 
@@ -106,26 +106,27 @@ Values are median (min–max) of five runs, for the main process. In these runs 
 
 | Metric | [JGT system](evidence/task-02/bench-final/jgt-system/summary.md) | [JGT Mesa](evidence/task-02/bench-final/jgt-mesa/summary.md) | [QML system](evidence/task-02/bench-final/qml-system/summary.md) | [QML Mesa](evidence/task-02/bench-final/qml-mesa/summary.md) |
 |---|---:|---:|---:|---:|
-| RSS (MiB) | 118.9 (118.8–119.1) | 78.8 (78.6–79.0) | 192.9 (192.7–193.2) | 152.2 (152.1–152.5) |
-| PSS (MiB) | 43.9 (43.9–44.0) | 30.4 (30.3–30.7) | 80.2 (80.0–80.4) | 65.0 (64.9–65.1) |
-| USS (MiB) | 29.8 (29.8–29.8) | 22.9 (22.9–23.2) | 51.7 (51.6–52.0) | 45.0 (44.9–45.1) |
-| Anonymous PSS (MiB) | 27.8 (27.8–27.9) | 21.0 (21.0–21.2) | 50.8 (50.7–51.0) | 43.5 (43.5–43.6) |
-| Threads | 7 (7–7) | 7 (7–8) | 23 (23–24) | 23 (23–23) |
+| RSS (MiB) | 119.0 (118.8–119.0) | 78.7 (78.6–78.9) | 192.3 (191.9–192.5) | 152.1 (151.8–152.1) |
+| PSS (MiB) | 41.4 (41.3–41.4) | 28.8 (28.8–28.8) | 85.2 (85.1–85.7) | 72.1 (72.0–72.3) |
+| USS (MiB) | 29.5 (29.5–29.5) | 22.5 (22.4–22.5) | 64.4 (64.2–64.8) | 56.3 (56.2–56.5) |
+| Anonymous PSS (MiB) | 27.8 (27.8–27.9) | 21.0 (21.0–21.0) | 50.6 (50.4–51.0) | 43.5 (43.4–43.6) |
+| Threads | 7 (7–7) | 7 (7–7) | 23 (23–25) | 23 (23–24) |
 | FDs | 18 (18–18) | 18 (18–18) | 35 (35–35) | 35 (35–35) |
-| Startup (ms) | 97.6 (95.9–105.7) | 86.2 (78.1–97.0) | 215.3 (204.2–239.7) | 191.3 (182.5–213.0) |
-| Idle CPU (% of one CPU) | 0.000 (0.000–0.017) | 0.000 (0.000–0.017) | 0.017 (0.000–0.033) | 0.000 (0.000–0.017) |
-| Idle context switches/s | 0.033 (0.033–0.033) | 0.033 (0.033–0.250) | 0.533 (0.433–0.633) | 0.583 (0.567–0.667) |
-| CPU per workspace switch (ms) | 2.50 (2.00–2.50) | 2.00 (2.00–2.50) | 5.50 (5.00–6.50) | 6.00 (5.50–6.00) |
-| Native frame CPU p50 / p95 (µs) | 490 / 1867 | 468 / 1693 | — | — |
-| i915 DRM resident (MiB, outside RSS) | 34.0 | 34.0 | 41.4 | 41.9 |
-| Idle dGPU runtime-active (ms) | 0 (0–0) | 0 (0–0) | 0 (0–24558) | 0 (0–0) |
+| Startup (ms) | 104.0 (98.1–145.2) | 85.5 (82.7–98.1) | 201.9 (198.9–250.4) | 199.7 (195.9–207.9) |
+| Idle CPU (% of one CPU) | 0.017 (0.000–0.017) | 0.017 (0.000–0.017) | 0.017 (0.000–0.033) | 0.017 (0.000–0.017) |
+| Idle context switches/s | 0.033 (0.033–0.050) | 0.033 (0.033–0.033) | 0.550 (0.517–0.667) | 0.533 (0.450–0.750) |
+| CPU per workspace switch (ms) | 2.00 (2.00–2.50) | 2.50 (2.00–2.50) | 5.50 (5.00–5.50) | 5.50 (5.50–6.00) |
+| Native frame CPU p50 / p95 (µs) | 464 / 1976 | 476 / 1788 | — | — |
+| i915 DRM resident (MiB, outside RSS) | 34.0 | 34.0 | 41.4 | 41.5 |
+| Idle dGPU runtime-active (ms) | 0 (0–0) | 0 (0–0) | 0 (0–0) | 0 (0–0) |
 
-The single QML run with dGPU activity coincided with a host dGPU resume. The kernel logged it at 14:10:32, 27 s after the user unlocked the session. The counter covers the whole device and cannot attribute activity to a process. [Audit §2](evidence/task-02/AUDIT.md#2-gpu-and-graphics-stack-identity)
+No run of the final matrix recorded dGPU activity. In the earlier verified matrices, two QML runs recorded about 24.6 s each. Both coincided with host dGPU resumes that the kernel logged, the second 27 s after the user unlocked the session. The counter covers the whole device and cannot attribute activity to a process. [Audit §2](evidence/task-02/AUDIT.md#2-gpu-and-graphics-stack-identity)
 
 **Earlier archives.**
 
 - `574741d` ([bench/](evidence/task-02/bench/)) is **unverified**. Its build ran through a pipeline that hid the build's exit status, and no binary revision or hash was recorded. It is historical only.
-- `d2c5c44` ([bench-audit/](evidence/task-02/bench-audit/summary.md)) is verified. It differs from the final matrix mainly in the system-order PSS and USS: JGT 72.6 / 63.3 MiB against 43.9 / 29.8 MiB. That is host page-cache state, not code. [Audit §3.2](evidence/task-02/AUDIT.md#32-conclusions)
+- `d2c5c44` ([bench-audit/](evidence/task-02/bench-audit/summary.md)) is verified. It differs from the final matrix mainly in the system-order PSS and USS: JGT 72.6 / 63.3 MiB against 41.4 / 29.5 MiB. That is host page-cache state, not code.
+- `6a2127d` ([bench-6a2127d/](evidence/task-02/bench-6a2127d/summary.md)) is verified. It ran 10 minutes after a session restart. JGT measured 43.9 / 29.8 MiB and QML 80.2 / 51.7 MiB system-order PSS / USS. [Audit §3.2](evidence/task-02/AUDIT.md#32-conclusions)
 
 ### Budgets and bottleneck
 
@@ -135,10 +136,10 @@ The single QML run with dGPU activity coincided with a host dGPU resume. The ker
   - JGT's own heap is about 0.85 MiB, according to a Valgrind Massif profile of the release binary.
   - No GLES client can meet these budgets on this stack. [Attribution](evidence/task-02/AUDIT.md#31-where-the-native-shells-memory-goes)
 - **MEASURED. Idle CPU.** All runs met the 0.1% limit. The native engine renders nothing when idle and clean, but no settled-window frame-counter trace exists for the strict Phase 3 criterion.
-- **OPEN-5. The relative criterion is not met under the default order.**
-  - Native PSS as a share of the QML subset: 54.8% under system order (57.0% at `d2c5c44`), against the proposed ≤ 50%. Pinned to Mesa: 46.8% (37.7%).
-  - The anonymous-memory ratio is stable across sessions, at 54.7% and 48.3%.
-  - Absolute PSS and USS move by about 30 MiB with host page-cache state. The JGT system variant met the proposed Lite targets (PSS 45, USS 30 MiB) in the fresh session and missed them in the aged one. Shared Qt pages likewise lower the QML side while the user's live Quickshell runs.
+- **OPEN-5. The relative criterion is not reliably met under the default order.**
+  - Native PSS as a share of the QML subset under system order was 48.6% in the final matrix, 54.8% at `6a2127d` and 57.0% at `d2c5c44`, against the proposed ≤ 50%. Pinned to Mesa it was 40.0%, 46.8% and 37.7%.
+  - The anonymous-memory ratio is stable across the three sessions. It is 54.9–55.1% under system order, which fails, and 48.2% pinned, which passes.
+  - Absolute PSS and USS move by up to about 30 MiB with host page-cache state. The JGT system variant met the proposed Lite targets (PSS 45, USS 30 MiB) in the two later sessions and missed them in the aged one. The QML side moves too, because it shares Qt pages with the user's live Quickshell: its system-order PSS was 127.5, 80.2 and 85.2 MiB.
   - The audit recommends an anonymous-memory and relative-PSS gate with RSS always reported. It also recommends the guarded Mesa opt-in as the main lever, and keeps ADR-0020 deferred. [Audit §5](evidence/task-02/AUDIT.md#5-decisions)
 
 ### SVG spike and ADR-0006
@@ -169,7 +170,7 @@ The native foundation carries the graphics and text dependency floor, plus imple
 
 ## Limitations and risks
 
-- The benchmark measures target-process costs with a fake niri and a solid wallpaper. It omits combined shell-plus-niri memory and does not establish wallpaper buffer retention after release on real niri (A-1). At the recorded 100 Hz tick rate, one tick in 60 s is about 0.017 percentage points of one logical CPU. Native switch windows include shell responses to additional frame-counter IPC queries. Frame CPU includes startup and interaction samples, and no corresponding QML frame instrument exists. The subset benchmark was repeated on the post-fix tree (`6a2127d`). Absolute PSS and USS depend on host page-cache state and on the user's live Quickshell; see [Audit §3.2](evidence/task-02/AUDIT.md#32-conclusions). [Benchmark guide](../../benchmarks/README.md), [Runner](../../benchmarks/bench.py), [ADR-0014](../adr/0014-wallpaper-path.md)
+- The benchmark measures target-process costs with a fake niri and a solid wallpaper. It omits combined shell-plus-niri memory and does not establish wallpaper buffer retention after release on real niri (A-1). At the recorded 100 Hz tick rate, one tick in 60 s is about 0.017 percentage points of one logical CPU. Native switch windows include shell responses to additional frame-counter IPC queries. Frame CPU includes startup and interaction samples, and no corresponding QML frame instrument exists. The subset benchmark was repeated on both post-fix trees (`6a2127d` and `1f4cda7`). Absolute PSS and USS depend on host page-cache state and on the user's live Quickshell; see [Audit §3.2](evidence/task-02/AUDIT.md#32-conclusions). [Benchmark guide](../../benchmarks/README.md), [Runner](../../benchmarks/bench.py), [ADR-0014](../adr/0014-wallpaper-path.md)
 - Headless llvmpipe hotplug initially failed the ordinary E2E 2 MiB limit in 4 of 24 runs. A glibc allocator probe saw RSS oscillating by about 10 MiB. With a fixed mmap threshold the release probe levelled at +2.4 MiB by 500 cycles and held through 800, with FDs and threads constant. The 2 MiB assertion remained in the 20-cycle test, with the allocator threshold fixed for the test process and 30/30 repeat passes. The ASan variant checks FDs and threads and records RSS separately. [Hotplug probe](evidence/task-02/hotplug-rss-probe.txt), [P6 notes](../tasks/P6-NOTES.md)
 - Real-niri functional evidence is limited to manual nested checks, with no archived step-by-step manual log. Tier 2 automated scenarios, physical hotplug and mixed-scale acceptance, full parity ports, visual goldens, fuzzing and crash/durability fault injection remain open. `render.partialRedraw` stays off, guarded in-shell Mesa selection requires main-device feedback, and both CPU raster and Studio/gallery remain pending. [Testing plan](../../TESTING.md), [Wayland notes](../tasks/P3-NOTES.md), [Security review](evidence/task-02/REVIEW.md)
 
@@ -177,11 +178,11 @@ The native foundation carries the graphics and text dependency floor, plus imple
 |---|---|---|
 | Phase 1, native foundation | Pass for recorded engineering checks | Isolated configured frame, clean teardown and actionable EGL-init failure. Offline Doctor JSON and final CTest/sanitizer results were recorded. [Final tests](evidence/task-02/ORCHESTRATION.md), [Offline CLI test](../../tests/integration/jgtctl.cmake) |
 | Phase 2, interactive engine | Hold | Unit and isolated rendering checks passed. Fractional-scale and full multi-output interaction acceptance, the full Unicode/visual corpus and the SVG decision remain open. [Engine notes](../tasks/P4-NOTES.md), [Roadmap](../../ROADMAP.md#phase-gates) |
-| Phase 3, proof of performance | Hold | Relative PSS medians meet the proposed ratio only with Mesa pinned: 46.8%, against 54.8% under the default order. Measured readiness is below 500 ms. Cold-start conditions, the strict settled-frame criterion, zero regressions against the ported parity checks, wallpaper A-1, guarded Mesa selection and buffer-age redraw validation remain unverified. OPEN-5 and ADR-0020 still need a decision. [Measurements](#performance-results), [Phase 3 contract](../../ROADMAP.md#phase-3-measurement-contract) |
+| Phase 3, proof of performance | Hold | Under the default order, relative PSS medians were 48.6–57.0% across three verified matrices, and the anonymous-memory ratio is stable at about 55%. Pinned to Mesa, both meet the proposed ratio: 40.0% PSS and 48.2% anonymous in the final matrix. Measured readiness is below 500 ms. Cold-start conditions, the strict settled-frame criterion, zero regressions against the ported parity checks, wallpaper A-1, guarded Mesa selection and buffer-age redraw validation remain unverified. OPEN-5 and ADR-0020 still need a decision. [Measurements](#performance-results), [Phase 3 contract](../../ROADMAP.md#phase-3-measurement-contract) |
 
 ## Changed files
 
-The Task 2 implementation is recorded in `b1d82ab..ecdb5ef`, following the Task 1 import at `b1d82ab`. `git log --oneline b1d82ab..ecdb5ef` lists the implementation, tests, fixes and evidence commits. `git diff --stat b1d82ab..ecdb5ef` lists the paths.
+The Task 2 implementation is recorded in `b1d82ab..ecdb5ef`, following the Task 1 import at `b1d82ab`. `git log --oneline b1d82ab..ecdb5ef` lists the implementation, tests, fixes and evidence commits. `git diff --stat b1d82ab..ecdb5ef` lists the paths. The report draft and the final audit follow in `ecdb5ef..HEAD`: `8dce6c8` adds the report draft, `d2c5c44` adds benchmark provenance and attribution, `6a2127d` and `1f4cda7` contain the audit fixes, and the remaining commits add evidence and documentation.
 
 | Paths | Changes |
 |---|---|
@@ -215,9 +216,12 @@ The orchestration database records 17 Codex calls in write mode since 2026-12-04
 
 **Final audit.**
 
+- Codex part 1 (benchmark provenance and attribution, write mode) ended at the 600 s timeout with its changes in place. Claude completed them as `d2c5c44`. A timeout leaves no token record.
 - Codex part 2A, a read-only independent audit at `d2c5c44`, took 319.8 s and used 2,950,851 input tokens (208,195 uncached) and 13,630 output tokens.
 - Codex part 2B stopped at the plan's usage limit after 133.4 s. Its partial changes were completed and verified by Claude. The usage limit leaves no token record.
-- Claude ran the verified matrices, the Massif heap profiles and the full test matrix. [Audit §8](evidence/task-02/AUDIT.md#8-peer-usage-and-validation) [Peer ledger and task IDs](evidence/task-02/ORCHESTRATION.md#peer-usage-ai-peer-usage-database)
+- Codex's final review of the fixes and audit took 168.3 s and used 928,694 input tokens (105,654 uncached) and 7,299 output tokens. It agreed with the verdict and found five issues.
+- The resulting fix package ran in write mode on a new task, because the first task's token budget was spent. It took 357.1 s and used 1,358,944 input tokens (91,616 uncached) and 15,956 output tokens. Claude verified and committed it as `1f4cda7`.
+- Claude ran the three verified matrices, the Massif heap profiles and the full test matrix. [Audit §8](evidence/task-02/AUDIT.md#8-peer-usage-and-validation) [Peer ledger and task IDs](evidence/task-02/ORCHESTRATION.md#peer-usage-ai-peer-usage-database)
 
 ## Next steps requiring user decisions
 

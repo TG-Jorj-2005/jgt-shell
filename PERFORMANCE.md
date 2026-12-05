@@ -100,18 +100,19 @@ Timings are single runs, not a controlled benchmark:
 
 ## Task 2 measurements
 
-**MEASURED, VERIFIED BUILD at `6a2127d`.** Twenty valid runs: five per target and per target EGL setting. All used the same private headless Sway on the Intel GPU, the deterministic fake niri fixture, 10 s warmup, 60 s idle and 20 workspace switches per run. `benchmarks/run_all.sh` built Release from a clean tree and verified the binary's revision and hash before every run.
+**MEASURED, VERIFIED BUILD at `1f4cda7`, the final Task 2 source revision.** Twenty valid runs: five per target and per target EGL setting. All used the same private headless Sway on the Intel GPU, the deterministic fake niri fixture, 10 s warmup, 60 s idle and 20 workspace switches per run. `benchmarks/run_all.sh` built Release from a clean tree and verified the binary's revision and hash before every run.
 
 Native median idle memory, in MiB:
 
 | Target EGL setting | RSS | PSS | USS | Anonymous PSS |
 |---|---:|---:|---:|---:|
-| System order | 118.9 | 43.9 | 29.8 | 27.8 |
-| Mesa pinned by the harness | 78.8 | 30.4 | 22.9 | 21.0 |
+| System order | 119.0 | 41.4 | 29.5 | 27.8 |
+| Mesa pinned by the harness | 78.7 | 28.8 | 22.5 | 21.0 |
 
-- Native PSS was 54.8% of the QML subset under the system order and 46.8% with Mesa pinned.
+- Native PSS was 48.6% of the QML subset under the system order and 40.0% with Mesa pinned. In two earlier verified matrices it was 54.8% and 57.0% under the system order, and 46.8% and 37.7% pinned.
+- The anonymous-memory ratio is stable across all three matrices: about 55% under the system order and 48.2% pinned.
 - Every run missed the Lite and Balanced RSS budgets.
-- Absolute PSS and USS move by about 30 MiB with the host's page-cache state. The verified `d2c5c44` matrix, taken in a session 16 h old, measured system-order PSS/USS of 72.6/63.3 MiB.
+- Absolute PSS and USS move by up to about 30 MiB with the host's page-cache state. The verified `d2c5c44` matrix, taken in a session 16 h old, measured system-order PSS/USS of 72.6/63.3 MiB, and `6a2127d` measured 43.9/29.8 MiB.
 - The `574741d` archive is unverified.
 
 [Final audit](docs/reports/evidence/task-02/AUDIT.md)

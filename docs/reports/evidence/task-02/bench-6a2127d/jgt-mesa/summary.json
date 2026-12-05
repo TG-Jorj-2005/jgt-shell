@@ -1,0 +1,391 @@
+{
+  "invalid_runs": [],
+  "settings": {
+    "boot_vga_matched": true,
+    "clock_ticks_per_second": 100,
+    "compositor": "headless-gpu",
+    "compositor_config": "output HEADLESS-1 resolution 1920x1080 scale 1\n",
+    "compositor_egl_vendor": "mesa",
+    "drm_driver": "i915",
+    "egl_vendor": "mesa",
+    "idle_s": 60.0,
+    "jgt_build": {
+      "allow_dirty": false,
+      "cmake_build_type": "Release",
+      "cmake_cache_path": "build/release/CMakeCache.txt",
+      "git_describe": "6a2127dd2364",
+      "git_dirty": false,
+      "git_head": "6a2127dd2364a1143b9af5d36e079accd4a74f13",
+      "path": "build/release/apps/shell/jgt-shell",
+      "sha256": "f8724662adf0cbc872dd486a1efe404056ad79f98b28844a8d058253fcc1197f",
+      "version_output": "jgt-shell 0.1.0 revision=6a2127dd2364a1143b9af5d36e079accd4a74f13 describe=6a2127dd2364 dirty=false build_type=Release"
+    },
+    "kernel": "7.3.6-300.fc45.x86_64",
+    "machine": "x86_64",
+    "render_node_source": "boot_vga",
+    "renderer": "gles2",
+    "repeat_invalid": 2,
+    "requested_runs": 5,
+    "software": false,
+    "target_binary": {
+      "path": "build/release/apps/shell/jgt-shell",
+      "sha256": "f8724662adf0cbc872dd486a1efe404056ad79f98b28844a8d058253fcc1197f",
+      "version_output": "jgt-shell 0.1.0 revision=6a2127dd2364a1143b9af5d36e079accd4a74f13 describe=6a2127dd2364 dirty=false build_type=Release"
+    },
+    "versions": {
+      "sway": "sway version 1.12"
+    },
+    "warmup_s": 10.0
+  },
+  "targets": {
+    "jgt": {
+      "attempted": 5,
+      "budget_comparisons": {
+        "Balanced RSS (KiB)": {
+          "limit": 61440,
+          "n": 5,
+          "over": 5
+        },
+        "Idle CPU (%)": {
+          "limit": 0.1,
+          "n": 5,
+          "over": 0
+        },
+        "Lite RSS (KiB)": {
+          "limit": 46080,
+          "n": 5,
+          "over": 5
+        }
+      },
+      "completed": 5,
+      "memory_attribution_median_kib": {
+        "c_cpp_runtime": {
+          "anonymous_kib": 116,
+          "private_kib": 116,
+          "pss_kib": 345,
+          "rss_kib": 4380,
+          "swap_kib": 0
+        },
+        "drm_gpu_buffers": {
+          "anonymous_kib": 0,
+          "private_kib": 0,
+          "pss_kib": 0,
+          "rss_kib": 0,
+          "swap_kib": 0
+        },
+        "executable": {
+          "anonymous_kib": 12,
+          "private_kib": 1412,
+          "pss_kib": 1412,
+          "rss_kib": 1412,
+          "swap_kib": 0
+        },
+        "gl_egl": {
+          "anonymous_kib": 3128,
+          "private_kib": 3256,
+          "pss_kib": 9087,
+          "rss_kib": 40024,
+          "swap_kib": 0
+        },
+        "glib": {
+          "anonymous_kib": 72,
+          "private_kib": 72,
+          "pss_kib": 141,
+          "rss_kib": 2116,
+          "swap_kib": 0
+        },
+        "heap_anon": {
+          "anonymous_kib": 16332,
+          "private_kib": 16332,
+          "pss_kib": 16332,
+          "rss_kib": 16332,
+          "swap_kib": 0
+        },
+        "image_svg": {
+          "anonymous_kib": 516,
+          "private_kib": 932,
+          "pss_kib": 1000,
+          "rss_kib": 1372,
+          "swap_kib": 0
+        },
+        "other": {
+          "anonymous_kib": 1036,
+          "private_kib": 1080,
+          "pss_kib": 1543,
+          "rss_kib": 7436,
+          "swap_kib": 0
+        },
+        "qt": {
+          "anonymous_kib": 0,
+          "private_kib": 0,
+          "pss_kib": 0,
+          "rss_kib": 0,
+          "swap_kib": 0
+        },
+        "stacks": {
+          "anonymous_kib": 92,
+          "private_kib": 92,
+          "pss_kib": 92,
+          "rss_kib": 92,
+          "swap_kib": 0
+        },
+        "text_fonts": {
+          "anonymous_kib": 168,
+          "private_kib": 168,
+          "pss_kib": 1043,
+          "rss_kib": 7520,
+          "swap_kib": 0
+        },
+        "wayland_shm": {
+          "anonymous_kib": 0,
+          "private_kib": 0,
+          "pss_kib": 2,
+          "rss_kib": 4,
+          "swap_kib": 0
+        }
+      },
+      "metrics": {
+        "exit_code": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5
+        },
+        "frames.draw_calls": {
+          "max": 310,
+          "median": 302,
+          "min": 302,
+          "n": 5
+        },
+        "frames.frame_cpu_us.max": {
+          "max": 6211.172,
+          "median": 4463.46,
+          "min": 4199.139,
+          "n": 5
+        },
+        "frames.frame_cpu_us.p50": {
+          "max": 490.596,
+          "median": 468.424,
+          "min": 370.322,
+          "n": 5
+        },
+        "frames.frame_cpu_us.p95": {
+          "max": 4058.066,
+          "median": 1693.366,
+          "min": 1680.393,
+          "n": 5
+        },
+        "frames.frame_cpu_us.p99": {
+          "max": 6211.172,
+          "median": 4463.46,
+          "min": 4199.139,
+          "n": 5
+        },
+        "frames.frame_cpu_us.samples": {
+          "max": 47,
+          "median": 46,
+          "min": 46,
+          "n": 5
+        },
+        "frames.frames_rendered": {
+          "max": 50,
+          "median": 49,
+          "min": 48,
+          "n": 5
+        },
+        "frames.frames_skipped_idle": {
+          "max": 88,
+          "median": 85,
+          "min": 85,
+          "n": 5
+        },
+        "frames.presented_interval_us.p50": {
+          "max": 250031.82900000003,
+          "median": 249965.36,
+          "min": 249933.458,
+          "n": 5
+        },
+        "frames.presented_interval_us.p95": {
+          "max": 32815604.673,
+          "median": 18845885.868,
+          "min": 6488322.16,
+          "n": 5
+        },
+        "frames.presented_interval_us.p99": {
+          "max": 70025372.877,
+          "median": 70024098.042,
+          "min": 70016947.239,
+          "n": 5
+        },
+        "frames.presented_interval_us.samples": {
+          "max": 45,
+          "median": 44,
+          "min": 44,
+          "n": 5
+        },
+        "frames.texture_bytes": {
+          "max": 262144,
+          "median": 262144,
+          "min": 262144,
+          "n": 5
+        },
+        "idle.context_switches_per_s": {
+          "max": 0.24999932523933463,
+          "median": 0.03333323219141846,
+          "min": 0.0333331979477752,
+          "n": 5
+        },
+        "idle.cpu_pct": {
+          "max": 0.016666639620599735,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5
+        },
+        "idle.dgpu_runtime_active_ms": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5
+        },
+        "idle.elapsed_s": {
+          "max": 60.000243694994424,
+          "median": 60.000182055999176,
+          "min": 60.000097365998954,
+          "n": 5
+        },
+        "idle.gpu_render_busy_ns": {
+          "max": 503776,
+          "median": 498680,
+          "min": 183300,
+          "n": 5
+        },
+        "idle.rss_growth_kib_per_min": {
+          "max": 0.0,
+          "median": 0.0,
+          "min": 0.0,
+          "n": 5
+        },
+        "interaction.cpu_ms_per_switch": {
+          "max": 2.5,
+          "median": 2.0,
+          "min": 2.0,
+          "n": 5
+        },
+        "interaction.event_dispatch_ms": {
+          "max": 0.10611639991111588,
+          "median": 0.10283914962201379,
+          "min": 0.08942589956859592,
+          "n": 5
+        },
+        "interaction.frame_ipc_errors": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5
+        },
+        "interaction.frame_ipc_ms": {
+          "max": 1.4539098505338188,
+          "median": 1.4323443989269435,
+          "min": 1.1101858002803056,
+          "n": 5
+        },
+        "interaction.frames_per_switch": {
+          "max": 2,
+          "median": 2,
+          "min": 2,
+          "n": 5
+        },
+        "main.fds": {
+          "max": 18,
+          "median": 18,
+          "min": 18,
+          "n": 5
+        },
+        "main.pss_anon_kib": {
+          "max": 21744,
+          "median": 21472,
+          "min": 21460,
+          "n": 5
+        },
+        "main.pss_file_kib": {
+          "max": 9643,
+          "median": 9599,
+          "min": 9548,
+          "n": 5
+        },
+        "main.pss_kib": {
+          "max": 31417,
+          "median": 31101,
+          "min": 31042,
+          "n": 5
+        },
+        "main.rss_kib": {
+          "max": 80888,
+          "median": 80736,
+          "min": 80464,
+          "n": 5
+        },
+        "main.threads": {
+          "max": 8,
+          "median": 7,
+          "min": 7,
+          "n": 5
+        },
+        "main.uss_kib": {
+          "max": 23748,
+          "median": 23468,
+          "min": 23448,
+          "n": 5
+        },
+        "startup_ms": {
+          "max": 97.00208799768006,
+          "median": 86.19414499844424,
+          "min": 78.08860699879006,
+          "n": 5
+        },
+        "tree.fds": {
+          "max": 18,
+          "median": 18,
+          "min": 18,
+          "n": 5
+        },
+        "tree.pss_anon_kib": {
+          "max": 21744,
+          "median": 21472,
+          "min": 21460,
+          "n": 5
+        },
+        "tree.pss_file_kib": {
+          "max": 9643,
+          "median": 9599,
+          "min": 9548,
+          "n": 5
+        },
+        "tree.pss_kib": {
+          "max": 31417,
+          "median": 31101,
+          "min": 31042,
+          "n": 5
+        },
+        "tree.rss_kib": {
+          "max": 80888,
+          "median": 80736,
+          "min": 80464,
+          "n": 5
+        },
+        "tree.threads": {
+          "max": 8,
+          "median": 7,
+          "min": 7,
+          "n": 5
+        },
+        "tree.uss_kib": {
+          "max": 23748,
+          "median": 23468,
+          "min": 23448,
+          "n": 5
+        }
+      }
+    }
+  }
+}

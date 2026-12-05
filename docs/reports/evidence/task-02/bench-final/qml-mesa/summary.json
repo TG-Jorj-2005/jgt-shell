@@ -13,12 +13,12 @@
       "allow_dirty": false,
       "cmake_build_type": "Release",
       "cmake_cache_path": "build/release/CMakeCache.txt",
-      "git_describe": "6a2127dd2364",
+      "git_describe": "1f4cda7496bb",
       "git_dirty": false,
-      "git_head": "6a2127dd2364a1143b9af5d36e079accd4a74f13",
+      "git_head": "1f4cda7496bbb46c3ba23d85424185494669868a",
       "path": "build/release/apps/shell/jgt-shell",
-      "sha256": "f8724662adf0cbc872dd486a1efe404056ad79f98b28844a8d058253fcc1197f",
-      "version_output": "jgt-shell 0.1.0 revision=6a2127dd2364a1143b9af5d36e079accd4a74f13 describe=6a2127dd2364 dirty=false build_type=Release"
+      "sha256": "32d3b13868a91c1b745ee6ebc4ac97008ad13ace093e60ede95b9f3c41a87cb6",
+      "version_output": "jgt-shell 0.1.0 revision=1f4cda7496bbb46c3ba23d85424185494669868a describe=1f4cda7496bb dirty=false build_type=Release"
     },
     "kernel": "7.3.6-300.fc45.x86_64",
     "machine": "x86_64",
@@ -46,9 +46,9 @@
       "memory_attribution_median_kib": {
         "c_cpp_runtime": {
           "anonymous_kib": 124,
-          "private_kib": 124,
-          "pss_kib": 298,
-          "rss_kib": 4500,
+          "private_kib": 140,
+          "pss_kib": 293,
+          "rss_kib": 4452,
           "swap_kib": 0
         },
         "drm_gpu_buffers": {
@@ -60,51 +60,51 @@
         },
         "executable": {
           "anonymous_kib": 284,
-          "private_kib": 516,
-          "pss_kib": 1654,
-          "rss_kib": 2792,
+          "private_kib": 1696,
+          "pss_kib": 2212,
+          "rss_kib": 2728,
           "swap_kib": 0
         },
         "gl_egl": {
           "anonymous_kib": 3148,
-          "private_kib": 3152,
-          "pss_kib": 8334,
-          "rss_kib": 40248,
+          "private_kib": 3220,
+          "pss_kib": 8438,
+          "rss_kib": 40320,
           "swap_kib": 0
         },
         "glib": {
           "anonymous_kib": 72,
           "private_kib": 72,
-          "pss_kib": 165,
-          "rss_kib": 3376,
+          "pss_kib": 170,
+          "rss_kib": 3364,
           "swap_kib": 0
         },
         "heap_anon": {
-          "anonymous_kib": 36108,
-          "private_kib": 36108,
-          "pss_kib": 36108,
-          "rss_kib": 36108,
+          "anonymous_kib": 36048,
+          "private_kib": 36048,
+          "pss_kib": 36048,
+          "rss_kib": 36048,
           "swap_kib": 0
         },
         "image_svg": {
           "anonymous_kib": 12,
           "private_kib": 12,
           "pss_kib": 17,
-          "rss_kib": 188,
+          "rss_kib": 196,
           "swap_kib": 0
         },
         "other": {
           "anonymous_kib": 3056,
-          "private_kib": 3396,
-          "pss_kib": 6199,
-          "rss_kib": 27500,
+          "private_kib": 3780,
+          "pss_kib": 6415,
+          "rss_kib": 27388,
           "swap_kib": 0
         },
         "qt": {
           "anonymous_kib": 1544,
-          "private_kib": 2504,
-          "pss_kib": 12876,
-          "rss_kib": 32308,
+          "private_kib": 12420,
+          "pss_kib": 19340,
+          "rss_kib": 32224,
           "swap_kib": 0
         },
         "stacks": {
@@ -116,9 +116,9 @@
         },
         "text_fonts": {
           "anonymous_kib": 168,
-          "private_kib": 172,
-          "pss_kib": 655,
-          "rss_kib": 8880,
+          "private_kib": 192,
+          "pss_kib": 667,
+          "rss_kib": 8872,
           "swap_kib": 0
         },
         "wayland_shm": {
@@ -137,14 +137,14 @@
           "n": 5
         },
         "idle.context_switches_per_s": {
-          "max": 0.6666643404414292,
-          "median": 0.5833310688810329,
-          "min": 0.5666639249388259,
+          "max": 0.749996971762215,
+          "median": 0.5333311709421144,
+          "min": 0.44999915464659906,
           "n": 5
         },
         "idle.cpu_pct": {
-          "max": 0.016666601968029514,
-          "median": 0.0,
+          "max": 0.01666663730421754,
+          "median": 0.01666659937249367,
           "min": 0.0,
           "n": 5
         },
@@ -155,33 +155,33 @@
           "n": 5
         },
         "idle.elapsed_s": {
-          "max": 60.000290301999485,
-          "median": 60.000248128999374,
-          "min": 60.00020936100191,
+          "max": 60.000289638999675,
+          "median": 60.00024226000096,
+          "min": 60.00010570500308,
           "n": 5
         },
         "idle.gpu_render_busy_ns": {
-          "max": 790868,
-          "median": 739544,
-          "min": 308464,
+          "max": 456144,
+          "median": 409656,
+          "min": 335140,
           "n": 5
         },
         "idle.rss_growth_kib_per_min": {
-          "max": -200.17647235187854,
-          "median": -216.79170765882236,
-          "min": -243.6921046301747,
+          "max": 34.02186269845461,
+          "median": -37.7142654934154,
+          "min": -255.29681877408714,
           "n": 5
         },
         "interaction.cpu_ms_per_switch": {
           "max": 6.0,
-          "median": 6.0,
+          "median": 5.5,
           "min": 5.5,
           "n": 5
         },
         "interaction.event_dispatch_ms": {
-          "max": 0.11015720010618679,
-          "median": 0.10360100022808183,
-          "min": 0.1019776002067374,
+          "max": 0.11401600058889017,
+          "median": 0.10573279942036606,
+          "min": 0.10013430037361104,
           "n": 5
         },
         "main.fds": {
@@ -191,45 +191,45 @@
           "n": 5
         },
         "main.pss_anon_kib": {
-          "max": 44664,
-          "median": 44576,
-          "min": 44540,
+          "max": 44628,
+          "median": 44528,
+          "min": 44464,
           "n": 5
         },
         "main.pss_file_kib": {
-          "max": 21701,
-          "median": 21666,
-          "min": 21551,
+          "max": 29125,
+          "median": 29015,
+          "min": 28942,
           "n": 5
         },
         "main.pss_kib": {
-          "max": 66629,
-          "median": 66519,
-          "min": 66473,
+          "max": 74033,
+          "median": 73826,
+          "min": 73758,
           "n": 5
         },
         "main.rss_kib": {
-          "max": 156116,
-          "median": 155832,
-          "min": 155796,
+          "max": 155780,
+          "median": 155700,
+          "min": 155408,
           "n": 5
         },
         "main.threads": {
-          "max": 23,
+          "max": 24,
           "median": 23,
           "min": 23,
           "n": 5
         },
         "main.uss_kib": {
-          "max": 46164,
-          "median": 46112,
-          "min": 46008,
+          "max": 57832,
+          "median": 57652,
+          "min": 57592,
           "n": 5
         },
         "startup_ms": {
-          "max": 212.96000400616322,
-          "median": 191.30566099920543,
-          "min": 182.49370499688666,
+          "max": 207.92326599621447,
+          "median": 199.71761500346474,
+          "min": 195.91541000409052,
           "n": 5
         },
         "tree.fds": {
@@ -239,39 +239,39 @@
           "n": 5
         },
         "tree.pss_anon_kib": {
-          "max": 44664,
-          "median": 44576,
-          "min": 44540,
+          "max": 44628,
+          "median": 44528,
+          "min": 44464,
           "n": 5
         },
         "tree.pss_file_kib": {
-          "max": 21701,
-          "median": 21666,
-          "min": 21551,
+          "max": 29125,
+          "median": 29015,
+          "min": 28942,
           "n": 5
         },
         "tree.pss_kib": {
-          "max": 66629,
-          "median": 66519,
-          "min": 66473,
+          "max": 74033,
+          "median": 73826,
+          "min": 73758,
           "n": 5
         },
         "tree.rss_kib": {
-          "max": 156116,
-          "median": 155832,
-          "min": 155796,
+          "max": 155780,
+          "median": 155700,
+          "min": 155408,
           "n": 5
         },
         "tree.threads": {
-          "max": 23,
+          "max": 24,
           "median": 23,
           "min": 23,
           "n": 5
         },
         "tree.uss_kib": {
-          "max": 46164,
-          "median": 46112,
-          "min": 46008,
+          "max": 57832,
+          "median": 57652,
+          "min": 57592,
           "n": 5
         }
       }

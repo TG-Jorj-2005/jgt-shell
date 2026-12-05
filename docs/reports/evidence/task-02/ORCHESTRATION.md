@@ -79,6 +79,7 @@ Recorded by Claude (orchestrator). Times are local, from 2026-12-04 to 2026-12-0
 
 ## Final audit (2026-12-05, after the report draft)
 
+- **Codex part 1** (task e393097e, first call, write mode, effort xhigh). It added build provenance, graphics-stack identity and memory attribution to the benchmark harness. It ended at the 600 s timeout with its changes in place. A timed-out call records no token counts. Claude reviewed and adjusted the changes and committed them as `d2c5c44`.
 - **Codex part 2A** (task e393097e). Read-only independent audit of the implementation and benchmark method at `d2c5c44`: 319.8 s, 2,950,851 input tokens (208,195 uncached), 13,630 output tokens, 55 steps. Verdict: NO-GO for Phase 3 entry. Saved as `AUDIT-PART-2A.md`.
 - **Verified matrix at `d2c5c44`.** Claude ran it with `benchmarks/run_all.sh`. All 20 runs were valid, and the results are kept in `bench-audit/`. The matrix showed that the `574741d` numbers are not reproducible from host-independent factors; see AUDIT.md §3.2.
 - **Codex part 2B, step 1.** Write mode. It reached the Codex plan's usage limit after 133.4 s, and the reset time given was 15:06. Its partial changes (the wallpaper ledger and the `-Wshadow` renames) were reviewed and kept. Claude completed the remaining fixes in `6a2127d`.
@@ -99,3 +100,21 @@ Recorded by Claude (orchestrator). Times are local, from 2026-12-04 to 2026-12-0
 | release (`run_all.sh`, fresh, clean-first) | Built. 14 GCC `-Wmaybe-uninitialized` warnings, all in `tests/unit/` inside libstdc++ `std::move_only_function` moves at `-O2`. Product code has 0 warnings. |
 
 In both sanitizer builds, the LunaSVG branch of one SVG unit test reports "skipped", because those builds compile only librsvg.
+
+### Codex final review and fixes (`1f4cda7`)
+
+- **Codex final review** (task 2d50dc4d, level 3, read-only, effort high). It reviewed `6a2127d` and the audit draft: 168.3 s, 928,694 input tokens (105,654 uncached), 7,299 output tokens, 29 steps. It agreed with the CONDITIONAL GO. It reported four Medium findings and one Low: archive pruning could remove user files that only share the prefix; retention can race and the scan is linear; outcome reporting after publication; a refused wallpaper replacement and blank outputs; and the unchecked `--render-node`. It also corrected several evidence statements, which were applied to the audit.
+- **Budget refusal.** A second call on 2d50dc4d was refused with exit 4, because the review had used the task's 400k-token budget. Per the user's standing instruction for this project, the fixes ran as a new task.
+- **Codex fix package** (task 3401eeb0, level 5, write mode, effort high): 357.1 s, 1,358,944 input tokens (91,616 uncached), 15,956 output tokens, 44 steps. In its sandbox, 13 of 91 unit tests failed only because they could not bind a Unix socket. Claude reviewed the diff and committed it as `1f4cda7`. What stays open is recorded in AUDIT.md §6.
+- **Final benchmark matrix at `1f4cda7`.** Claude ran `benchmarks/run_all.sh` detached with `setsid`. The fresh `--clean-first` Release build succeeded. All 20 runs were valid, with JGT SHA-256 `32d3b13868a91c1b…`, and no run recorded dGPU activity. The results are in `bench-final/`. The `6a2127d` matrix moved to `bench-6a2127d/`.
+
+### Final test status at `1f4cda7` (Claude's runs)
+
+| Run | Result |
+|---|---|
+| debug (GCC 16) | Full clean rebuild of 52 translation units with 0 warnings. 110/110. |
+| debug-clang (Clang 23) | 13 affected translation units rebuilt with 0 warnings. 110/110. |
+| asan-ubsan (with `ASAN_OPTIONS=detect_leaks=1` and the shell E2E variant) | 107/107 |
+| tsan | 105/105, with the same documented exclusion |
+| release (`run_all.sh`, fresh, clean-first) | Built. 14 GCC `-Wmaybe-uninitialized` warnings from libstdc++ `move.h`, all in three unit-test translation units: `os/worker_pool.cpp`, `engine/images.cpp` and `niri/adapter.cpp`. Product code has 0. |
+| `benchmarks/bench.py --self-test` | Passed, including the render-node refusal cases. |

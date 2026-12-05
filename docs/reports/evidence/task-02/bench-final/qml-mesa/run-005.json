@@ -9,11 +9,11 @@
         "fd": 25,
         "memory_bytes": {
           "drm-resident-stolen-system0": 0,
-          "drm-resident-system0": 53428224,
+          "drm-resident-system0": 55934976,
           "drm-shared-stolen-system0": 0,
-          "drm-shared-system0": 22544384,
+          "drm-shared-system0": 23068672,
           "drm-total-stolen-system0": 0,
-          "drm-total-system0": 53428224
+          "drm-total-system0": 55934976
         }
       },
       {
@@ -21,11 +21,11 @@
         "fd": 26,
         "memory_bytes": {
           "drm-resident-stolen-system0": 0,
-          "drm-resident-system0": 53428224,
+          "drm-resident-system0": 55934976,
           "drm-shared-stolen-system0": 0,
-          "drm-shared-system0": 22544384,
+          "drm-shared-system0": 23068672,
           "drm-total-stolen-system0": 0,
-          "drm-total-system0": 53428224
+          "drm-total-system0": 55934976
         }
       },
       {
@@ -33,11 +33,11 @@
         "fd": 27,
         "memory_bytes": {
           "drm-resident-stolen-system0": 0,
-          "drm-resident-system0": 53428224,
+          "drm-resident-system0": 55934976,
           "drm-shared-stolen-system0": 0,
-          "drm-shared-system0": 22544384,
+          "drm-shared-system0": 23068672,
           "drm-total-stolen-system0": 0,
-          "drm-total-system0": 53428224
+          "drm-total-system0": 55934976
         }
       },
       {
@@ -45,22 +45,22 @@
         "fd": 28,
         "memory_bytes": {
           "drm-resident-stolen-system0": 0,
-          "drm-resident-system0": 53428224,
+          "drm-resident-system0": 55934976,
           "drm-shared-stolen-system0": 0,
-          "drm-shared-system0": 22544384,
+          "drm-shared-system0": 23068672,
           "drm-total-stolen-system0": 0,
-          "drm-total-system0": 53428224
+          "drm-total-system0": 55934976
         }
       }
     ],
     "drm_memory_by_driver_bytes": {
       "i915": {
         "drm-resident-stolen-system0": 0,
-        "drm-resident-system0": 53428224,
+        "drm-resident-system0": 55934976,
         "drm-shared-stolen-system0": 0,
-        "drm-shared-system0": 22544384,
+        "drm-shared-system0": 23068672,
         "drm-total-stolen-system0": 0,
-        "drm-total-system0": 53428224
+        "drm-total-system0": 55934976
       }
     },
     "egl_vendor": null,
@@ -85,249 +85,249 @@
     "software": false
   },
   "idle": {
-    "context_switches_per_s": 0.6666643404414292,
+    "context_switches_per_s": 0.5333311709421144,
     "cpu_pct": 0.0,
     "dgpu_runtime_active_ms": 0,
-    "elapsed_s": 60.00020936100191,
-    "gpu_render_busy_ns": 790868,
-    "rss_growth_kib_per_min": -200.17647235187854,
+    "elapsed_s": 60.000243269998464,
+    "gpu_render_busy_ns": 335140,
+    "rss_growth_kib_per_min": -37.7142654934154,
     "rss_samples": [
       {
         "elapsed_s": 0.0,
         "pids": [
-          209060
+          221658
         ],
-        "rss_kib": 155796
+        "rss_kib": 155700
       },
       {
-        "elapsed_s": 5.00021956099954,
+        "elapsed_s": 5.000244545000896,
         "pids": [
-          209060
+          221658
         ],
-        "rss_kib": 155796
+        "rss_kib": 155700
       },
       {
-        "elapsed_s": 10.000262872999883,
+        "elapsed_s": 10.000246702998993,
         "pids": [
-          209060
+          221658
         ],
-        "rss_kib": 155400
+        "rss_kib": 155632
       },
       {
-        "elapsed_s": 15.000234393002756,
+        "elapsed_s": 15.00010225600272,
         "pids": [
-          209060
+          221658
         ],
-        "rss_kib": 155400
+        "rss_kib": 155632
       },
       {
-        "elapsed_s": 20.000239806002355,
+        "elapsed_s": 20.00024148800003,
         "pids": [
-          209060
+          221658
         ],
-        "rss_kib": 155400
+        "rss_kib": 155632
       },
       {
-        "elapsed_s": 25.00024428100005,
+        "elapsed_s": 25.000240410001425,
         "pids": [
-          209060
+          221658
         ],
-        "rss_kib": 155400
+        "rss_kib": 155632
       },
       {
-        "elapsed_s": 30.000214826002775,
+        "elapsed_s": 30.00025123800151,
         "pids": [
-          209060
+          221658
         ],
-        "rss_kib": 155400
+        "rss_kib": 155632
       },
       {
-        "elapsed_s": 35.000213317005546,
+        "elapsed_s": 35.000236273001065,
         "pids": [
-          209060
+          221658
         ],
-        "rss_kib": 155400
+        "rss_kib": 155632
       },
       {
-        "elapsed_s": 40.00024097000278,
+        "elapsed_s": 40.00027993800177,
         "pids": [
-          209060
+          221658
         ],
-        "rss_kib": 155400
+        "rss_kib": 155632
       },
       {
-        "elapsed_s": 45.00024899900018,
+        "elapsed_s": 45.000236362997384,
         "pids": [
-          209060
+          221658
         ],
-        "rss_kib": 155400
+        "rss_kib": 155632
       },
       {
-        "elapsed_s": 50.000218705004954,
+        "elapsed_s": 50.0002217479996,
         "pids": [
-          209060
+          221658
         ],
-        "rss_kib": 155488
+        "rss_kib": 155632
       },
       {
-        "elapsed_s": 55.00019147700368,
+        "elapsed_s": 55.00029106799775,
         "pids": [
-          209060
+          221658
         ],
-        "rss_kib": 155488
+        "rss_kib": 155648
       },
       {
-        "elapsed_s": 60.00020936100191,
+        "elapsed_s": 60.000243269998464,
         "pids": [
-          209060
+          221658
         ],
-        "rss_kib": 155488
+        "rss_kib": 155648
       }
     ]
   },
   "idle_survived": true,
   "interaction": {
     "cpu_ms_per_switch": 6.0,
-    "event_dispatch_ms": 0.10396340003353544,
+    "event_dispatch_ms": 0.10486289938853588,
     "switches": [
       {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 250.18462399748387,
+        "event_dispatch_ms": 0.03473700053291395,
+        "offset_ms": 0.0012349992175586522,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 500.2737429967965,
+        "event_dispatch_ms": 0.09242100350093096,
+        "offset_ms": 251.4670929958811,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 750.2120189965353,
+        "event_dispatch_ms": 0.11885900312336162,
+        "offset_ms": 501.78918399615213,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 1000.2424119957141,
+        "event_dispatch_ms": 0.10407099762232974,
+        "offset_ms": 751.6893909996725,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 1250.2721089986153,
+        "event_dispatch_ms": 0.10415599535917863,
+        "offset_ms": 1001.7520830006106,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 1500.2877759980038,
+        "event_dispatch_ms": 0.11627799540292472,
+        "offset_ms": 1251.8700950022321,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 1750.2340450009797,
+        "event_dispatch_ms": 0.12505199993029237,
+        "offset_ms": 1501.7918340017786,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 2000.1125810013036,
+        "event_dispatch_ms": 0.10533799650147557,
+        "offset_ms": 1751.7401459990651,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 2250.2372929957346,
+        "event_dispatch_ms": 0.10319700231775641,
+        "offset_ms": 2001.5799039974809,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 2500.1034199958667,
+        "event_dispatch_ms": 0.090488996647764,
+        "offset_ms": 2251.5518569998676,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 2750.228667995543,
+        "event_dispatch_ms": 0.10874000145122409,
+        "offset_ms": 2501.6652459962643,
+        "workspace": 2
+      },
+      {
         "cpu_ms": 20.0,
-        "cpu_window_end_ms": 250.2389619985479,
-        "event_dispatch_ms": 0.06969999958528206,
-        "offset_ms": 0.0025070039555430412,
+        "cpu_window_end_ms": 3000.2429199957987,
+        "event_dispatch_ms": 0.1242119978996925,
+        "offset_ms": 2751.780090999091,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 3250.1877670001704,
+        "event_dispatch_ms": 0.1215839947690256,
+        "offset_ms": 3001.781580001989,
         "workspace": 2
       },
       {
         "cpu_ms": 0.0,
-        "cpu_window_end_ms": 500.1957880012924,
-        "event_dispatch_ms": 0.10613199992803857,
-        "offset_ms": 251.80971900408622,
+        "cpu_window_end_ms": 3500.193384999875,
+        "event_dispatch_ms": 0.10887999815167859,
+        "offset_ms": 3251.73023899697,
         "workspace": 1
       },
       {
         "cpu_ms": 10.0,
-        "cpu_window_end_ms": 750.2234120038338,
-        "event_dispatch_ms": 0.0918220030143857,
-        "offset_ms": 501.5056900010677,
+        "cpu_window_end_ms": 3750.24846100132,
+        "event_dispatch_ms": 0.11004400585079566,
+        "offset_ms": 3501.7323739957646,
         "workspace": 2
       },
       {
         "cpu_ms": 0.0,
-        "cpu_window_end_ms": 1000.2531530044507,
-        "event_dispatch_ms": 0.10106300032930449,
-        "offset_ms": 751.726916001644,
+        "cpu_window_end_ms": 4000.2531159989303,
+        "event_dispatch_ms": 0.10575399937806651,
+        "offset_ms": 3751.7604999957257,
         "workspace": 1
       },
       {
-        "cpu_ms": 0.0,
-        "cpu_window_end_ms": 1250.2152700035367,
-        "event_dispatch_ms": 0.0962249978329055,
-        "offset_ms": 1001.7864370020106,
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 4250.239394001255,
+        "event_dispatch_ms": 0.11957099923165515,
+        "offset_ms": 4001.769543996488,
         "workspace": 2
       },
       {
         "cpu_ms": 10.0,
-        "cpu_window_end_ms": 1500.2191989988205,
-        "event_dispatch_ms": 0.11175200052093714,
-        "offset_ms": 1251.6970529977698,
+        "cpu_window_end_ms": 4500.231452999287,
+        "event_dispatch_ms": 0.10486500104889274,
+        "offset_ms": 4251.764126995113,
         "workspace": 1
       },
       {
         "cpu_ms": 0.0,
-        "cpu_window_end_ms": 1750.2198049987783,
-        "event_dispatch_ms": 0.104977996670641,
-        "offset_ms": 1501.7043350017047,
+        "cpu_window_end_ms": 4750.216620996071,
+        "event_dispatch_ms": 0.10568799916654825,
+        "offset_ms": 4501.745141002175,
         "workspace": 2
       },
       {
         "cpu_ms": 10.0,
-        "cpu_window_end_ms": 2000.2185400007875,
-        "event_dispatch_ms": 0.10384299821453169,
-        "offset_ms": 1751.7225210031029,
-        "workspace": 1
-      },
-      {
-        "cpu_ms": 0.0,
-        "cpu_window_end_ms": 2250.222301998292,
-        "event_dispatch_ms": 0.10204300633631647,
-        "offset_ms": 2001.701631998003,
-        "workspace": 2
-      },
-      {
-        "cpu_ms": 20.0,
-        "cpu_window_end_ms": 2500.218355002289,
-        "event_dispatch_ms": 0.10643099813023582,
-        "offset_ms": 2251.7175450047944,
-        "workspace": 1
-      },
-      {
-        "cpu_ms": 0.0,
-        "cpu_window_end_ms": 2750.215025000216,
-        "event_dispatch_ms": 0.10255799861624837,
-        "offset_ms": 2501.716008002404,
-        "workspace": 2
-      },
-      {
-        "cpu_ms": 10.0,
-        "cpu_window_end_ms": 3000.250261000474,
-        "event_dispatch_ms": 0.09799100371310487,
-        "offset_ms": 2751.5874689997872,
-        "workspace": 1
-      },
-      {
-        "cpu_ms": 0.0,
-        "cpu_window_end_ms": 3250.2662390033947,
-        "event_dispatch_ms": 0.10726799519034103,
-        "offset_ms": 3001.745446003042,
-        "workspace": 2
-      },
-      {
-        "cpu_ms": 10.0,
-        "cpu_window_end_ms": 3500.2239780005766,
-        "event_dispatch_ms": 0.10464300430612639,
-        "offset_ms": 3251.812948998122,
-        "workspace": 1
-      },
-      {
-        "cpu_ms": 0.0,
-        "cpu_window_end_ms": 3750.2874929996324,
-        "event_dispatch_ms": 0.0896359997568652,
-        "offset_ms": 3501.453727003536,
-        "workspace": 2
-      },
-      {
-        "cpu_ms": 10.0,
-        "cpu_window_end_ms": 4000.137964001624,
-        "event_dispatch_ms": 0.13657800445798784,
-        "offset_ms": 3752.2135809995234,
-        "workspace": 1
-      },
-      {
-        "cpu_ms": 0.0,
-        "cpu_window_end_ms": 4250.107810003101,
-        "event_dispatch_ms": 0.14179099525790662,
-        "offset_ms": 4001.986212002521,
-        "workspace": 2
-      },
-      {
-        "cpu_ms": 10.0,
-        "cpu_window_end_ms": 4500.171214000147,
-        "event_dispatch_ms": 0.10571199527475983,
-        "offset_ms": 4251.6221910045715,
-        "workspace": 1
-      },
-      {
-        "cpu_ms": 0.0,
-        "cpu_window_end_ms": 4750.212674000068,
-        "event_dispatch_ms": 0.09572300041327253,
-        "offset_ms": 4501.641581999138,
-        "workspace": 2
-      },
-      {
-        "cpu_ms": 10.0,
-        "cpu_window_end_ms": 5000.220934001845,
-        "event_dispatch_ms": 0.1033790031215176,
-        "offset_ms": 4751.773096999386,
+        "cpu_window_end_ms": 5000.249252996582,
+        "event_dispatch_ms": 0.09332199988421053,
+        "offset_ms": 4751.58835700131,
         "workspace": 1
       }
     ]
@@ -338,9 +338,9 @@
       "categories": {
         "c_cpp_runtime": {
           "anonymous_kib": 124,
-          "private_kib": 124,
-          "pss_kib": 297,
-          "rss_kib": 4500,
+          "private_kib": 140,
+          "pss_kib": 292,
+          "rss_kib": 4452,
           "swap_kib": 0
         },
         "drm_gpu_buffers": {
@@ -352,30 +352,30 @@
         },
         "executable": {
           "anonymous_kib": 284,
-          "private_kib": 516,
-          "pss_kib": 1654,
-          "rss_kib": 2792,
+          "private_kib": 1692,
+          "pss_kib": 2178,
+          "rss_kib": 2664,
           "swap_kib": 0
         },
         "gl_egl": {
           "anonymous_kib": 3148,
-          "private_kib": 3152,
-          "pss_kib": 8338,
-          "rss_kib": 40256,
+          "private_kib": 3220,
+          "pss_kib": 8440,
+          "rss_kib": 40320,
           "swap_kib": 0
         },
         "glib": {
           "anonymous_kib": 72,
           "private_kib": 72,
-          "pss_kib": 173,
-          "rss_kib": 3372,
+          "pss_kib": 165,
+          "rss_kib": 3376,
           "swap_kib": 0
         },
         "heap_anon": {
-          "anonymous_kib": 36068,
-          "private_kib": 36068,
-          "pss_kib": 36068,
-          "rss_kib": 36068,
+          "anonymous_kib": 36048,
+          "private_kib": 36048,
+          "pss_kib": 36048,
+          "rss_kib": 36048,
           "swap_kib": 0
         },
         "image_svg": {
@@ -386,17 +386,17 @@
           "swap_kib": 0
         },
         "other": {
-          "anonymous_kib": 3056,
-          "private_kib": 3400,
-          "pss_kib": 6199,
-          "rss_kib": 27500,
+          "anonymous_kib": 3064,
+          "private_kib": 3788,
+          "pss_kib": 6443,
+          "rss_kib": 27468,
           "swap_kib": 0
         },
         "qt": {
           "anonymous_kib": 1544,
-          "private_kib": 2432,
-          "pss_kib": 12856,
-          "rss_kib": 32344,
+          "private_kib": 12420,
+          "pss_kib": 19340,
+          "rss_kib": 32180,
           "swap_kib": 0
         },
         "stacks": {
@@ -408,9 +408,9 @@
         },
         "text_fonts": {
           "anonymous_kib": 168,
-          "private_kib": 168,
-          "pss_kib": 639,
-          "rss_kib": 8712,
+          "private_kib": 196,
+          "pss_kib": 674,
+          "rss_kib": 8940,
           "swap_kib": 0
         },
         "wayland_shm": {
@@ -423,48 +423,66 @@
       },
       "top_25_by_pss": [
         {
-          "anonymous_kib": 8472,
+          "anonymous_kib": 8476,
           "category": "heap_anon",
           "mapping": "[heap_anon]",
-          "private_kib": 8472,
-          "pss_kib": 8472,
-          "rss_kib": 8472,
+          "private_kib": 8476,
+          "pss_kib": 8476,
+          "rss_kib": 8476,
           "swap_kib": 0
         },
         {
-          "anonymous_kib": 4632,
+          "anonymous_kib": 4608,
           "category": "heap_anon",
           "mapping": "[heap_anon]",
-          "private_kib": 4632,
-          "pss_kib": 4632,
-          "rss_kib": 4632,
+          "private_kib": 4608,
+          "pss_kib": 4608,
+          "rss_kib": 4608,
           "swap_kib": 0
         },
         {
-          "anonymous_kib": 2860,
-          "category": "heap_anon",
-          "mapping": "[heap_anon]",
-          "private_kib": 2860,
-          "pss_kib": 2860,
-          "rss_kib": 2860,
-          "swap_kib": 0
-        },
-        {
-          "anonymous_kib": 2588,
-          "category": "heap_anon",
-          "mapping": "[heap_anon]",
-          "private_kib": 2588,
-          "pss_kib": 2588,
-          "rss_kib": 2588,
+          "anonymous_kib": 0,
+          "category": "qt",
+          "mapping": "libQt6Gui.so.6.11.2",
+          "private_kib": 2028,
+          "pss_kib": 3187,
+          "rss_kib": 5024,
           "swap_kib": 0
         },
         {
           "anonymous_kib": 0,
           "category": "qt",
           "mapping": "libQt6Qml.so.6.11.2",
-          "private_kib": 0,
-          "pss_kib": 2351,
-          "rss_kib": 5044,
+          "private_kib": 1612,
+          "pss_kib": 3180,
+          "rss_kib": 5040,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 2836,
+          "category": "heap_anon",
+          "mapping": "[heap_anon]",
+          "private_kib": 2836,
+          "pss_kib": 2836,
+          "rss_kib": 2836,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 2608,
+          "category": "heap_anon",
+          "mapping": "[heap_anon]",
+          "private_kib": 2608,
+          "pss_kib": 2608,
+          "rss_kib": 2608,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "qt",
+          "mapping": "libQt6Quick.so.6.11.2",
+          "private_kib": 1364,
+          "pss_kib": 2387,
+          "rss_kib": 3708,
           "swap_kib": 0
         },
         {
@@ -477,21 +495,21 @@
           "swap_kib": 0
         },
         {
-          "anonymous_kib": 2100,
+          "anonymous_kib": 2108,
           "category": "heap_anon",
           "mapping": "[heap_anon]",
-          "private_kib": 2100,
-          "pss_kib": 2100,
-          "rss_kib": 2100,
+          "private_kib": 2108,
+          "pss_kib": 2108,
+          "rss_kib": 2108,
           "swap_kib": 0
         },
         {
-          "anonymous_kib": 1984,
+          "anonymous_kib": 1980,
           "category": "heap_anon",
           "mapping": "[heap_anon]",
-          "private_kib": 1984,
-          "pss_kib": 1984,
-          "rss_kib": 1984,
+          "private_kib": 1980,
+          "pss_kib": 1980,
+          "rss_kib": 1980,
           "swap_kib": 0
         },
         {
@@ -499,26 +517,26 @@
           "category": "gl_egl",
           "mapping": "libLLVM.so.23.1",
           "private_kib": 0,
-          "pss_kib": 1915,
-          "rss_kib": 15324,
+          "pss_kib": 1935,
+          "rss_kib": 15364,
           "swap_kib": 0
         },
         {
           "anonymous_kib": 0,
           "category": "qt",
-          "mapping": "libQt6Gui.so.6.11.2",
-          "private_kib": 0,
-          "pss_kib": 1909,
-          "rss_kib": 5120,
+          "mapping": "libQt6Quick.so.6.11.2",
+          "private_kib": 1632,
+          "pss_kib": 1836,
+          "rss_kib": 2304,
           "swap_kib": 0
         },
         {
-          "anonymous_kib": 1828,
+          "anonymous_kib": 1816,
           "category": "heap_anon",
           "mapping": "[heap_anon]",
-          "private_kib": 1828,
-          "pss_kib": 1828,
-          "rss_kib": 1828,
+          "private_kib": 1816,
+          "pss_kib": 1816,
+          "rss_kib": 1816,
           "swap_kib": 0
         },
         {
@@ -533,19 +551,19 @@
         {
           "anonymous_kib": 0,
           "category": "qt",
-          "mapping": "libQt6Quick.so.6.11.2",
-          "private_kib": 64,
-          "pss_kib": 1703,
-          "rss_kib": 3692,
+          "mapping": "libQt6Core.so.6.11.2",
+          "private_kib": 724,
+          "pss_kib": 1587,
+          "rss_kib": 3496,
           "swap_kib": 0
         },
         {
-          "anonymous_kib": 1552,
+          "anonymous_kib": 1556,
           "category": "heap_anon",
           "mapping": "[heap_anon]",
-          "private_kib": 1552,
-          "pss_kib": 1552,
-          "rss_kib": 1552,
+          "private_kib": 1556,
+          "pss_kib": 1556,
+          "rss_kib": 1556,
           "swap_kib": 0
         },
         {
@@ -561,9 +579,18 @@
           "anonymous_kib": 0,
           "category": "gl_egl",
           "mapping": "libgallium-26.2.8.so",
-          "private_kib": 0,
-          "pss_kib": 1399,
-          "rss_kib": 8308,
+          "private_kib": 60,
+          "pss_kib": 1414,
+          "rss_kib": 8252,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "executable",
+          "mapping": "quickshell",
+          "private_kib": 1048,
+          "pss_kib": 1324,
+          "rss_kib": 1600,
           "swap_kib": 0
         },
         {
@@ -576,30 +603,30 @@
           "swap_kib": 0
         },
         {
-          "anonymous_kib": 1092,
-          "category": "heap_anon",
-          "mapping": "[heap_anon]",
-          "private_kib": 1092,
-          "pss_kib": 1092,
-          "rss_kib": 1092,
-          "swap_kib": 0
-        },
-        {
           "anonymous_kib": 0,
           "category": "qt",
           "mapping": "libQt6Core.so.6.11.2",
-          "private_kib": 152,
-          "pss_kib": 1067,
-          "rss_kib": 3548,
+          "private_kib": 1076,
+          "pss_kib": 1208,
+          "rss_kib": 1508,
           "swap_kib": 0
         },
         {
-          "anonymous_kib": 1056,
+          "anonymous_kib": 1084,
           "category": "heap_anon",
           "mapping": "[heap_anon]",
-          "private_kib": 1056,
-          "pss_kib": 1056,
-          "rss_kib": 1056,
+          "private_kib": 1084,
+          "pss_kib": 1084,
+          "rss_kib": 1084,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 1048,
+          "category": "heap_anon",
+          "mapping": "[heap_anon]",
+          "private_kib": 1048,
+          "pss_kib": 1048,
+          "rss_kib": 1048,
           "swap_kib": 0
         },
         {
@@ -613,70 +640,43 @@
         },
         {
           "anonymous_kib": 0,
-          "category": "executable",
-          "mapping": "quickshell",
-          "private_kib": 4,
-          "pss_kib": 834,
-          "rss_kib": 1664,
-          "swap_kib": 0
-        },
-        {
-          "anonymous_kib": 804,
-          "category": "heap_anon",
-          "mapping": "[heap_anon]",
-          "private_kib": 804,
-          "pss_kib": 804,
-          "rss_kib": 804,
-          "swap_kib": 0
-        },
-        {
-          "anonymous_kib": 0,
-          "category": "gl_egl",
-          "mapping": "libgallium-26.2.8.so",
-          "private_kib": 0,
-          "pss_kib": 735,
-          "rss_kib": 4468,
-          "swap_kib": 0
-        },
-        {
-          "anonymous_kib": 0,
           "category": "qt",
-          "mapping": "libQt6Core.so.6.11.2",
-          "private_kib": 432,
-          "pss_kib": 717,
-          "rss_kib": 1508,
+          "mapping": "libQt6Network.so.6.11.2",
+          "private_kib": 836,
+          "pss_kib": 915,
+          "rss_kib": 1064,
           "swap_kib": 0
         }
       ]
     },
     "main": {
       "fds": 35,
-      "pss_anon_kib": 44540,
-      "pss_file_kib": 21629,
-      "pss_kib": 66473,
-      "rss_kib": 155796,
+      "pss_anon_kib": 44528,
+      "pss_file_kib": 28994,
+      "pss_kib": 73826,
+      "rss_kib": 155700,
       "threads": 23,
-      "uss_kib": 46008
+      "uss_kib": 57652
     },
     "processes": {
-      "209060": {
+      "221658": {
         "fds": 35,
-        "pss_anon_kib": 44540,
-        "pss_file_kib": 21629,
-        "pss_kib": 66473,
-        "rss_kib": 155796,
+        "pss_anon_kib": 44528,
+        "pss_file_kib": 28994,
+        "pss_kib": 73826,
+        "rss_kib": 155700,
         "threads": 23,
-        "uss_kib": 46008
+        "uss_kib": 57652
       }
     },
     "tree": {
       "fds": 35,
-      "pss_anon_kib": 44540,
-      "pss_file_kib": 21629,
-      "pss_kib": 66473,
-      "rss_kib": 155796,
+      "pss_anon_kib": 44528,
+      "pss_file_kib": 28994,
+      "pss_kib": 73826,
+      "rss_kib": 155700,
       "threads": 23,
-      "uss_kib": 46008
+      "uss_kib": 57652
     }
   },
   "ready": true,
@@ -695,12 +695,12 @@
       "allow_dirty": false,
       "cmake_build_type": "Release",
       "cmake_cache_path": "build/release/CMakeCache.txt",
-      "git_describe": "6a2127dd2364",
+      "git_describe": "1f4cda7496bb",
       "git_dirty": false,
-      "git_head": "6a2127dd2364a1143b9af5d36e079accd4a74f13",
+      "git_head": "1f4cda7496bbb46c3ba23d85424185494669868a",
       "path": "build/release/apps/shell/jgt-shell",
-      "sha256": "f8724662adf0cbc872dd486a1efe404056ad79f98b28844a8d058253fcc1197f",
-      "version_output": "jgt-shell 0.1.0 revision=6a2127dd2364a1143b9af5d36e079accd4a74f13 describe=6a2127dd2364 dirty=false build_type=Release"
+      "sha256": "32d3b13868a91c1b745ee6ebc4ac97008ad13ace093e60ede95b9f3c41a87cb6",
+      "version_output": "jgt-shell 0.1.0 revision=1f4cda7496bbb46c3ba23d85424185494669868a describe=1f4cda7496bb dirty=false build_type=Release"
     },
     "kernel": "7.3.6-300.fc45.x86_64",
     "machine": "x86_64",
@@ -720,7 +720,7 @@
     },
     "warmup_s": 10.0
   },
-  "startup_ms": 212.96000400616322,
+  "startup_ms": 204.16237399331294,
   "status": "ok",
   "target": "qml",
   "terminated": true
