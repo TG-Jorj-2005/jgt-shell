@@ -2,6 +2,8 @@
 """Measure the prototype and its Quickshell counterpart in a private compositor."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import errno
 import json
 import math
 import os
@@ -13,24 +15,40 @@ import shutil
 import signal
 import socket
 import statistics
+import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+
+MESA_VENDOR = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
 
 ROOT = Path(__file__).resolve().parent.parent
 PROC = Path("/proc")
 PCI = Path("/sys/bus/pci/devices")
 TICKS = os.sysconf("SC_CLK_TCK")
-MESA = Path("/usr/share/glvnd/egl_vendor.d/50_mesa.json")
 NIRI_CONFIG = """input {}
 hotkey-overlay { skip-at-startup; }
 xwayland-satellite { off; }
 prefer-no-csd
 layout {}
 """
-SWAY_CONFIG = "output HEADLESS-1 resolution 1280x720\n"
-APP_IDS = ("jgt-bench-1", "jgt-bench-2")
+OUTPUT, WIDTH, HEIGHT = "HEADLESS-1", 1920, 1080
+SWAY_CONFIG = f"output {OUTPUT} resolution {WIDTH}x{HEIGHT} scale 1\n"
+APP_IDS = ("bench-a", "bench-b")
+SWITCH_INTERVAL = 0.25
+FRAME_QUERY_TIMEOUT = 0.05
+HOST_STALL_TIMEOUT = 5
+FRAME_REQUEST = re.compile(rb"wl_surface[@#]\d+\.frame\(new id wl_callback[@#](\d+)\)")
+FRAME_DONE = re.compile(rb"wl_callback[@#](\d+)\.done\(")
+FOOT_HEARTBEAT = r"""import time
+mark = 0
+while True:
+    mark = 1 - mark
+    print(f"\rBenchmark {mark}", end="", flush=True)
+    time.sleep(1)
+"""
 METRICS = {
     "rss_kib": "VmRSS",
     "pss_kib": "Pss",
@@ -160,9 +178,10 @@ def rss_slope(samples):
     return statistics.linear_regression(*zip(*points)).slope if len(points) >= 2 else None
 
 
-def wait_for(check, description, processes=(), timeout=10):
+def wait_for(check, description, processes=(), timeout=10, monitor=lambda: None):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        monitor()
         for process in processes:
             if process.poll() is not None:
                 raise RuntimeError(f"{description}: a required process exited ({process.returncode})")
@@ -181,13 +200,189 @@ def sleep_until(deadline):
     time.sleep(max(0, deadline - time.monotonic()))
 
 
+def render_node(dev=Path("/dev/dri"), drm=Path("/sys/class/drm")):
+    nodes = sorted((node for node in entries(dev) if re.fullmatch(r"renderD[0-9]+", node.name)),
+                   key=lambda node: int(node.name[7:]))
+    if not nodes:
+        return None, None, False
+    boot = next((node for node in nodes if read(drm / node.name / "device/boot_vga").strip() == "1"), None)
+    node = boot or nodes[0]
+    try:
+        driver = (drm / node.name / "device/driver").readlink().name
+    except OSError:
+        driver = None
+    return node, driver, boot is not None
+
+
+def json_line(value):
+    return json.dumps(value, separators=(",", ":"), allow_nan=False).encode() + b"\n"
+
+
+class FakeNiri:
+    """Single-output fixture. Only the private runtime directory can reach its socket."""
+
+    def __init__(self):
+        self.active = 1
+        self.stream = None
+        self.lock = threading.Lock()
+        self.stopped = threading.Event()
+        self.listener = None
+        self.thread = None
+
+    def start(self, path):
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(str(path))
+        self.listener.listen(8)
+        self.listener.settimeout(0.1)
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self):
+        while not self.stopped.is_set():
+            try:
+                conn, _ = self.listener.accept()
+            except TimeoutError:
+                continue
+            self.handle(conn)
+
+    def close(self):
+        self.stopped.set()
+        if self.listener is not None:
+            if self.thread is not None:
+                self.thread.join()
+            self.listener.close()
+        if self.stream is not None:
+            self.stream.close()
+
+    def initial_events(self):
+        workspaces = [
+            {"id": index, "idx": index, "name": None, "output": OUTPUT,
+             "is_urgent": False, "is_active": index == self.active,
+             "is_focused": index == self.active, "active_window_id": index}
+            for index in (1, 2)
+        ]
+        windows = [
+            {"id": index, "app_id": app, "workspace_id": index,
+             "is_focused": index == self.active, "is_floating": False, "is_urgent": False,
+             "title": None, "pid": None, "layout": {}, "focus_timestamp": None}
+            for index, app in enumerate(APP_IDS, 1)
+        ]
+        return [
+            {"WorkspacesChanged": {"workspaces": workspaces}},
+            {"WindowsChanged": {"windows": windows}},
+            {"KeyboardLayoutsChanged": {"keyboard_layouts": {"names": ["English (US)", "Romanian"],
+                                                             "current_idx": 0}}},
+            {"OverviewOpenedOrClosed": {"is_open": False}},
+            {"ConfigLoaded": {"failed": False}},
+            {"CastsChanged": {"casts": []}},
+        ]
+
+    def switch(self, index):
+        with self.lock:
+            return self.activate(index)
+
+    def activate(self, index):
+        self.active = index
+        if self.stream is None:
+            return False
+        try:
+            self.stream.sendall(json_line({"WorkspaceActivated": {"id": index, "focused": True}})
+                                + json_line({"WindowFocusChanged": {"id": index}}))
+        except OSError:
+            self.stream.close()
+            self.stream = None
+            return False
+        return True
+
+    def handle(self, conn):
+        keep = False
+        try:
+            _, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if uid != os.getuid():
+                return
+            conn.settimeout(0.1)
+            with conn.makefile("rb") as source:
+                line = source.readline(4097)
+            try:
+                request = json.loads(line) if len(line) <= 4096 and line.endswith(b"\n") else None
+            except (ValueError, RecursionError):
+                request = None
+            with self.lock:
+                if request == "EventStream":
+                    conn.sendall(b"".join(map(json_line, [{"Ok": "Handled"}, *self.initial_events()])))
+                    if self.stream is not None:
+                        self.stream.close()
+                    self.stream = conn
+                    keep = True
+                else:
+                    reply, activate = self.reply(request)
+                    conn.sendall(json_line(reply))
+                    if activate is not None:
+                        self.activate(activate)
+        except OSError:
+            # A request or stream can be abandoned by its client.
+            pass
+        finally:
+            if not keep:
+                conn.close()
+
+    @staticmethod
+    def reply(request):
+        if request == "Version":
+            return {"Ok": {"Version": "26.04"}}, None
+        if request == "Outputs":
+            output = {"name": OUTPUT, "make": "JGT", "model": "Benchmark fixture", "serial": None,
+                      "physical_size": None, "current_mode": 0, "vrr_supported": False,
+                      "vrr_enabled": False, "modes": [{"width": WIDTH, "height": HEIGHT,
+                                                       "refresh_rate": 60000, "is_preferred": True}],
+                      "logical": {"x": 0, "y": 0, "width": WIDTH, "height": HEIGHT, "scale": 1.0,
+                                  "transform": "Normal"}}
+            return {"Ok": {"Outputs": {OUTPUT: output}}}, None
+        try:
+            action, = request["Action"]
+            payload = request["Action"][action]
+            if action == "FocusWorkspace":
+                index = payload["reference"]["Id"]
+            elif action == "FocusWindow":
+                index = payload["id"]
+            else:
+                return {"Err": "unsupported action"}, None
+            if type(index) is int and index in (1, 2):
+                return {"Ok": "Handled"}, index
+        except (KeyError, TypeError, ValueError):
+            pass
+        return {"Err": "error parsing request"}, None
+
+
+class HostLocked(RuntimeError):
+    pass
+
+
+def swaylock_running():
+    uid = os.getuid()
+    for path in entries(PROC):
+        if path.name.isdecimal() and read(path / "comm").strip() == "swaylock":
+            status = fields(read(path / "status"))
+            state = status.get("State", "").strip()
+            if state and state[0] != "Z" and number(status.get("Uid", "")) == uid:
+                return True
+    return False
+
+
 class Session:
-    def __init__(self, directory, args):
+    def __init__(self, directory, args, settings, node, allow_fallback):
         self.directory = directory
         self.args = args
+        self.settings = settings
+        self.node = node
+        self.allow_fallback = allow_fallback
         self.processes = []
         self.required = []
         self.target = None
+        self.fake_niri = None
+        self.last_lock_check = -math.inf
+        self.heartbeat_started = None
+        self.last_frame = {}
         self.env = os.environ.copy()
         for key in (
             "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "WAYLAND_DEBUG", "DISPLAY", "SWAYSOCK",
@@ -195,7 +390,9 @@ class Session:
             "PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR", "PULSE_SERVER", "QT_QPA_PLATFORM",
             "QS_CONFIG_NAME", "QS_CONFIG_PATH", "QS_MANIFEST", "QT_FORCE_STDERR_LOGGING",
             "WLR_BACKENDS", "WLR_RENDERER", "WLR_LIBINPUT_NO_DEVICES", "LIBGL_ALWAYS_SOFTWARE",
-            "GALLIUM_DRIVER", "QSG_RHI_BACKEND", "QT_QUICK_BACKEND",
+            "WLR_RENDER_DRM_DEVICE", "WLR_RENDERER_ALLOW_SOFTWARE", "WLR_HEADLESS_OUTPUTS",
+            "DRI_PRIME", "GBM_BACKEND", "MESA_LOADER_DRIVER_OVERRIDE", "__NV_PRIME_RENDER_OFFLOAD",
+            "LIBGL_ALWAYS_INDIRECT", "GALLIUM_DRIVER", "QSG_RHI_BACKEND", "QT_QUICK_BACKEND",
             "__EGL_VENDOR_LIBRARY_FILENAMES", "__EGL_VENDOR_LIBRARY_DIRS",
         ):
             self.env.pop(key, None)
@@ -210,11 +407,11 @@ class Session:
         self.env["PIPEWIRE_RUNTIME_DIR"] = str(directory)
         self.env["PULSE_SERVER"] = f"unix:{directory / 'no-pulse-server'}"
 
-    def spawn(self, command, name, env=None, stdout=None):
+    def spawn(self, command, name, env=None, *, stdout=None, stderr=None):
         with (self.directory / f"{name}.log").open("wb") as log:
             process = subprocess.Popen(command, env=self.env if env is None else env,
                                        stdin=subprocess.DEVNULL, stdout=stdout or log,
-                                       stderr=log, start_new_session=True)
+                                       stderr=stderr or log, start_new_session=True)
             self.processes.append(process)
         return process
 
@@ -226,92 +423,170 @@ class Session:
         return result.stdout
 
     def start_compositor(self):
-        env = self.env.copy()
-        if self.args.compositor == "nested-niri":
-            display = os.environ.get("WAYLAND_DISPLAY")
-            runtime = os.environ.get("XDG_RUNTIME_DIR")
-            if not display or (not Path(display).is_absolute() and not runtime):
-                raise RuntimeError("nested-niri requires the host WAYLAND_DISPLAY and XDG_RUNTIME_DIR")
-            host = Path(display) if Path(display).is_absolute() else Path(runtime) / display
-            if not host.is_absolute() or not host.is_socket():
-                raise RuntimeError("the host Wayland endpoint is not an absolute Unix socket")
-            env["WAYLAND_DISPLAY"] = str(host)
-            config = self.directory / "niri.kdl"
-            config.write_text(NIRI_CONFIG)
-            command = ["niri", "-c", str(config)]
-        else:
-            env.update(WLR_BACKENDS="headless", WLR_RENDERER="pixman", WLR_LIBINPUT_NO_DEVICES="1")
-            config = self.directory / "sway.conf"
-            config.write_text(SWAY_CONFIG)
-            command = ["sway", "-c", str(config)]
-        compositor = self.spawn(command, "compositor", env)
-        self.required.append(compositor)
-        wayland = wait_for(lambda: nested_socket(self.directory, "wayland-*"),
-                           "private Wayland socket", self.required)
-        self.env["WAYLAND_DISPLAY"] = wayland.name
-        if self.args.compositor == "nested-niri":
-            ipc = wait_for(lambda: nested_socket(self.directory, "niri.*.sock"),
-                           "private niri IPC socket", self.required)
-            self.env["NIRI_SOCKET"] = str(ipc)
-        else:
-            ipc = wait_for(lambda: nested_socket(self.directory, "sway-ipc.*.sock"),
-                           "private sway IPC socket", self.required)
-            self.env["SWAYSOCK"] = str(ipc)
+        if self.args.compositor != "nested-niri":
+            try:
+                self.start_sway(self.settings["renderer"])
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                if self.settings["software"] or not self.allow_fallback:
+                    raise
+                self.settings.update(renderer="pixman", software=True,
+                                     software_reason="gles2 compositor startup failed")
+                self.start_sway("pixman")
+            self.fake_niri = FakeNiri()
+            path = self.directory / "fixture.sock"
+            self.fake_niri.start(path)
+            self.env["NIRI_SOCKET"] = str(path)
+            if self.settings["software"]:
+                self.env.update(LIBGL_ALWAYS_SOFTWARE="1", GALLIUM_DRIVER="llvmpipe")
+            return
 
-    def workspace(self, index):
-        if self.args.compositor == "nested-niri":
-            self.ipc(["niri", "msg", "action", "focus-workspace", str(index)])
-        else:
-            self.ipc(["swaymsg", "workspace", "number", str(index)])
+        self.check_host()
+        display = os.environ.get("WAYLAND_DISPLAY")
+        runtime = os.environ.get("XDG_RUNTIME_DIR")
+        if not display or (not Path(display).is_absolute() and not runtime):
+            raise RuntimeError("nested-niri requires the host WAYLAND_DISPLAY and XDG_RUNTIME_DIR")
+        host = Path(display) if Path(display).is_absolute() else Path(runtime) / display
+        if not host.is_absolute() or not host.is_socket():
+            raise RuntimeError("the host Wayland endpoint is not an absolute Unix socket")
+        config = self.directory / "niri.kdl"
+        config.write_text(NIRI_CONFIG)
+        env = dict(self.env, WAYLAND_DISPLAY=str(host))
+        compositor = self.spawn(["niri", "-c", str(config)], "compositor", env)
+        self.required.append(compositor)
+        wayland = self.wait_for(lambda: nested_socket(self.directory, "wayland-*"),
+                                "private Wayland socket")
+        ipc = self.wait_for(lambda: nested_socket(self.directory, "niri.*.sock"),
+                            "private niri IPC socket")
+        self.env.update(WAYLAND_DISPLAY=str(wayland), NIRI_SOCKET=str(ipc))
+
+    def start_sway(self, renderer):
+        runtime = self.directory / renderer
+        runtime.mkdir(mode=0o700)
+        env = self.env.copy()
+        env.update(XDG_RUNTIME_DIR=str(runtime), WLR_BACKENDS="headless", WLR_RENDERER=renderer,
+                   WLR_LIBINPUT_NO_DEVICES="1", WLR_HEADLESS_OUTPUTS="1")
+        if renderer == "gles2":
+            env["WLR_RENDER_DRM_DEVICE"] = str(self.node)
+            # Measured 2026-12-05: with the default glvnd vendor order, wlroots' EGL device
+            # enumeration loads every vendor library and keeps a non-boot discrete GPU awake for
+            # the whole run. Restrict only this private test compositor to Mesa (it renders on a
+            # Mesa render node anyway). The target's own EGL environment is the variable under
+            # test and is left untouched.
+            mesa = Path(MESA_VENDOR)
+            if mesa.is_file():
+                env["__EGL_VENDOR_LIBRARY_FILENAMES"] = str(mesa)
+                env.pop("__EGL_VENDOR_LIBRARY_DIRS", None)
+                self.compositor_egl_vendor = "mesa"
+            else:
+                self.compositor_egl_vendor = "system"
+        config = runtime / "sway.conf"
+        config.write_text(SWAY_CONFIG)
+        compositor = self.spawn(["sway", "-c", str(config)], renderer, env)
+        try:
+            wayland = wait_for(lambda: nested_socket(runtime, "wayland-*"),
+                               "private Wayland socket", [compositor])
+            ipc = wait_for(lambda: nested_socket(runtime, "sway-ipc.*.sock"),
+                           "private sway IPC socket", [compositor])
+            outputs = json.loads(self.ipc(["swaymsg", "-s", str(ipc), "-t", "get_outputs"]))
+            if len(outputs) != 1:
+                raise RuntimeError("sway did not report one headless output")
+            output = outputs[0]
+            mode = output.get("current_mode") or {}
+            if (output.get("name"), mode.get("width"), mode.get("height"), output.get("scale")) != (
+                OUTPUT, WIDTH, HEIGHT, 1
+            ):
+                raise RuntimeError("sway did not configure HEADLESS-1 at 1920x1080 scale 1")
+        except BaseException:
+            self.stop_processes([compositor])
+            self.processes.remove(compositor)
+            raise
+        self.required.append(compositor)
+        self.env.update(WAYLAND_DISPLAY=str(wayland), SWAYSOCK=str(ipc))
+
+    def check_host(self, *, force=False):
+        if self.args.compositor != "nested-niri":
+            return
+        now = time.monotonic()
+        if force or now - self.last_lock_check >= 0.5:
+            self.last_lock_check = now
+            if swaylock_running():
+                raise HostLocked("swaylock is running for the current user")
+        if self.heartbeat_started is not None and all(p.poll() is None for p in self.required):
+            latest = max(self.last_frame.copy().values(), default=self.heartbeat_started)
+            if now - latest >= HOST_STALL_TIMEOUT:
+                raise HostLocked("no nested Wayland frame callback for 5 s")
+
+    def wait_for(self, check, description):
+        return wait_for(check, description, self.required, monitor=self.check_host)
+
+    def sleep_until(self, deadline):
+        if self.args.compositor != "nested-niri":
+            sleep_until(deadline)
+            return
+        while time.monotonic() < deadline:
+            self.check_host()
+            sleep_until(min(deadline, time.monotonic() + 0.25))
+        self.check_host()
+
+    def watch_frames(self, process):
+        requested = set()
+        with process.stderr:
+            for line in process.stderr:
+                match = FRAME_REQUEST.search(line)
+                if match:
+                    requested.add(match[1])
+                    continue
+                match = FRAME_DONE.search(line)
+                if match and match[1] in requested:
+                    requested.remove(match[1])
+                    self.last_frame[process.pid] = time.monotonic()
 
     def start_fixture(self):
+        if self.fake_niri is not None:
+            return
+        self.heartbeat_started = time.monotonic()
+        env = dict(self.env, WAYLAND_DEBUG="client")
         for index, app in enumerate(APP_IDS, 1):
-            foot = self.spawn(["foot", "-c", "/dev/null", "--app-id", app, "--hold", "true"], f"foot-{index}")
+            command = ["foot", "-c", "/dev/null", "--app-id", app, "--hold", "--",
+                       sys.executable, "-c", FOOT_HEARTBEAT]
+            foot = self.spawn(command, f"foot-{index}", env, stderr=subprocess.PIPE)
             self.required.append(foot)
+            threading.Thread(target=self.watch_frames, args=(foot,), daemon=True).start()
 
-        if self.args.compositor == "nested-niri":
-            def windows():
-                by_app = {item["app_id"]: item for item in json.loads(self.ipc(["niri", "msg", "--json", "windows"]))
-                          if item["app_id"] in APP_IDS}
-                return by_app if len(by_app) == len(APP_IDS) else None
+        def windows():
+            by_app = {item["app_id"]: item for item in json.loads(self.ipc(["niri", "msg", "--json", "windows"]))
+                      if item["app_id"] in APP_IDS}
+            return by_app if len(by_app) == len(APP_IDS) else None
 
-            initial = wait_for(windows, "both foot windows", self.required)
-            self.ipc(["niri", "msg", "action", "move-window-to-workspace", "--window-id",
-                      str(initial[APP_IDS[1]]["id"]), "--focus", "false", "2"])
+        initial = self.wait_for(windows, "both foot windows")
+        self.ipc(["niri", "msg", "action", "move-window-to-workspace", "--window-id",
+                  str(initial[APP_IDS[1]]["id"]), "--focus", "false", "2"])
 
-            def separate_workspaces():
-                fixture = windows()
-                if fixture and len({window["workspace_id"] for window in fixture.values()} - {None}) == 2:
-                    return True
+        def separate_workspaces():
+            fixture = windows()
+            if fixture and len({window["workspace_id"] for window in fixture.values()} - {None}) == 2:
+                return True
 
-            wait_for(separate_workspaces, "foot windows on separate workspaces", self.required)
-        else:
-            def fixture_visible():
-                tree = json.loads(self.ipc(["swaymsg", "-t", "get_tree"]))
-                pending, found = [tree], set()
-                while pending:
-                    node = pending.pop()
-                    found.add(node.get("app_id"))
-                    pending.extend(node.get("nodes", []) + node.get("floating_nodes", []))
-                return True if set(APP_IDS) <= found else None
-
-            wait_for(fixture_visible, "both foot windows", self.required)
-            self.ipc(["swaymsg", f'[app_id="{APP_IDS[1]}"] move container to workspace number 2'])
-        self.workspace(1)
+        self.wait_for(separate_workspaces, "foot windows on separate workspaces")
+        self.ipc(["niri", "msg", "action", "focus-workspace", "1"])
+        self.wait_for(lambda: True if self.last_frame else None, "nested frame heartbeat")
 
     def start_target(self, notify):
         env = self.env.copy()
         env["NOTIFY_SOCKET"] = str(self.directory / "notify")
         if self.args.egl_vendor == "mesa":
-            env["__EGL_VENDOR_LIBRARY_FILENAMES"] = str(MESA)
-        if self.args.compositor == "headless-sway":
-            env.update(LIBGL_ALWAYS_SOFTWARE="1", GALLIUM_DRIVER="llvmpipe")
+            # What-if measurement of the ADR-0016 eglVendor=mesa configuration, applied identically
+            # to both targets through glvnd's documented variable. jgt-shell does not yet pin the
+            # vendor itself (it logs JGT-GPU-006); results are labelled with the variant.
+            env["__EGL_VENDOR_LIBRARY_FILENAMES"] = MESA_VENDOR
+            env.pop("__EGL_VENDOR_LIBRARY_DIRS", None)
         if self.args.target == "jgt":
             command = [str(self.args.jgt_binary), "--stats-on-exit"]
             started = time.monotonic()
             self.target = target = self.spawn(command, "target", env)
             deadline = started + 15
             while time.monotonic() < deadline and target.poll() is None:
+                self.check_host()
                 if select.select([notify], [], [], 0.05)[0] and b"READY=1" in notify.recv(4096).splitlines():
                     return target, (time.monotonic() - started) * 1000
         else:
@@ -334,37 +609,46 @@ class Session:
             threading.Thread(target=read_stdout, daemon=True).start()
             deadline = started + 15
             while time.monotonic() < deadline and target.poll() is None:
+                self.check_host()
                 if ready.wait(0.05):
                     return target, (ready_at[0] - started) * 1000
         raise RuntimeError(f"target did not signal readiness (exit status {target.poll()})")
 
     def cleanup(self):
+        if self.fake_niri is not None:
+            self.fake_niri.close()
+        self.stop_processes(self.processes)
+
+    @staticmethod
+    def stop_processes(processes):
         for sig in (signal.SIGTERM, signal.SIGKILL):
-            for process in reversed(self.processes):
+            for process in reversed(processes):
+                if process.returncode is not None:
+                    continue
                 try:
                     os.killpg(process.pid, sig)
                 except ProcessLookupError:
                     pass
             if sig == signal.SIGTERM:
                 deadline = time.monotonic() + 2
-                for process in self.processes:
+                for process in processes:
                     try:
                         process.wait(timeout=max(0, deadline - time.monotonic()))
                     except subprocess.TimeoutExpired:
                         break
-        for process in self.processes:
+        for process in processes:
             process.wait()
 
 
-def measure_idle(pid, duration):
+def measure_idle(pid, duration, session):
     start_gpu = dgpu_active()
     first = counters(pid, idle=True)
     samples = [first]
     start = first["timestamp_s"]
     for offset in range(5, math.ceil(duration), 5):
-        sleep_until(start + offset)
+        session.sleep_until(start + offset)
         samples.append(counters(pid, idle=True))
-    sleep_until(start + duration)
+    session.sleep_until(start + duration)
     samples.append(counters(pid, idle=True))
     elapsed = samples[-1]["timestamp_s"] - start
     rss = [{"elapsed_s": sample["timestamp_s"] - start,
@@ -382,24 +666,128 @@ def measure_idle(pid, duration):
     }
 
 
+def read_exact(conn, size, deadline):
+    data = bytearray()
+    while len(data) < size:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        conn.settimeout(remaining)
+        chunk = conn.recv(size - len(data))
+        if not chunk:
+            raise ValueError("short IPC reply")
+        data.extend(chunk)
+    return data
+
+
+def frame_snapshot(directory):
+    started = time.monotonic()
+    deadline = started + FRAME_QUERY_TIMEOUT
+    frames, error = None, None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(FRAME_QUERY_TIMEOUT)
+            conn.connect(str(directory / "jgt-shell/ipc.sock"))
+            for request_id, method, params in ((1, "hello", {"min": 1, "max": 1}), (2, "status", {})):
+                data = json_line({"id": request_id, "method": method, "params": params}).rstrip(b"\n")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                conn.settimeout(remaining)
+                conn.sendall(len(data).to_bytes(4, "little") + data)
+                size = int.from_bytes(read_exact(conn, 4, deadline), "little")
+                if not 0 < size <= 65536:
+                    raise ValueError("invalid IPC reply length")
+                reply = json.loads(read_exact(conn, size, deadline))
+                if reply["id"] != request_id:
+                    raise ValueError("unexpected IPC reply ID")
+            frames = reply["result"]["render"]["frames_rendered"]
+            if type(frames) is not int or frames < 0:
+                raise ValueError("invalid frame counter")
+    except TimeoutError:
+        error = "timeout"
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        error = "invalid or unavailable status reply"
+    finished = time.monotonic()
+    return frames if error is None else None, finished, (finished - started) * 1000, error
+
+
+def nested_switch(session, index):
+    started = time.monotonic()
+    error, reply_ms = None, None
+    try:
+        result = subprocess.run(["niri", "msg", "action", "focus-workspace", str(index)],
+                                env=session.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=2)
+        reply_ms = (time.monotonic() - started) * 1000
+        if result.returncode:
+            error = f"niri msg exited with status {result.returncode}"
+    except subprocess.TimeoutExpired:
+        error = "timeout"
+    except OSError:
+        error = "niri msg could not start"
+    return {"ipc_reply_ms": reply_ms, "ipc_wait_ms": (time.monotonic() - started) * 1000,
+            "ipc_error": error}
+
+
 def measure_switches(pid, session):
-    start = time.monotonic()
+    native = session.args.target == "jgt"
+    initial_frame = frame_snapshot(session.directory) if native else None
+    before_frame = initial_frame[0] if native else None
     switches = []
-    before = counters(pid)
-    for count in range(20):
-        switched_at = time.monotonic()
-        index = 2 if count % 2 == 0 else 1
-        session.workspace(index)
-        deadline = start + (count + 1) * 0.25
-        if time.monotonic() > deadline:
-            raise RuntimeError("workspace switch exceeded the 250 ms interval")
-        sleep_until(deadline)
-        after = counters(pid)
-        ticks = delta(before["cpu"], after["cpu"])
-        switches.append({"workspace": index, "offset_ms": (switched_at - start) * 1000,
-                         "cpu_ms": 1000 * ticks / TICKS if ticks is not None else None})
-        before = after
-    return switches
+    pending = []
+    with ThreadPoolExecutor(max_workers=20) as replies:
+        before = counters(pid)
+        start = time.monotonic()
+        for count in range(20):
+            index = 2 if count % 2 == 0 else 1
+            switched_at = time.monotonic()
+            item = {"workspace": index, "offset_ms": (switched_at - start) * 1000}
+            if session.fake_niri is not None:
+                if not session.fake_niri.switch(index):
+                    raise RuntimeError("target disconnected from the fake niri EventStream")
+                item["event_dispatch_ms"] = (time.monotonic() - switched_at) * 1000
+            else:
+                pending.append((item, replies.submit(nested_switch, session, index)))
+
+            deadline = start + (count + 1) * SWITCH_INTERVAL
+            if native:
+                # Leave time for the status reply before emitting the next switch.
+                session.sleep_until(deadline - FRAME_QUERY_TIMEOUT - 0.01)
+                frame, sampled_at, latency, error = frame_snapshot(session.directory)
+                item.update(frames_rendered=frame - before_frame if frame is not None
+                            and before_frame is not None and frame >= before_frame else None,
+                            frame_sample_offset_ms=(sampled_at - start) * 1000,
+                            frame_ipc_ms=latency, frame_ipc_error=error)
+                before_frame = frame
+            session.sleep_until(deadline)
+            after = counters(pid)
+            ticks = delta(before["cpu"], after["cpu"])
+            item.update(cpu_ms=1000 * ticks / TICKS if ticks is not None else None,
+                        cpu_window_end_ms=(after["timestamp_s"] - start) * 1000)
+            switches.append(item)
+            before = after
+    for item, reply in pending:
+        item.update(reply.result())
+    return interaction_metrics(switches, initial_frame)
+
+
+def interaction_metrics(switches, initial_frame):
+    result = {"switches": switches}
+    for source, metric in (("cpu_ms", "cpu_ms_per_switch"), ("frames_rendered", "frames_per_switch"),
+                           ("ipc_reply_ms", "ipc_reply_ms"), ("frame_ipc_ms", "frame_ipc_ms"),
+                           ("event_dispatch_ms", "event_dispatch_ms")):
+        values = [item[source] for item in switches if item.get(source) is not None]
+        if source == "cpu_ms" or any(source in item for item in switches):
+            result[metric] = statistics.mean(values) if values else None
+    for name in ("ipc_error", "frame_ipc_error"):
+        if any(name in item for item in switches):
+            result[f"{name}s"] = sum(item.get(name) is not None for item in switches)
+    if initial_frame is not None:
+        frame, _, latency, error = initial_frame
+        result["initial_frame_sample"] = {"frames_rendered": frame, "frame_ipc_ms": latency,
+                                          "frame_ipc_error": error}
+    return result
 
 
 def read_stats(path):
@@ -414,38 +802,44 @@ def read_stats(path):
     raise RuntimeError("jgt-shell exited without frame statistics")
 
 
-def run_once(args, record):
+def run_once(args, record, settings, node, allow_fallback):
     with tempfile.TemporaryDirectory(prefix="jgt-bench-", dir="/tmp") as scratch:
         directory = Path(scratch)
-        session = Session(directory, args)
+        session = Session(directory, args, settings, node, allow_fallback)
         try:
             session.start_compositor()
             session.start_fixture()
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
                 notify.bind(str(directory / "notify"))
                 target, record["startup_ms"] = session.start_target(notify)
-            time.sleep(args.warmup)
+            record["ready"] = True
+            if session.fake_niri is not None:
+                wait_for(lambda: True if session.fake_niri.stream is not None else None,
+                         "the target's fake niri EventStream", [target, *session.required])
+            session.sleep_until(time.monotonic() + args.warmup)
             memory = counters(target.pid, idle=True, memory=True)["processes"]
             record["memory"] = {"main": memory[target.pid], "tree": memory_tree(memory),
                                 "processes": memory}
-            record["idle"] = measure_idle(target.pid, args.idle)
-            if args.compositor != "nested-niri":
-                # Sway has no niri EventStream. Its switches measure fixture activity only.
-                record["interaction_scope"] = "sway-only"
-            else:
-                record["interaction_scope"] = "niri"
-            switches = measure_switches(target.pid, session)
-            observed = [item["cpu_ms"] for item in switches if item["cpu_ms"] is not None]
-            record["interaction"] = {"switches": switches,
-                                     "cpu_ms_per_switch": statistics.mean(observed) if observed else None}
+            record["idle"] = measure_idle(target.pid, args.idle, session)
+            record["idle_survived"] = target.poll() is None
+            record["interaction_scope"] = "fake-niri" if session.fake_niri is not None else "niri"
+            record["interaction"] = measure_switches(target.pid, session)
+            session.check_host(force=True)
             target.send_signal(signal.SIGTERM)
-            record["exit_code"] = target.wait(timeout=10)
+            if target.returncode is not None:
+                raise RuntimeError("target exited before SIGTERM")
+            record["exit_code"] = wait_for(target.poll, "target exit after SIGTERM", session.required,
+                                          monitor=session.check_host)
+            if record["exit_code"] not in ((0,) if args.target == "jgt" else (0, -signal.SIGTERM)):
+                raise RuntimeError(f"unexpected target exit status {record['exit_code']} after SIGTERM")
+            record["terminated"] = True
             if args.target == "jgt":
                 record["frame_stats"] = read_stats(directory / "target.log")
-            if record["exit_code"] not in ((0,) if args.target == "jgt" else (0, -signal.SIGTERM)):
-                raise RuntimeError(f"unexpected target exit status {record['exit_code']}")
             if any(process.poll() is not None for process in session.required):
-                raise RuntimeError("the compositor or a foot window exited during the run")
+                raise RuntimeError("the compositor or a fixture window exited during the run")
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            session.check_host(force=True)
+            raise
         finally:
             session.cleanup()
             if session.target is not None:
@@ -459,8 +853,8 @@ def scalar_metrics(run):
                        for name, value in run.get("memory", {}).get(scope, {}).items()})
     result.update({f"idle.{name}": value for name, value in run.get("idle", {}).items()
                    if name != "rss_samples"})
-    if "interaction" in run:
-        result["interaction.cpu_ms_per_switch"] = run["interaction"]["cpu_ms_per_switch"]
+    result.update({f"interaction.{name}": value for name, value in run.get("interaction", {}).items()
+                   if isinstance(value, (int, float)) or value is None})
     for name, value in (run.get("frame_stats") or {}).items():
         if isinstance(value, dict):
             result.update({f"frames.{name}.{stat}": metric for stat, metric in value.items()})
@@ -474,7 +868,9 @@ def scalar_metrics(run):
 def summarize(records, settings):
     grouped = {target: [run for run in records if run["target"] == target]
                for target in sorted({run["target"] for run in records})}
-    result = {"settings": settings, "targets": {}}
+    result = {"settings": settings, "targets": {},
+              "invalid_runs": [{key: run[key] for key in ("run", "sample", "attempt", "target", "status", "error")}
+                               for run in records if run["status"] != "ok"]}
     for target, runs in grouped.items():
         samples = [scalar_metrics(run) for run in runs if run["status"] == "ok"]
         metrics = {}
@@ -508,13 +904,14 @@ def write_json(path, data):
 def write_summary(out, summary):
     write_json(out / "summary.json", summary)
     settings = summary["settings"]
+    renderer = settings["renderer"] + (" (software)" if settings["software"] else "")
     lines = ["# JGT subset benchmark", "",
-             f"{settings['compositor']}, EGL vendor {settings['egl_vendor']}, "
+             f"{settings['compositor']}, renderer {renderer}, EGL vendor {settings['egl_vendor']}, "
              f"{settings['warmup_s']} s warmup, {settings['idle_s']} s idle.", "",
              "Idle RSS budgets are 45 MiB for Lite and 60 MiB for Balanced. "
              "Idle CPU budget is 0.1% of one logical CPU. PSS and USS gating remains OPEN-5.", ""]
-    if settings["compositor"] == "headless-sway":
-        lines.extend(["Sway exercises the headless fallback. Its workspace changes have no niri events.", ""])
+    if settings.get("software_reason"):
+        lines.extend([f"Software rendering selection — {settings['software_reason']}.", ""])
     for target, data in summary["targets"].items():
         lines.extend([f"## {target}", "",
                       f"{data['completed']} of {data['attempted']} runs completed.", "",
@@ -528,27 +925,132 @@ def write_summary(out, summary):
             lines.append(f"- {stats['over']} of {stats['n']} samples exceeded the "
                          f"{label} budget of {stats['limit']:g}.")
         lines.append("")
+    if summary["invalid_runs"]:
+        lines.extend(["## Invalid attempts", ""])
+        for run in summary["invalid_runs"]:
+            reason = " ".join(run["error"].splitlines())
+            lines.append(f"- Run {run['run']} ({run['target']}, sample {run['sample']}, "
+                         f"attempt {run['attempt']}) **{run['status']}** — {reason}")
+        lines.append("")
     (out / "summary.md").write_text("\n".join(lines))
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", choices=("jgt", "qml"), required=True)
+    parser.add_argument("--target", choices=("jgt", "qml"))
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--warmup", type=float, default=10, metavar="S")
     parser.add_argument("--idle", type=float, default=60, metavar="S")
-    parser.add_argument("--compositor", choices=("nested-niri", "headless-sway"), default="nested-niri")
+    parser.add_argument("--compositor", choices=("headless-gpu", "nested-niri", "headless-sway"),
+                        default="headless-gpu", help="compositor mode (default: headless-gpu)")
+    parser.add_argument("--allow-software", action="store_true",
+                        help="allow pixman with llvmpipe for headless runs")
+    parser.add_argument("--repeat-invalid", type=int, default=2, metavar="N",
+                        help="retry each invalid run up to N times (default: 2)")
     parser.add_argument("--egl-vendor", choices=("system", "mesa"), default="system")
     parser.add_argument("--jgt-binary", type=Path, default=ROOT / "build/release/apps/shell/jgt-shell")
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--self-test", action="store_true", help="test the fixture and metrics without a compositor")
     args = parser.parse_args()
+    if args.self_test:
+        return args
+    if args.target is None or args.out is None:
+        parser.error("--target and --out are required for benchmark runs")
     if args.runs < 1:
         parser.error("--runs must be positive")
     if not math.isfinite(args.warmup) or args.warmup < 0:
         parser.error("--warmup must be finite and nonnegative")
     if not math.isfinite(args.idle) or args.idle <= 0:
         parser.error("--idle must be finite and positive")
+    if args.repeat_invalid < 0:
+        parser.error("--repeat-invalid must be nonnegative")
+    if args.compositor == "headless-sway" and not args.allow_software:
+        parser.error("headless-sway requires --allow-software")
+    if args.egl_vendor == "mesa" and not Path(MESA_VENDOR).is_file():
+        parser.error(f"--egl-vendor mesa requires {MESA_VENDOR}")
     return args
+
+
+def self_test():
+    assert delta({1: 2, 2: 5}, {1: 6, 3: 4}) == 4
+    assert window_delta([{"cpu": {1: ticks}} for ticks in (2, 5, 9)], "cpu") == 7
+    assert rss_slope([{"elapsed_s": 0, "rss_kib": 100}, {"elapsed_s": 60, "rss_kib": 103}]) == 3
+    switches = interaction_metrics([{"cpu_ms": 4, "frames_rendered": 2, "ipc_reply_ms": 310},
+                                    {"cpu_ms": None, "frames_rendered": None, "ipc_error": "timeout"}], None)
+    assert switches["cpu_ms_per_switch"] == 4
+    assert switches["frames_per_switch"] == 2
+    assert switches["ipc_reply_ms"] == 310 and switches["ipc_errors"] == 1
+    records = [{"target": "jgt", "status": "ok", "startup_ms": value} for value in (10, 30)]
+    invalid = {"run": 2, "sample": 2, "attempt": 1, "target": "jgt", "startup_ms": 500,
+               "status": "invalid-host-locked", "error": "no nested Wayland frame callback for 5 s"}
+    summary = summarize([*records, invalid], {"compositor": "nested-niri", "renderer": "niri",
+                                              "software": None, "egl_vendor": "system",
+                                              "warmup_s": 0, "idle_s": 1})
+    stats = summary["targets"]["jgt"]["metrics"]["startup_ms"]
+    assert stats == {"median": 20, "min": 10, "max": 30, "n": 2}
+    assert summary["invalid_runs"][0]["error"] == invalid["error"]
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch)
+        write_summary(path, summary)
+        assert invalid["status"] in read(path / "summary.md")
+        for name in ("renderD128", "renderD129"):
+            (path / name / "device").mkdir(parents=True)
+        assert render_node(path, path) == (path / "renderD128", None, False)
+        device = path / "renderD129/device"
+        (device / "boot_vga").write_text("1\n")
+        (device / "driver").symlink_to("/sys/bus/pci/drivers/test_driver")
+        assert render_node(path, path) == (path / "renderD129", "test_driver", True)
+    print("PASS statistics, invalid-run summary, and render-node selection")
+    server = FakeNiri()
+    try:
+        test_fake_niri(server)
+    except OSError as error:
+        if error.errno not in (errno.EPERM, errno.EACCES):
+            raise
+        print("SKIP fake niri socketpair is unavailable in this sandbox")
+    else:
+        print("PASS fake niri wire protocol")
+    finally:
+        server.close()
+    return 0
+
+
+def test_fake_niri(server):
+    def request(data):
+        client, peer = socket.socketpair()
+        with client:
+            client.settimeout(0.5)
+            client.sendall(data)
+            server.handle(peer)
+            with client.makefile("rb") as stream:
+                return json.loads(stream.readline())
+
+    assert request(json_line("Version")) == {"Ok": {"Version": "26.04"}}
+    output = request(json_line("Outputs"))["Ok"]["Outputs"][OUTPUT]["logical"]
+    assert (output["width"], output["height"], output["scale"]) == (WIDTH, HEIGHT, 1)
+    assert request(b"{\n") == {"Err": "error parsing request"}
+    client, peer = socket.socketpair()
+    with client, client.makefile("rb") as stream:
+        client.settimeout(0.5)
+        client.sendall(json_line("EventStream"))
+        server.handle(peer)
+        assert json.loads(stream.readline()) == {"Ok": "Handled"}
+        burst = [json.loads(stream.readline()) for _ in range(6)]
+        assert [next(iter(event)) for event in burst] == [
+            "WorkspacesChanged", "WindowsChanged", "KeyboardLayoutsChanged", "OverviewOpenedOrClosed",
+            "ConfigLoaded", "CastsChanged"
+        ]
+        assert [item["output"] for item in burst[0]["WorkspacesChanged"]["workspaces"]] == [OUTPUT, OUTPUT]
+        assert tuple(item["app_id"] for item in burst[1]["WindowsChanged"]["windows"]) == APP_IDS
+        for action, index in (({"FocusWorkspace": {"reference": {"Id": 2}}}, 2),
+                              ({"FocusWindow": {"id": 1}}, 1)):
+            assert request(json_line({"Action": action})) == {"Ok": "Handled"}
+            assert json.loads(stream.readline()) == {"WorkspaceActivated": {"id": index, "focused": True}}
+            assert json.loads(stream.readline()) == {"WindowFocusChanged": {"id": index}}
+        for index in (2, 1) * 10:
+            assert server.switch(index)
+            assert json.loads(stream.readline()) == {"WorkspaceActivated": {"id": index, "focused": True}}
+            assert json.loads(stream.readline()) == {"WindowFocusChanged": {"id": index}}
 
 
 def interrupt(_signum, _frame):
@@ -557,51 +1059,88 @@ def interrupt(_signum, _frame):
 
 def main():
     args = parse_args()
+    if args.self_test:
+        return self_test()
     args.jgt_binary = args.jgt_binary.resolve()
-    commands = ["foot", "niri"] if args.compositor == "nested-niri" else ["foot", "sway", "swaymsg"]
+    commands = ["foot", "niri"] if args.compositor == "nested-niri" else ["sway", "swaymsg"]
     if args.target == "qml":
         commands.append("quickshell")
     elif not args.jgt_binary.is_file() or not os.access(args.jgt_binary, os.X_OK):
         raise SystemExit("jgt-shell is unavailable or not executable. Build release or pass --jgt-binary.")
-    if args.egl_vendor == "mesa" and not MESA.is_file():
-        raise SystemExit("the Mesa EGL vendor manifest is unavailable")
     for command in commands:
         if not shutil.which(command):
             raise SystemExit(f"required program unavailable: {command}")
-    versions = {command: subprocess.check_output([command, "--version"], text=True, timeout=5).strip()
+    env = os.environ.copy()
+    env.pop("__EGL_VENDOR_LIBRARY_FILENAMES", None)
+    env.pop("__EGL_VENDOR_LIBRARY_DIRS", None)
+    versions = {command: subprocess.check_output([command, "--version"], env=env, text=True, timeout=5).strip()
                 for command in commands if command != "swaymsg"}
     if "quickshell" in versions and not re.match(r"quickshell 0\.2\.1\b", versions["quickshell"]):
         raise SystemExit("the QML subset requires Quickshell 0.2.1")
     if "sway" in versions and not re.match(r"sway version 1\.12\b", versions["sway"]):
         raise SystemExit("the headless harness requires sway 1.12")
 
+    node = None
+    settings = {"compositor": args.compositor, "egl_vendor": args.egl_vendor,
+                "compositor_egl_vendor": "mesa" if args.compositor == "headless-gpu" and Path(MESA_VENDOR).is_file() else "system",
+                "warmup_s": args.warmup, "idle_s": args.idle, "requested_runs": args.runs,
+                "repeat_invalid": args.repeat_invalid, "versions": versions,
+                "kernel": platform.release(), "machine": platform.machine(),
+                "clock_ticks_per_second": TICKS,
+                "compositor_config": NIRI_CONFIG if args.compositor == "nested-niri" else SWAY_CONFIG}
+    if args.compositor == "nested-niri":
+        settings.update(renderer="niri", software=None)
+    elif args.compositor == "headless-sway":
+        settings.update(renderer="pixman", software=True, software_reason="headless-sway requested")
+    else:
+        node, driver, boot = render_node()
+        if node is None and not args.allow_software:
+            raise SystemExit("no DRM render node available for headless-gpu; use --allow-software for pixman")
+        settings.update(renderer="gles2" if node else "pixman", software=node is None,
+                        drm_driver=driver, boot_vga_matched=boot)
+        if node is None:
+            settings["software_reason"] = "no DRM render node available"
+
     args.out.mkdir(parents=True, exist_ok=True)
     if any((args.out / name).exists() for name in ("summary.json", "summary.md")) or any(args.out.glob("run-*.json")):
         raise SystemExit("choose a fresh --out directory to preserve previous results")
-    settings = {"compositor": args.compositor, "egl_vendor": args.egl_vendor,
-                "warmup_s": args.warmup, "idle_s": args.idle, "requested_runs": args.runs,
-                "versions": versions, "kernel": platform.release(), "machine": platform.machine(),
-                "clock_ticks_per_second": TICKS,
-                "compositor_config": NIRI_CONFIG if args.compositor == "nested-niri" else SWAY_CONFIG}
     records = []
+    completed = 0
+    interrupted = False
     signal.signal(signal.SIGTERM, interrupt)
-    for index in range(1, args.runs + 1):
-        record = {"target": args.target, "run": index, "settings": settings, "status": "ok",
-                  "exit_code": None, "frame_stats": None}
-        try:
-            run_once(args, record)
-        except KeyboardInterrupt:
-            record.update(status="interrupted", error="interrupted")
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            record.update(status="failed", error=str(error))
-        records.append(record)
-        write_json(args.out / f"run-{index:03d}.json", record)
-        if record["status"] == "interrupted":
-            break
+    try:
+        for sample in range(1, args.runs + 1):
+            for attempt in range(1, args.repeat_invalid + 2):
+                index = len(records) + 1
+                record = {"target": args.target, "run": index, "sample": sample,
+                          "attempt": attempt, "status": "ok", "exit_code": None, "frame_stats": None,
+                          "ready": False, "idle_survived": False, "terminated": False}
+                try:
+                    run_once(args, record, settings, node, args.allow_software and completed == 0)
+                except KeyboardInterrupt:
+                    record.update(status="interrupted", error="interrupted")
+                except HostLocked as error:
+                    record.update(status="invalid-host-locked", error=str(error))
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                    record.update(status="invalid", error=str(error))
+                record["settings"] = settings.copy()
+                records.append(record)
+                write_json(args.out / f"run-{index:03d}.json", record)
+                if record["status"] == "ok":
+                    completed += 1
+                    break
+                if record["status"] == "interrupted":
+                    raise KeyboardInterrupt
+                if record["status"] == "invalid-host-locked" and attempt <= args.repeat_invalid:
+                    deadline = time.monotonic() + 30
+                    while time.monotonic() < deadline and swaylock_running():
+                        time.sleep(0.5)
+    except KeyboardInterrupt:
+        interrupted = True
     write_summary(args.out, summarize(records, settings))
-    if any(run["status"] == "interrupted" for run in records):
+    if interrupted:
         return 130
-    return int(any(run["status"] != "ok" for run in records))
+    return int(completed < args.runs)
 
 
 if __name__ == "__main__":
