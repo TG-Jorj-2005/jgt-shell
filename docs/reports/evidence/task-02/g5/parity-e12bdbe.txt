@@ -1,0 +1,7 @@
+# tests/integration/niri_real/parity_checks.py on release e12bdbe (jgt-shell SHA-256 57744fa4…a01bad), 2026-12-05.
+## fixture fake-niri
+PASS bar, workspace pills, focused app ID, minute clock, running-app dock, solid wallpaper, calendar
+egl_selection {"main_device_driver": "unknown", "policy": "auto", "reason": "feedback-unavailable", "vendor": "system"} renderer llvmpipe (LLVM 23.1.5, 256 bits) frames 20 startup {"first_presentation": {"clock_id": 1, "ns": 83722014374261, "proxy": false, "views": 3}}
+## fixture niri-real
+PASS bar, workspace pills, focused app ID, minute clock, running-app dock, solid wallpaper, calendar
+egl_selection {"main_device_driver": "i915", "policy": "auto", "reason": "mesa-driver", "vendor": "mesa"} renderer Mesa Intel(R) Graphics (RPL-S) frames 24 startup {"first_presentation": {"clock_id": 1, "ns": 83764572469518, "proxy": false, "views": 3}}

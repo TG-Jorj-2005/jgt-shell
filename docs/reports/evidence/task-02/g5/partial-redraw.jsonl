@@ -1,0 +1,6 @@
+{"partial": false, "frames": 88, "full": 87, "partial_frames": 0, "repaired": 1.0, "cpu_p50_us": 297, "cpu_p95_us": 937, "gpu_render_ms": 94.98, "gpu_us_per_switch": 2374.6, "window_s": 11.5}
+{"partial": true, "frames": 87, "full": 6, "partial_frames": 80, "repaired": 0.028, "cpu_p50_us": 318, "cpu_p95_us": 856, "gpu_render_ms": 35.8, "gpu_us_per_switch": 895.0, "window_s": 11.4}
+{"partial": true, "frames": 87, "full": 6, "partial_frames": 80, "repaired": 0.028, "cpu_p50_us": 276, "cpu_p95_us": 762, "gpu_render_ms": 35.45, "gpu_us_per_switch": 886.3, "window_s": 11.5}
+{"partial": false, "frames": 87, "full": 86, "partial_frames": 0, "repaired": 1.0, "cpu_p50_us": 337, "cpu_p95_us": 1805, "gpu_render_ms": 73.78, "gpu_us_per_switch": 1844.4, "window_s": 11.5}
+{"partial": false, "frames": 88, "full": 87, "partial_frames": 0, "repaired": 1.0, "cpu_p50_us": 300, "cpu_p95_us": 738, "gpu_render_ms": 71.72, "gpu_us_per_switch": 1793.1, "window_s": 11.4}
+{"partial": true, "frames": 87, "full": 6, "partial_frames": 80, "repaired": 0.028, "cpu_p50_us": 337, "cpu_p95_us": 739, "gpu_render_ms": 28.25, "gpu_us_per_switch": 706.3, "window_s": 11.5}

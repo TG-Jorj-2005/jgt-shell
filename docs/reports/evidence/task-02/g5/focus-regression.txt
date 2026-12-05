@@ -1,0 +1,6 @@
+# benchmarks/probes/focus_probe.py, release 2ebcfd3, private nested niri 26.04 (niri-real fixture), bar.position=top.
+# The bar mapped with keyboard_interactivity OnDemand (c9cbe60). niri focuses OnDemand layer surfaces on map.
+before shell: windows [('phase3-b-long-focused-app-id', False, 2), ('phase3-a', False, 1), ('phase3-a', True, 1)], focused-window = phase3-a (id 4)
+after shell:  windows [('phase3-b-long-focused-app-id', False, 2), ('phase3-a', False, 1), ('phase3-a', False, 1)], focused-window = None
+layers:       [('jgt-wallpaper', 'Background', 'None'), ('jgt-bar', 'Top', 'OnDemand'), ('jgt-dock', 'Top', 'None')]
+after exit:   focused-window = phase3-a (id 4), restored by niri

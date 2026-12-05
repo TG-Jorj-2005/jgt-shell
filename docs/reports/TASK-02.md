@@ -228,5 +228,214 @@ The orchestration database records 17 Codex calls in write mode since 2026-12-04
 1. **OPEN-5.** Choose the Phase 3 memory gate. Continue reporting RSS against its current budgets. Decide whether PSS and USS govern acceptance, with the relative and absolute thresholds stated explicitly. [ADR-0013](../adr/0013-memory-metrics.md)
 2. **ADR-0006.** Confirm the interim SVG default and authorize the peak-PSS, mixed-workload cancellation and dependency evidence needed for a final choice. [SVG spike](#svg-spike-and-adr-0006)
 3. **ADR-0020.** Decide whether to reopen a Lite CPU raster prototype if RSS remains gating or the applicable Lite PSS target is missed. [ADR-0020](../adr/0020-cpu-raster-backend.md)
-4. **GLVND test-harness exception.** Accept it as written in ADR-0016, or ask for another approach. AGENTS.md is unchanged until you decide. [ADR-0016](../adr/0016-gpu-selection.md#test-harness-exception-pending-owner-acceptance-2026-12-05)
+4. **GLVND test-harness exception.** Accept it as written in ADR-0016, or ask for another approach. AGENTS.md is unchanged until you decide. [ADR-0016](../adr/0016-gpu-selection.md#test-harness-exception-accepted-by-the-owner-with-conditions-2026-12-05)
 5. **Task 3.** The audit's verdict is **CONDITIONAL GO** for a Task 3 scoped to Phase 2 closure and Phase 3 preparation, and **NO-GO** for Phase 3 exit, services or migration. Review the blockers and authorize the next bounded scope, including Studio/gallery if you want it. Full migration still requires the separate Phase 3 go/no-go. [Audit](evidence/task-02/AUDIT.md#recommendation), [Phase gates](../../ROADMAP.md#phase-gates)
+
+## Addendum: Task 2 gate closure (Task 3 stage G, 2026-12-05)
+
+This addendum records the gate-closure work that the owner authorized on 2026-12-05 ([Task 3 plan](../tasks/TASK-03-PLAN.md), stage G). The sections above remain the Task 2 record at `1f4cda7`.
+
+### Owner decisions applied
+
+| Decision | Result | Record |
+|---|---|---|
+| OPEN-5, Phase 3 memory gate | Option C, adopted after Codex confirmed it independently (package G0) with one change: anonymous PSS instead of total PSS. The gate is: median JGT `Pss_Anon` ≤ 50% of the QML subset per like-for-like EGL pair, and JGT private memory excluding clean file pages ≤ 30 MiB. RSS stays reported and non-gating. | [ADR-0013](../adr/0013-memory-metrics.md), [ROADMAP](../../ROADMAP.md#phase-gates) |
+| SVG backend | librsvg retained. LunaSVG + PlutoVG remain a possible future alternative. | [ADR-0006](../adr/0006-images-and-svg.md) |
+| ADR-0020, CPU raster | Deferred. The memory gate passes without it. | [ADR-0020](../adr/0020-cpu-raster-backend.md) |
+| GLVND harness exception | Accepted on four conditions, each with its evidence. Product runs use no injection. | [ADR-0016](../adr/0016-gpu-selection.md#test-harness-exception-accepted-by-the-owner-with-conditions-2026-12-05) |
+| Licence (OPEN-2) | MIT. The approval was given on 2026-12-04; ADR-0015 and AGENTS.md now say so. | [ADR-0015](../adr/0015-licence.md) |
+
+### Work packages
+
+| Package | Commit | Content |
+|---|---|---|
+| G2 | `745d5b8` | Redaction at every log sink, niri metadata retry, config contracts, GPU recovery, bounded worker shutdown |
+| G4 | `7874a0f` | Phase 3 harness: ABBA matrix, `product` policy, gate evaluator, Tier 2 real-niri fixture, ported parity checks |
+| G1a | `c9cbe60` | Nested rounded clips, fractional-scale input, renderer boundary check |
+| G3a | `cf04368` | `graphics.eglVendor = auto`, `malloc_trim` after bursts, wallpaper release counters |
+| G3b | `15369af` | Buffer-age partial redraw behind `render.partialRedraw`, with precise swap damage |
+| G1b | `d2bfc46`, `2ebcfd3` | Unicode corpus, golden images, image-ledger pressure without `wp_viewporter` |
+| Fixes | `bccc2bc`, `d0a9860`, `3db526e`, `e703ba9`, `0b19cae`, `4dada0d`, `bde0b22` | journald isolation, shutdown after a detached worker, settled idle counter, release warnings, benchmark keys |
+| Keyboard focus | `09c5a62`, `95ed244` | The bar never takes keyboard focus implicitly. An explicit, bounded bar keyboard mode, and the stale-leave fix |
+| Sanitizers | `03b39d2`, `dec220b`, `a781ede` | Allocation-count test excluded from sanitizer builds. TSan suppresses data races with a libgallium frame, and TSan builds read every texture-upload byte in instrumented code |
+| Gate review fixes | `b77bd91` | Cold-start eviction verified with `mincore`; `bar.focus` rate limit and no renewal; wire-level `damage_buffer` check |
+| Allocator | `f55fb3c` | Fixed glibc mmap threshold: an image-wallpaper reconfigure no longer keeps 8 MiB of free heap |
+| Hygiene | `3b2d4cb` | Python bytecode is no longer tracked; it dirtied the tree that the benchmark provenance check inspects |
+| Gate review 2 fixes | `e12bdbe` | Startup measured to first presentation; `bar.focus` sessions bounded across output switches, with a 30 s cooldown after an unattended timeout; feedback on retained-shm commits; parser object lifetimes |
+
+### Final gate matrix (MEASURED, `e12bdbe`)
+
+Command: `benchmarks/run_all.sh --compositor headless-niri --egl-pair product-mesa build/bench/g5-gate2-product-mesa`. It ran from 19:55 to 20:11 UTC on 2026-12-05, with nothing else built or tested at the same time. [Summary](evidence/task-02/g5/gate-product-mesa-summary.md)
+
+- **Build and provenance.** A fresh configure and a `--clean-first` release build succeeded with 0 warnings. Git HEAD was `e12bdbe2`, not dirty. JGT SHA-256 `57744fa4…a01bad`, Quickshell SHA-256 `f73998c2…9688`. Both were recorded and re-checked during the matrix.
+- **Environment.** A private headless Sway hosts niri 26.04 as a winit client, never `--session`. Rendering uses GLES2 on the boot-VGA Intel RPL-S (i915, Mesa 26.2.8). The output is 1920×1080 at scale 1, with the Lite profile. Each target ran 6 times in interleaved ABBA blocks, with 10 s warmup and 60 s idle.
+- **Graphics identity (VERIFIED, per run).** JGT used the `product` policy with no injection and selected `auto → i915 → mesa` (EGL vendor "Mesa Project" 1.5, renderer "Mesa Intel(R) Graphics (RPL-S)", OpenGL ES 3.2). The QML fixture was pinned to Mesa under the ADR-0016 exception: the same renderer, OpenGL 4.6 Compatibility Profile.
+- **dGPU.** It was `suspended` before and after, and `runtime_active_time` stayed at 541019 ms. All 12 runs were accepted at the first attempt.
+- **Cold start (VERIFIED).** Before each cold run, the JGT executable's 1.8 MiB of page cache was advised out, and `mincore` confirmed 0 resident bytes in 6 of 6 runs. The 130 system libraries that the live desktop also maps stay cached, as they would at any session login.
+
+| Metric (main process, median of 6, min–max) | JGT product | QML Mesa |
+|---|---:|---:|
+| Pss_Anon (MiB) | 20.16 (20.12–20.25) | 42.97 (42.23–43.57) |
+| Private excluding clean file (MiB) | 20.17 | 43.25 |
+| PSS / USS (MiB) | 33.2 / 22.7 | 86.4 / 65.6 |
+| RSS (MiB) | 80.4 | 151.2 |
+| Shell plus niri, Pss_Anon (MiB) | 55.1 | 77.9 |
+| Threads / FDs | 8 / 19 | 22 / 35 |
+| Cold start: exec to first presentation (ms) | 111.0 (106.0–119.5) | — |
+| Cold start: exec to READY (ms) | 97.4 (92.3–105.2) | — |
+| Warm start: exec to first presentation (ms) | 106.1 (100.8–160.3) | — |
+| Startup: exec to READY (ms) | 92.1 | 227.0 |
+| Idle CPU (% of one CPU) / context switches per second | 0 / 0.22 | 0.017 / 0.71 |
+| CPU per workspace switch (ms) | 2.5 | 5.0 |
+| Frames in the settled window | 0 in 6 of 6 runs | — |
+
+QML has no first-presentation figure, because the Quickshell fixture exposes no shell IPC. `gate.py`: **PASS**.
+- Pss_Anon ratio: 46.91% (limit 50%).
+- JGT private memory: 20.2 MiB (limit 30 MiB).
+- Cold start to first presentation: 111.0 ms (limit 500 ms).
+- RSS budgets missed: Lite idle (45 MiB), Lite interactive (80 MiB), Balanced idle and Ultra idle. They are non-gating and shown. An intermediate gate matrix at `3b2d4cb` gave 47.31%. [Summary](evidence/task-02/g5/gate-3b2d4cb-product-mesa-summary.md)
+
+### Pre-review release matrix (MEASURED, `95ed244`)
+
+Command: `benchmarks/run_all.sh --compositor headless-niri --egl-pair product-mesa build/bench/g5-final-product-mesa`. The run lasted from 18:25 to 18:40 UTC on 2026-12-05. Nothing else was built or tested during it. [Summary](evidence/task-02/g5/prereview-product-mesa-summary.md)
+
+- **Build and provenance.** A fresh configure and a `--clean-first` release build succeeded with 0 warnings. Git HEAD was `95ed2441`, not dirty. The JGT binary SHA-256 is `f6525e8c…a01ff` and the Quickshell SHA-256 is `f73998c2…9688`; both were recorded and re-checked during the matrix.
+- **Environment.** A private headless Sway hosts niri 26.04 as a winit client, never `--session`. Rendering uses GLES2 on the boot-VGA Intel RPL-S (i915, Mesa 26.2.8). The output is 1920×1080 at scale 1, with the Lite profile. Each target ran 6 times, interleaved ABBA, with 10 s warmup and 60 s idle.
+- **Graphics identity (VERIFIED, per run).** JGT ran with the `product` policy and no injection. It selected `auto → i915 → mesa` (reason `mesa-driver`): EGL vendor "Mesa Project" 1.5, renderer "Mesa Intel(R) Graphics (RPL-S)", OpenGL ES 3.2 Mesa 26.2.8. The QML fixture was pinned to Mesa under the accepted ADR-0016 exception: renderer "Mesa Intel(R) Graphics (RPL-S)", OpenGL 4.6 Compatibility Profile.
+- **dGPU.** It was `suspended` before and after the pair, and `runtime_active_time` stayed at 541019 ms, so it never woke. All 12 runs were accepted at their first attempt.
+
+| Metric (main process, median of 6) | JGT product | QML Mesa |
+|---|---:|---:|
+| Pss_Anon (MiB) | 20.43 | 42.45 |
+| Private excluding clean file (MiB) | 20.45 | 42.72 |
+| PSS (MiB) | 31.3 | 84.2 |
+| USS (MiB) | 22.9 | 67.1 |
+| RSS (MiB) | 81.0 | 151.1 |
+| Shell plus niri, Pss_Anon (MiB) | 56.6 | 78.6 |
+| Threads / FDs | 8 / 19 | 22 / 35 |
+| Startup to ready (ms) | 98.4 (94.9–149.3) | 234.9 (211.2–273.1) |
+| Fresh-XDG start, page cache not evicted (ms) | 93.6 (80.9–99.6) | — |
+| Idle CPU (% of one CPU) | 0.017 | 0.017 |
+| Idle context switches/s | 0.20 | 0.70 |
+| CPU per workspace switch (ms) | 2.0 | 5.25 |
+| Frames in the settled window | 0 in 6 of 6 runs | — |
+
+`gate.py`: **PASS**.
+- The Pss_Anon ratio is 48.13% (limit 50%), and JGT private memory is 20.4 MiB (limit 30 MiB).
+- The RSS budgets for Lite idle (45 MiB), Lite interactive (80 MiB), Balanced idle and Ultra idle are missed. They are shown as non-gating.
+- Earlier matrices agree: 48.03% at `2ebcfd3` and 48.13% at `bde0b22`.
+
+**Superseded matrices.**
+- `2ebcfd3` (`build/bench/g5-product-mesa`, 48.03%) is archived as earlier evidence only. Its JGT sample 5 needed a third attempt after host dGPU activity.
+- The preliminary `bde0b22` matrix gave 48.13%.
+
+**Context pair.** The `product-system` matrix at `95ed244` compares the same JGT with the QML subset under the system's default vendor order. `gate.py` correctly rejects it as gate evidence: JGT selected Mesa while the QML shell used the system order. For context, the Pss_Anon ratio is 41.39% (JGT 20.41 MiB, QML 49.32 MiB). The QML shell's RSS is 191.1 MiB, because its default order loads the NVIDIA EGL libraries. The dGPU stayed suspended, and both pairs reproduced the JGT binary digest `f6525e8c…`. [Summary](evidence/task-02/g5/final-product-system-summary.md)
+
+### Remaining memory overhead (MEASURED, `95ed244`, smaps categories of JGT run 1)
+
+- **RSS** is about 81 MiB. The shared Mesa driver accounts for 39.1 MiB of it, but only 9.5 MiB of PSS. Mapped files account for most of the rest: fonts 7.4, C/C++ runtime 4.3, GLib 2.1 and the executable 1.4 MiB. Those file pages are shared with other clients of the same libraries. So this subset on this stack cannot meet the Lite RSS budget (45 MiB) while it links the GLES driver. ADR-0020 (CPU raster) remains the documented path if RSS ever becomes gating.
+- **Anonymous memory** is about 20.4 MiB, of which the heap is 15.7 MiB. `mallinfo2` reports 12.2 MB in use. The archived Massif profile attributes about 10.9 MiB of live heap to Mesa: 6.8 MiB from compiling the GLSL program, plus context creation and driver threads. JGT's own heap is about 0.85 MiB.
+- **The shader cache matters.** With a warm Mesa shader cache, the normal production case, JGT's Pss_Anon falls from 20.67 to 18.72 MiB (−1.95 MiB) (`benchmarks/probes/shader_cache_probe.py`, [raw](evidence/task-02/g5/shader-cache.txt)). The gate matrix measures the cold-cache case.
+- **Surfaces.** The glyph atlas and the GPU textures are 256 KiB each. The solid wallpaper is a 4-byte 1×1 buffer, and the image ledger holds 4 bytes.
+
+### Partial redraw evaluation
+
+Pixel equality holds on llvmpipe and Intel. In real niri, GPU render-engine time fell by about 52% (median 73.8 → 35.5 ms over 40 switches), with no measurable CPU change. The default stays off. Still OPEN before it can default on: mixed 60/144 Hz pixel equality, frame-time and missed-presentation distributions with and without damage tracking, power, and AMD and NVIDIA drivers. Phase 3 asks only for the evaluation, so these do not block the gate. [ADR-0004](../adr/0004-renderer.md#implementation-status-phase-3-2026-12-05)
+
+### Correctness evidence at the final revision (VERIFIED, `e12bdbe`)
+
+| Suite | Result | Notes |
+|---|---|---|
+| Debug, GCC 16 | 148/148 | `ctest --test-dir build/debug`, 0 warnings |
+| Clang | 148/148 | 0 warnings |
+| ASan + UBSan, `detect_leaks=1` | 137/137 at `f55fb3c`, 139/139 at `e12bdbe` | Includes `shell_e2e_asan_ubsan`. The LunaSVG branch of one SVG test is skipped, because sanitizer builds compile only librsvg |
+| TSan | 137/137 | Same LunaSVG skip; the allocator test is skipped under sanitizer allocators. The preset excludes the `longjmp` decoder test, as documented in `tests/sanitizers/tsan.supp` |
+| Release, fresh configure and `--clean-first` | 0 warnings | Built by `run_all.sh` for the final matrix |
+| Ported checks, `parity_checks.py` | PASS, PASS | Release `e12bdbe` (SHA-256 `57744fa4…`) on fake niri and on real nested niri 26.04. [Raw](evidence/task-02/g5/parity-e12bdbe.txt) |
+
+Sanitizer changes, each reviewed against the rule that tests are never weakened:
+
+- `03b39d2`. `jgt_gles_allocation_tests` replaces the global `operator new` to count heap allocations per frame. That conflicts with the sanitizer runtimes, and TSan's static runtime defines `operator new` itself, so the test is built only without sanitizers. It still runs in the debug, Clang and release builds.
+- `dec220b`. TSan reported a data race inside Mesa's Gallium driver: memory allocated on its shader-compiler thread and freed on the main thread, with every frame inside `libgallium` or libc. The suppression is `race:libgallium`, so only data-race reports with a libgallium frame are hidden. An earlier `called_from_lib:libgallium` hid the driver's mutexes and produced false lock-order inversions, so it was rejected.
+
+### Keyboard-focus regression found by the ported checks
+
+- **Found.** On real nested niri 26.04 (Tier 2), `parity_checks.py` failed at `2ebcfd3`. `c9cbe60` had mapped the bar with layer-shell keyboard interactivity `OnDemand`, and niri gives keyboard focus to an `OnDemand` layer surface when it maps. Starting the shell therefore took keyboard focus from the user's active window. Sway does not do this, so the Tier 1 suite missed it. [Probe output](evidence/task-02/g5/focus-regression.txt)
+- **Fixed in `09c5a62`.** The bar maps with `None`. Keyboard navigation is an explicit mode, requested with `jgtctl bar focus [OUTPUT]` (IPC `bar.focus`, an Action-class method with strict parameters and the new code `JGT-IPC-006`). The mode commits `Exclusive` on one bar. Escape, activation, keyboard leave, an outside press, output removal or 10 s without key input releases it. `parity_checks.py` now asserts that niri's focused window is unchanged right after READY.
+- **Follow-up in `95ed244`.** Under load, the Clang build failed `shell_e2e_fractional`. A release commits `None`, and the compositor sends `wl_keyboard.leave` afterwards. When `bar.focus` selected the same bar before the shell read that leave, the stale leave ended the new session. The shell now honours a leave or key only after the new session's keyboard enter. The E2E repeats the release-and-refocus cycle six times. Without the fix it failed in 3 of 3 loaded runs; with it, it passed 5 of 5.
+
+### Independent gate review and resolutions
+
+The lead asked Codex for a read-only review of the draft gate at `95ed244` (task `8d3410b8`, 172 s, 1.10M input tokens, 109k uncached). It recommended **HOLD** for both phases. Each finding and its resolution:
+
+| Finding | Severity | Resolution | Evidence |
+|---|---|---|---|
+| The cold-start figure was not cold. Any non-dumpable same-UID process (user systemd, sd-pam, fusermount3, the benchmark's sway) made `cold_eviction` skip every file, so `evicted` was empty in all runs | High | `b77bd91`: unreadable processes no longer block. Files not mapped by a readable same-UID process are advised `DONTNEED`, and `mincore` verifies their residency. The label says cold only when the JGT binary has 0 resident bytes | Bench self-tests; the final matrix below |
+| `bar.focus` had no action rate limit, and a same-UID client could renew the 10 s session indefinitely | High | `b77bd91`: a renewal on the active bar no longer re-arms the idle timer. New or switched sessions use a token bucket (burst 8, one per 2 s), and over-limit requests get `JGT-IPC-002`. Residual risk: a same-UID client already controls the compositor through niri IPC | E2E renewal and rate-limit checks, plus the mutants (burst 100; re-arm) |
+| `damage_buffer` was checked only as the shell reported it, not on the wire | Medium | `b77bd91`: the fractional E2E traces the shell's Wayland requests with `WAYLAND_DEBUG=client` and checks each bar's `wl_surface.damage_buffer` at scale 1 and 1.5 | Mutant: EGL damage 1 px narrow → `[0, 0, 1279, 40]` |
+| `race:libgallium` also hides races where one stack passes through Mesa | Medium | Narrowing to the allocating frame failed: the shader thread also writes through `realloc`. TSan never saw Mesa's own copy loops anyway. `a781ede` reads every upload byte in instrumented code in TSan builds, so a JGT race on an upload buffer is reported with JGT-only stacks | `__tsan_read1` in the TSan object; TSan 135/135 |
+| A-1 was not observed for a full-size buffer, with both processes and a reconfigure | Medium | Observed with `wallpaper_release_probe.py`: niri 26.04 releases a buffer only when it is replaced. The probe also found 8 MiB of free heap kept after each reconfigure, fixed in `f55fb3c` | [A-1 raw](evidence/task-02/g5/a1-wallpaper-release.txt), [ADR-0014](../adr/0014-wallpaper-path.md#verification), unit-test mutant |
+| ADR-0016 omitted the nested-niri pin and overstated CTest stripping | Medium | ADR-0016 now lists every harness case precisely. The physical fallback is OPEN (OPEN-6) | [ADR-0016](../adr/0016-gpu-selection.md) |
+| The keyboard release paths were overstated; partial-redraw items were open | Medium | The text now names the covered paths. Leave and output removal are covered by review only. The open partial-redraw items are listed; the flag stays off | This addendum |
+| Addendum accuracy: superseded matrix, shader-cache units, RSS scope, placeholders | Medium | Corrected | This addendum |
+
+A second read-only review (task `67dbe22e`, 171 s, 851k input tokens, 118k uncached) confirmed these resolutions:
+- verified cold eviction;
+- wire damage;
+- A-1 and the allocator fix;
+- the ADR-0016 corrections.
+
+It recommended HOLD on four remaining points, now resolved:
+
+| Finding | Severity | Resolution | Evidence |
+|---|---|---|---|
+| An output switch restarted the 10 s deadline, so alternating bars kept `Exclusive` focus without user input | High | `e12bdbe`: a session has an absolute deadline that same-bar requests and switches keep; only real key input extends it. An unattended timeout starts a 30 s cooldown (`JGT-IPC-002`, `bar_focus_cooldown_ms`). Through `bar.focus` alone, a same-UID client gets at most 10 s of focus, then must wait 30 s | Mutants (switch resets the deadline; no cooldown) both fail |
+| The startup criterion's endpoint is first presentation (PERFORMANCE.md), not READY | Medium | `e12bdbe`: the shell publishes the latest first `wp_presentation` sample of all initial surfaces. The bench derives exec-to-first-presentation on CLOCK_MONOTONIC. `gate.py` checks it against 500 ms only for a verified cold run without a proxy. A related defect was fixed: retained-shm commits requested no feedback, so a static wallpaper could never report a presentation | Fractional E2E startup check 1/3 → 5/5; final matrix below |
+| The TSan suppression still hides mixed stacks, and the instrumented read cannot catch a write that lands during the driver call | Medium | Accepted residual risk. TSan cannot observe Mesa's own copy loops, so no suppression change restores that coverage. Upload buffers reach the main thread through the instrumented event-loop handoff, which TSan does see | `tests/sanitizers/tsan.supp` |
+| ADR-0004 and ADR-0014 verification items were neither done nor deferred | Medium | Each is now marked done, not applicable or explicitly deferred, with a reason | ADR-0004, ADR-0014 |
+
+
+### Gate verdicts
+
+Phase 2, JGT Engine ([ROADMAP](../../ROADMAP.md#phase-gates)):
+
+| Exit criterion | Evidence at `e12bdbe` | Verdict |
+|---|---|---|
+| The demonstrator passes layout, pointer, focus and keyboard checks at fractional scale and on several outputs | `shell_e2e_fractional`: two outputs at scale 1 and 1.5, wire-level `damage_buffer` checks, pointer activation, Tab and Enter navigation, and the release paths through activation, Escape, an outside press and the idle timeout, plus the refocus race. The keyboard-leave and output-removal release paths are covered by code review only. Unit tests: "Engine keeps layout pointer and keyboard focus separate across mixed-scale outputs", "Engine layout and input use logical edges at Wayland fractional scales", "Engine focus traversal wraps and skips disabled or hidden subtrees" | PASS (VERIFIED) |
+| The Unicode corpus covers Latin, Romanian diacritics, CJK, Arabic RTL and emoji ZWJ | `tests/text_corpus.hpp`. The "Engine shapes …" unit tests per script, `gles_golden_text_100`, `gles_golden_text_150` and `shell_e2e_unicode` | PASS (VERIFIED) |
+| Golden images cover the full-repaint path with correct `damage_buffer` regions | `gles_golden_geometry_100/150` and `gles_golden_text_100/150`. "GLES damage rounds outward and uses the buffer's lower-left origin". `shell_e2e_fractional` checks the `wl_surface.damage_buffer` requests sent for both bars, in buffer pixels at 1× and 1.5×. A mutant 1 px narrow fails | PASS (VERIFIED) |
+| The SVG spike selects a backend with recorded measurements | [ADR-0006](../adr/0006-images-and-svg.md): librsvg, measured in the spike; the owner confirmed it on 2026-12-05. LunaSVG + PlutoVG stays a build-time alternative | PASS (VERIFIED) |
+| No GL type appears outside the renderer module | `renderer_api_boundary` | PASS (VERIFIED) |
+| Texture, atlas and ledger limits hold | The TextureCache and glyph-atlas budget tests, and `shell_e2e_ledger_pressure` (several outputs, no viewporter) | PASS (VERIFIED) |
+| The settled idle frame counter does not increase | `assert_settled_idle` in the lifecycle and fractional E2E modes, and the matrix's settled window below | PASS (VERIFIED) |
+
+**Phase 2: PASS.**
+
+Phase 3, Proof of Performance ([ROADMAP](../../ROADMAP.md#phase-gates), [ADR-0013](../adr/0013-memory-metrics.md)). All four hard criteria must hold:
+
+| Exit criterion | Evidence at `e12bdbe` | Verdict |
+|---|---|---|
+| Memory: median JGT `Pss_Anon` ≤ 50% of the QML subset per like-for-like EGL pair | `gate.py` on `product-mesa`: 46.91% (JGT 20.16 MiB, QML 42.97 MiB) | PASS (MEASURED) |
+| Memory: JGT private excluding clean file ≤ 30 MiB | 20.17 MiB | PASS (MEASURED) |
+| Zero idle frames after settling | 0 frames in the settled window in 6 of 6 runs; `assert_settled_idle` in Tier 1 | PASS (MEASURED) |
+| Cold startup < 500 ms on the reference hardware | Exec to first presentation, page cache of the JGT binary evicted and verified with `mincore` in 6 of 6 runs: median 111.0 ms (106.0–119.5). Exec to READY: 97.4 ms | PASS (MEASURED) |
+| Zero correctness regressions against the ported checks | `parity_checks.py` PASS on fake niri and on real nested niri 26.04, release `e12bdbe`. One regression was found and fixed (keyboard focus, `09c5a62`) | PASS (VERIFIED) |
+
+Phase 3 scope items:
+
+| Scope item | Result |
+|---|---|
+| Equivalent bar, dock and wallpaper subsets compared | ABBA matrix, 6 runs per target. The RSS budgets are reported with misses shown (Lite idle 45 MiB missed at 80.4 MiB) |
+| A-1, wallpaper buffer release | Observed false on niri 26.04. The allocator retention it exposed is fixed (`f55fb3c`) |
+| `render.partialRedraw` evaluation | Pixel-equal on llvmpipe and Intel, GPU render time −52%. The default stays off, and the remaining default-on checks are deferred (ADR-0004) |
+| `graphics.eglVendor` guarded `auto` | Selects Mesa on the i915 boot-VGA node without injection. The dGPU stayed suspended for the entire final matrix. Other hardware is OPEN-6 |
+| ADR-0020 decision | Deferred: the memory criterion passes without a CPU raster backend |
+
+**Phase 3: GO** on the engineering gate. All four hard criteria are MEASURED or VERIFIED at the final revision, and two independent reviews have been resolved. Open items that do not block the gate:
+- OPEN-6: AMD, NVIDIA-primary and other hybrid hardware are untested.
+- Partial redraw: the default-on checks (ADR-0004).
+- ADR-0014: compositor restart, deferred to Phase 9.
+- The TSan residual risk for driver-side reads.
+- OPEN-8, OPEN-9 and OPEN-10 (`pipewire-devel`).
+
+Per AGENTS.md, a passed engineering gate grants no deployment, publication or live-desktop authorization. Full migration still needs the separate Phase 3 go/no-go review by the owner. Task 3 proceeds under the owner's 2026-12-05 authorization.

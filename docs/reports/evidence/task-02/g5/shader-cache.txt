@@ -1,0 +1,6 @@
+# benchmarks/probes/shader_cache_probe.py, release 2ebcfd3, private nested niri 26.04, Intel RPL-S, Lite, eglVendor auto (Mesa).
+# Three consecutive starts sharing the fixture's private XDG_CACHE_HOME; smaps_rollup sampled 40 s after start.
+start label   rss_kib pss_kib pss_anon_kib anon_kib private_dirty_kib cache_bytes
+    1 cold      83180   32115        21168    21168             21176 2256681->2271927
+    2 warm      80172   29838        19168    19168             19176 2271927->2271927
+    3 warm      80144   29761        19164    19164             19172 2271927->2271927

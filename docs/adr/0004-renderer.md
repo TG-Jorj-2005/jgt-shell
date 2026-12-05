@@ -51,8 +51,8 @@ Damage tracking can reduce GPU work. Buffer age and scale changes add correctnes
 
 - Phase 1 gate. Exercise EGL initialisation, surface teardown and software admission in isolated environments.
 - Phase 2 gate. Full repaint only. Require zero frames after settling, and correct `damage_buffer` regions.
-- Phase 3 gate. Compare partial and full redraw pixels through resize, scale change, buffer age 0 or unknown, clipping, animation and mixed 60/144 Hz outputs before `render.partialRedraw` can default on.
-- Phase 3 gate. Measure frame-time distributions and missed presentations with and without damage tracking.
+- Before `render.partialRedraw` can default on, compare partial and full redraw pixels through resize, scale change, buffer age 0 or unknown, clipping, animation and mixed 60/144 Hz outputs. These were Phase 3 gate items. The owner-approved Phase 3 exit (ROADMAP) asks only that partial redraw be evaluated behind the flag, so they were deferred on 2026-12-05 to the default-on decision. The flag stays off. Done so far: buffer age 0, unknown and resize on llvmpipe and Intel (`gles_partial_redraw`, `gles_partial_redraw_hw`).
+- Before the default-on decision, likewise deferred on 2026-12-05: measure frame-time distributions and missed presentations with and without damage tracking. The partial-redraw probe measured only GPU render-engine time and CPU per frame.
 
 ## Implementation status (Phase 3, 2026-12-05)
 
@@ -73,11 +73,15 @@ Pixel equality is verified:
 - Unit tests cover ages 0 to 5, history overflow and fractional-scale rounding.
 - Resize and scale change are covered by the full-repaint rule (unit-tested) and the E2E damage assertion at 1.5x.
 
-Not yet measured:
-- GPU time, power or frame-time benefit;
-- mixed 60/144 Hz outputs.
+Benefit (MEASURED 2026-12-05, `benchmarks/probes/partial_probe.py`; raw output in `docs/reports/evidence/task-02/g5/partial-redraw.jsonl`):
+- Environment: release `2ebcfd3`, private nested niri 26.04, Intel RPL-S (i915, Mesa 26.2.8), Lite profile. The workload is 40 niri workspace switches 250 ms apart. Six runs in ABBA order: off, on, on, off, off, on.
+- With the option on, 80 of 87 frames were partial, and the last repaired area was 2.8% of the buffer.
+- DRM render-engine time over the 40 switches (fdinfo `drm-engine-render`): 71.7–95.0 ms off (median 73.8) and 28.3–35.8 ms on (median 35.5), about −52%.
+- Frame CPU p50 did not change measurably: 297–337 µs off and 276–337 µs on. The CPU builds the same draw list, and the saving is in GPU fill.
 
-The option therefore remains opt-in, as the Decision section requires.
+Not yet measured: power, AMD and NVIDIA drivers, and mixed 60/144 Hz outputs.
+
+Both conditions for enabling it are now met on Intel: pixel equivalence and a measured benefit. The default stays off until the Phase 3 go/no-go review decides, because buffer-age behaviour on other drivers is unverified (Phase 10). Recommendation: enable by default after an AMD or NVIDIA equality run, or enable it for Mesa drivers only.
 
 ## Review (v2, 2026-12-04)
 
