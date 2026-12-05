@@ -1,6 +1,6 @@
 # Testing JGT Shell
 
-**Status:** draft for review. No JGT code and no JGT tests exist yet. Everything below is the plan; the archived QML results are the only test evidence ([ADR-0019](docs/adr/0019-build-and-test.md)).
+The main sections describe the Task 1 test plan and archived QML baseline. Task 2 added native unit and integration suites, with the commands below and results in the [Task 2 report](docs/reports/TASK-02.md). [ADR-0019](docs/adr/0019-build-and-test.md)
 
 ## Strategy
 
@@ -122,3 +122,19 @@ Sway 1.12 with `swaymsg`, and private Unix sockets. Software-rendering cases
 use the Mesa glvnd vendor file. CTest reports exit 77 as skipped.
 
 Evidence comes from [ADR-0009](docs/adr/0009-compositor-adapter.md), [ADR-0013](docs/adr/0013-memory-metrics.md) and [ADR-0019](docs/adr/0019-build-and-test.md), `DECISIONS.md` §§1, 5, `source-00.md` §20, the QML test sources and the three archived logs under `docs/phase4-task6-evidence/` in the QML repository.
+
+### Task 2 full suites
+
+```sh
+cmake --preset debug && cmake --build --preset debug
+ctest --preset debug --output-on-failure
+cmake --preset debug-clang && cmake --build --preset debug-clang
+ctest --preset debug-clang --output-on-failure
+cmake --preset asan-ubsan -DJGT_ENABLE_ASAN_UBSAN_E2E=ON
+cmake --build --preset asan-ubsan
+ASAN_OPTIONS=detect_leaks=1 ctest --preset asan-ubsan --output-on-failure
+cmake --preset tsan && cmake --build --preset tsan
+ctest --preset tsan --output-on-failure
+```
+
+The final runs used private Unix sockets for IPC, fake niri and headless Sway. TSan suppressions cover calls from uninstrumented libraries. Its presets exclude the decoder test that exercises the libpng/libjpeg `longjmp` path. Automated compositor evidence is Tier 1. [TSan suppressions](tests/sanitizers/tsan.supp), [Recorded results](docs/reports/evidence/task-02/ORCHESTRATION.md)

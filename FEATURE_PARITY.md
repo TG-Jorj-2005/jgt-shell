@@ -2,13 +2,28 @@
 
 ## Evidence and release gates
 
-The functional reference is `~/.config/quickshell/niri-monochrome`, `master` at `09596f3`. References below are relative to that checkout and use working-tree line numbers. Game-focus behavior comes from five uncommitted modified files (+24/−6) and is identified as unmerged user work. Native behavior, command names, and phase assignments below are proposed. **Status:** draft for review; no native test exists yet. The QML results are archived (207 regression and IPC passes, 24 PipeWire passes) and were not re-run in Task 1, because a rerun would start a second shell on the live session.
+The functional reference is `~/.config/quickshell/niri-monochrome`, `master` at `09596f3`. References below are relative to that checkout and use working-tree line numbers. Game-focus behavior comes from five uncommitted modified files (+24/−6) and is identified as unmerged user work. Native acceptance tests, command names, and phase assignments in the parity matrix are proposed. The QML results are archived (207 regression and IPC passes, 24 PipeWire passes) and were not re-run in Task 1, because a rerun would start a second shell on the live session.
 
 Requirements apply in the order `source-03.md` → `source-02.md` → `source-01.md` → `source-00.md`, with the lead decisions applied. P0 gates essential behavior or safe migration, P1 gates complete-release parity, and P2 covers enhancements and separately gated work. Phase numbers follow `source-00.md` §24. Phase 3 is the performance review gate before full migration.
 
-**QML evidence.** `A(name)` means an archived `selftest-<name>.qml` pass for the behavior stated, recorded in `docs/phase4-task6-evidence/deployed-validate.log` or, for `niri`, `deployed-ipc.log`. `PW(n)` identifies the numbered pass in `pipewire.log`. `U` means source-reviewed and runtime-unverified for this matrix. A test covering a model or fixture is labeled as such. Native status is **planned** for every row.
+**QML evidence.** `A(name)` means an archived `selftest-<name>.qml` pass for the behavior stated, recorded in `docs/phase4-task6-evidence/deployed-validate.log` or, for `niri`, `deployed-ipc.log`. `PW(n)` identifies the numbered pass in `pipewire.log`. `U` means source-reviewed and runtime-unverified for this matrix. A test covering a model or fixture is labeled as such. The parity matrix retains the planned acceptance checks.
 
 **Native acceptance environments.** `H` means an isolated XDG tree, headless Wayland, a private D-Bus session, and fixtures as needed. `F` means `H` with a fake niri Unix socket and action recorder. `N` means the Tier 2 release gate: a real niri, nested as a window without `--session` or in a VM (needed for mixed-scale outputs), never the live session; these tests carry the `niri-real` label ([ADR-0019](docs/adr/0019-build-and-test.md)). `H` and `F` are Tier 1 and run on every change. `P` means `H` with private PipeWire, virtual sinks, and known PCM. `L` means a separately authorized manual lock check in a disposable session. Session actions in `H`/`F` use stubs.
+
+## Native status after Task 2
+
+| Feature | Native status | Task 2 behavior |
+|---|---|---|
+| Bar | Prototype-level | Per-output layer-shell bar. |
+| Workspaces | Prototype-level | Workspace pills project niri state and submit a typed focus request on click. |
+| Clock | Prototype-level | Minute-aligned clock that opens the calendar. |
+| Focused app | Prototype-level | Shows the focused app ID. |
+| Dock | Prototype-level | Groups running apps and can focus a running window. |
+| Wallpaper | Prototype-level | Static per-output image or solid fill using one-shot `wl_shm`. |
+| Calendar popup | Prototype-level | Interactive `xdg_popup` from the bar, with a pointer grab and outside dismissal. |
+| All other desktop parity features and required additions | Not started | The native runtime, adapter, theme and diagnostics are foundation work. Full parity remains subject to the checks below. |
+
+Evidence for the prototype is in the [Task 2 report](docs/reports/TASK-02.md), [P6 notes](docs/tasks/P6-NOTES.md) and [headless lifecycle harness](tests/integration/shell_e2e.py).
 
 ## Existing QML behavior
 

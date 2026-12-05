@@ -1,6 +1,6 @@
 # JGT Shell Performance
 
-Status: draft for review (Task 1, 2026-12-04). Nothing here is a JGT measurement. JGT code does not exist yet. All numbers come from Task 1 probes and the running QML shell. Evidence files are in `docs/reports/evidence/task-01/raw/`; decisions are in [ADR-0013](docs/adr/0013-memory-metrics.md), [ADR-0016](docs/adr/0016-gpu-selection.md) and [ADR-0020](docs/adr/0020-cpu-raster-backend.md).
+The Task 1 section records pre-implementation probes and the running QML shell. The Task 2 section records the native prototype and its feature-matched QML subset. Task 1 evidence files are in `docs/reports/evidence/task-01/raw/`. The proposed decisions are in [ADR-0013](docs/adr/0013-memory-metrics.md), [ADR-0016](docs/adr/0016-gpu-selection.md) and [ADR-0020](docs/adr/0020-cpu-raster-backend.md).
 
 ## Task 1 evidence
 
@@ -97,6 +97,12 @@ Timings are single runs, not a controlled benchmark:
 | Default vendor order, Intel (2 runs) | 30.9, 34.2 ms | 1.5–1.8 ms | `egl-gles-probe.txt`, `glvnd-pinning-floor.txt` |
 | Pinned to Mesa, Intel (7 runs; slow values were first runs after a rebuild) | 17.0–33.5 ms | 1.5–2.4 ms | `glvnd-pinning-floor.txt`, `render-path-floor.txt` |
 | llvmpipe | 18.4 ms | 12.4 ms | `egl-gles-probe.txt` |
+
+## Task 2 measurements
+
+**MEASURED** Twenty valid release-prototype and QML subset runs, five per target and target EGL setting, used the same private headless Sway/Intel GPU setup, deterministic fake niri fixture, 10 s warmup, 60 s idle and 20 workspace switches per run. Native median idle RSS/PSS/USS was 116.94/49.11/29.28 MiB with system EGL order and 76.80/31.03/22.11 MiB with Mesa pinned by the harness. All variants exceeded the 45 and 60 MiB RSS budgets and stayed within 0.1% idle CPU. The Phase 3 memory gate is still OPEN-5. [JGT system](docs/reports/evidence/task-02/bench/jgt-system/summary.md), [JGT Mesa](docs/reports/evidence/task-02/bench/jgt-mesa/summary.md), [QML system](docs/reports/evidence/task-02/bench/qml-system/summary.md), [QML Mesa](docs/reports/evidence/task-02/bench/qml-mesa/summary.md)
+
+The report records the spawn-to-readiness timing boundaries, frame instrumentation, the aborted nested-niri attempt, the hotplug resource probe, and limits on applying subset results to the full QML shell or the Phase 3 gate. [Task 2 report](docs/reports/TASK-02.md)
 
 ## Targets
 
