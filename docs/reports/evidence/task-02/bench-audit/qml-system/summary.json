@@ -1,0 +1,279 @@
+{
+  "invalid_runs": [],
+  "settings": {
+    "boot_vga_matched": true,
+    "clock_ticks_per_second": 100,
+    "compositor": "headless-gpu",
+    "compositor_config": "output HEADLESS-1 resolution 1920x1080 scale 1\n",
+    "compositor_egl_vendor": "mesa",
+    "drm_driver": "i915",
+    "egl_vendor": "system",
+    "idle_s": 60.0,
+    "jgt_build": {
+      "allow_dirty": false,
+      "cmake_build_type": "Release",
+      "cmake_cache_path": "build/release/CMakeCache.txt",
+      "git_describe": "d2c5c4478507",
+      "git_dirty": false,
+      "git_head": "d2c5c4478507bfe63c6033a4f196a46a88084493",
+      "path": "build/release/apps/shell/jgt-shell",
+      "sha256": "24b726d8afb987215f902790a289055e049470d93b0003d700be38c4103ed2d3",
+      "version_output": "jgt-shell 0.1.0 revision=d2c5c4478507bfe63c6033a4f196a46a88084493 describe=d2c5c4478507 dirty=false build_type=Release"
+    },
+    "kernel": "7.3.6-300.fc45.x86_64",
+    "machine": "x86_64",
+    "renderer": "gles2",
+    "repeat_invalid": 2,
+    "requested_runs": 5,
+    "software": false,
+    "target_binary": {
+      "path": "/usr/bin/quickshell",
+      "sha256": "f73998c207ecc24d22d99fb077a573323084340142e91779d8f5dbe8941a9688",
+      "version_output": "quickshell 0.2.1, revision dacfa9de829ac7cb173825f593236bf2c21f637e, distributed by: Fedora Project"
+    },
+    "versions": {
+      "quickshell": "quickshell 0.2.1, revision dacfa9de829ac7cb173825f593236bf2c21f637e, distributed by: Fedora Project",
+      "sway": "sway version 1.12"
+    },
+    "warmup_s": 10.0
+  },
+  "targets": {
+    "qml": {
+      "attempted": 5,
+      "budget_comparisons": {},
+      "completed": 5,
+      "memory_attribution_median_kib": {
+        "c_cpp_runtime": {
+          "anonymous_kib": 136,
+          "private_kib": 196,
+          "pss_kib": 439,
+          "rss_kib": 4600,
+          "swap_kib": 0
+        },
+        "drm_gpu_buffers": {
+          "anonymous_kib": 0,
+          "private_kib": 0,
+          "pss_kib": 0,
+          "rss_kib": 0,
+          "swap_kib": 0
+        },
+        "executable": {
+          "anonymous_kib": 284,
+          "private_kib": 1576,
+          "pss_kib": 2182,
+          "rss_kib": 2792,
+          "swap_kib": 0
+        },
+        "gl_egl": {
+          "anonymous_kib": 8080,
+          "private_kib": 42716,
+          "pss_kib": 50372,
+          "rss_kib": 78836,
+          "swap_kib": 0
+        },
+        "glib": {
+          "anonymous_kib": 72,
+          "private_kib": 72,
+          "pss_kib": 254,
+          "rss_kib": 3372,
+          "swap_kib": 0
+        },
+        "heap_anon": {
+          "anonymous_kib": 38568,
+          "private_kib": 38568,
+          "pss_kib": 38568,
+          "rss_kib": 38568,
+          "swap_kib": 0
+        },
+        "image_svg": {
+          "anonymous_kib": 12,
+          "private_kib": 12,
+          "pss_kib": 20,
+          "rss_kib": 192,
+          "swap_kib": 0
+        },
+        "other": {
+          "anonymous_kib": 3068,
+          "private_kib": 9880,
+          "pss_kib": 13089,
+          "rss_kib": 27616,
+          "swap_kib": 0
+        },
+        "qt": {
+          "anonymous_kib": 1544,
+          "private_kib": 18048,
+          "pss_kib": 24537,
+          "rss_kib": 32320,
+          "swap_kib": 0
+        },
+        "stacks": {
+          "anonymous_kib": 64,
+          "private_kib": 64,
+          "pss_kib": 64,
+          "rss_kib": 64,
+          "swap_kib": 0
+        },
+        "text_fonts": {
+          "anonymous_kib": 168,
+          "private_kib": 208,
+          "pss_kib": 936,
+          "rss_kib": 8856,
+          "swap_kib": 0
+        },
+        "wayland_shm": {
+          "anonymous_kib": 0,
+          "private_kib": 0,
+          "pss_kib": 0,
+          "rss_kib": 0,
+          "swap_kib": 0
+        }
+      },
+      "metrics": {
+        "exit_code": {
+          "max": -15,
+          "median": -15,
+          "min": -15,
+          "n": 5
+        },
+        "idle.context_switches_per_s": {
+          "max": 0.6999987602088377,
+          "median": 0.5333311566222408,
+          "min": 0.46666473330580444,
+          "n": 5
+        },
+        "idle.cpu_pct": {
+          "max": 0.01666663714782947,
+          "median": 0.016666598644445026,
+          "min": 0.016666593986149503,
+          "n": 5
+        },
+        "idle.dgpu_runtime_active_ms": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5
+        },
+        "idle.elapsed_s": {
+          "max": 60.0002616510028,
+          "median": 60.00024488099734,
+          "min": 60.00010626800213,
+          "n": 5
+        },
+        "idle.gpu_render_busy_ns": {
+          "max": 768144,
+          "median": 740376,
+          "min": 627328,
+          "n": 5
+        },
+        "idle.rss_growth_kib_per_min": {
+          "max": -147.42869270771695,
+          "median": -443.86840321805823,
+          "min": -751.6485956257721,
+          "n": 5
+        },
+        "interaction.cpu_ms_per_switch": {
+          "max": 6.0,
+          "median": 5.5,
+          "min": 5.5,
+          "n": 5
+        },
+        "interaction.event_dispatch_ms": {
+          "max": 0.10405294997326564,
+          "median": 0.10033809921878856,
+          "min": 0.0976436997007113,
+          "n": 5
+        },
+        "main.fds": {
+          "max": 35,
+          "median": 35,
+          "min": 35,
+          "n": 5
+        },
+        "main.pss_anon_kib": {
+          "max": 52092,
+          "median": 51996,
+          "min": 51592,
+          "n": 5
+        },
+        "main.pss_file_kib": {
+          "max": 78381,
+          "median": 78265,
+          "min": 78254,
+          "n": 5
+        },
+        "main.pss_kib": {
+          "max": 130741,
+          "median": 130573,
+          "min": 130158,
+          "n": 5
+        },
+        "main.rss_kib": {
+          "max": 197408,
+          "median": 197108,
+          "min": 196732,
+          "n": 5
+        },
+        "main.threads": {
+          "max": 24,
+          "median": 23,
+          "min": 23,
+          "n": 5
+        },
+        "main.uss_kib": {
+          "max": 111520,
+          "median": 111348,
+          "min": 110940,
+          "n": 5
+        },
+        "startup_ms": {
+          "max": 230.50675400008913,
+          "median": 219.8253200040199,
+          "min": 198.80844299768796,
+          "n": 5
+        },
+        "tree.fds": {
+          "max": 35,
+          "median": 35,
+          "min": 35,
+          "n": 5
+        },
+        "tree.pss_anon_kib": {
+          "max": 52092,
+          "median": 51996,
+          "min": 51592,
+          "n": 5
+        },
+        "tree.pss_file_kib": {
+          "max": 78381,
+          "median": 78265,
+          "min": 78254,
+          "n": 5
+        },
+        "tree.pss_kib": {
+          "max": 130741,
+          "median": 130573,
+          "min": 130158,
+          "n": 5
+        },
+        "tree.rss_kib": {
+          "max": 197408,
+          "median": 197108,
+          "min": 196732,
+          "n": 5
+        },
+        "tree.threads": {
+          "max": 24,
+          "median": 23,
+          "min": 23,
+          "n": 5
+        },
+        "tree.uss_kib": {
+          "max": 111520,
+          "median": 111348,
+          "min": 110940,
+          "n": 5
+        }
+      }
+    }
+  }
+}

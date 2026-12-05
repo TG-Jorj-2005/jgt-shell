@@ -1,0 +1,726 @@
+{
+  "attempt": 1,
+  "exit_code": -15,
+  "frame_stats": null,
+  "graphics_stack": {
+    "drm_fds": [
+      {
+        "drm_driver": "i915",
+        "fd": 25,
+        "memory_bytes": {
+          "drm-resident-stolen-system0": 0,
+          "drm-resident-system0": 43450368,
+          "drm-shared-stolen-system0": 0,
+          "drm-shared-system0": 12582912,
+          "drm-total-stolen-system0": 0,
+          "drm-total-system0": 43450368
+        }
+      },
+      {
+        "drm_driver": "i915",
+        "fd": 26,
+        "memory_bytes": {
+          "drm-resident-stolen-system0": 0,
+          "drm-resident-system0": 43450368,
+          "drm-shared-stolen-system0": 0,
+          "drm-shared-system0": 12582912,
+          "drm-total-stolen-system0": 0,
+          "drm-total-system0": 43450368
+        }
+      },
+      {
+        "drm_driver": "i915",
+        "fd": 27,
+        "memory_bytes": {
+          "drm-resident-stolen-system0": 0,
+          "drm-resident-system0": 43450368,
+          "drm-shared-stolen-system0": 0,
+          "drm-shared-system0": 12582912,
+          "drm-total-stolen-system0": 0,
+          "drm-total-system0": 43450368
+        }
+      },
+      {
+        "drm_driver": "i915",
+        "fd": 28,
+        "memory_bytes": {
+          "drm-resident-stolen-system0": 0,
+          "drm-resident-system0": 43450368,
+          "drm-shared-stolen-system0": 0,
+          "drm-shared-system0": 12582912,
+          "drm-total-stolen-system0": 0,
+          "drm-total-system0": 43450368
+        }
+      }
+    ],
+    "drm_memory_by_driver_bytes": {
+      "i915": {
+        "drm-resident-stolen-system0": 0,
+        "drm-resident-system0": 43450368,
+        "drm-shared-stolen-system0": 0,
+        "drm-shared-system0": 12582912,
+        "drm-total-stolen-system0": 0,
+        "drm-total-system0": 43450368
+      }
+    },
+    "egl_vendor": null,
+    "egl_version": null,
+    "gl_renderer": "Mesa Intel(R) Graphics (RPL-S)",
+    "gl_vendor": "Intel",
+    "gl_version": "4.6 (Compatibility Profile) Mesa 26.2.8",
+    "mapped_gl_libraries": [
+      "libEGL.so.1.1.0",
+      "libEGL_mesa.so.0.0.0",
+      "libGLX.so.0.0.0",
+      "libGLdispatch.so.0.0.0",
+      "libLLVM.so.23.1",
+      "libOpenGL.so.0.0.0",
+      "libdrm.so.2.134.0",
+      "libdrm_amdgpu.so.1.134.0",
+      "libdrm_intel.so.1.134.0",
+      "libgallium-26.2.8.so",
+      "libgbm.so.1.0.0"
+    ],
+    "nvidia_fd_count": 0,
+    "software": false
+  },
+  "idle": {
+    "context_switches_per_s": 0.6166659169242282,
+    "cpu_pct": 0.03333329280671504,
+    "dgpu_runtime_active_ms": 0,
+    "elapsed_s": 60.000072948001616,
+    "gpu_render_busy_ns": 374348,
+    "rss_growth_kib_per_min": 42.19770995879901,
+    "rss_samples": [
+      {
+        "elapsed_s": 0.0,
+        "pids": [
+          177572
+        ],
+        "rss_kib": 155788
+      },
+      {
+        "elapsed_s": 5.000099229997431,
+        "pids": [
+          177572
+        ],
+        "rss_kib": 155788
+      },
+      {
+        "elapsed_s": 10.000091693000286,
+        "pids": [
+          177572
+        ],
+        "rss_kib": 155748
+      },
+      {
+        "elapsed_s": 15.000092665999546,
+        "pids": [
+          177572
+        ],
+        "rss_kib": 155748
+      },
+      {
+        "elapsed_s": 20.00010571099847,
+        "pids": [
+          177572
+        ],
+        "rss_kib": 155748
+      },
+      {
+        "elapsed_s": 25.00006463599857,
+        "pids": [
+          177572
+        ],
+        "rss_kib": 155748
+      },
+      {
+        "elapsed_s": 30.0000835450046,
+        "pids": [
+          177572
+        ],
+        "rss_kib": 155748
+      },
+      {
+        "elapsed_s": 35.00009735600179,
+        "pids": [
+          177572
+        ],
+        "rss_kib": 155748
+      },
+      {
+        "elapsed_s": 40.00006948900409,
+        "pids": [
+          177572
+        ],
+        "rss_kib": 155748
+      },
+      {
+        "elapsed_s": 45.000158996997925,
+        "pids": [
+          177572
+        ],
+        "rss_kib": 155748
+      },
+      {
+        "elapsed_s": 50.00009282099927,
+        "pids": [
+          177572
+        ],
+        "rss_kib": 155820
+      },
+      {
+        "elapsed_s": 55.00009050100198,
+        "pids": [
+          177572
+        ],
+        "rss_kib": 155820
+      },
+      {
+        "elapsed_s": 60.000072948001616,
+        "pids": [
+          177572
+        ],
+        "rss_kib": 155820
+      }
+    ]
+  },
+  "idle_survived": true,
+  "interaction": {
+    "cpu_ms_per_switch": 4.5,
+    "event_dispatch_ms": 0.08824200049275532,
+    "switches": [
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 250.09467200288782,
+        "event_dispatch_ms": 0.035758006561081856,
+        "offset_ms": 0.0013559983926825225,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 500.1055489992723,
+        "event_dispatch_ms": 0.09037800191435963,
+        "offset_ms": 251.4392119992408,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 750.1130820019171,
+        "event_dispatch_ms": 0.08819100185064599,
+        "offset_ms": 501.34051100030774,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 1000.1970560042537,
+        "event_dispatch_ms": 0.09438400593353435,
+        "offset_ms": 751.445205998607,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 1250.1016329988488,
+        "event_dispatch_ms": 0.10067300172522664,
+        "offset_ms": 1001.6829110027174,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 1500.1068159981514,
+        "event_dispatch_ms": 0.08082400017883629,
+        "offset_ms": 1251.2002840012428,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 1750.1809850000427,
+        "event_dispatch_ms": 0.09355100337415934,
+        "offset_ms": 1501.3794859987684,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 2000.2567420015112,
+        "event_dispatch_ms": 0.08292400161735713,
+        "offset_ms": 1751.3553309981944,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 2250.227429998631,
+        "event_dispatch_ms": 0.09912499808706343,
+        "offset_ms": 2001.5362390040536,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 2500.0975279981503,
+        "event_dispatch_ms": 0.09708099969429895,
+        "offset_ms": 2251.556012000947,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 2750.2733200017246,
+        "event_dispatch_ms": 0.08032200275920331,
+        "offset_ms": 2501.400551002007,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 3000.2100720012095,
+        "event_dispatch_ms": 0.11136999819427729,
+        "offset_ms": 2751.768604000972,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 3250.2010530006373,
+        "event_dispatch_ms": 0.09765799768501893,
+        "offset_ms": 3001.4799800046603,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 3500.245925002673,
+        "event_dispatch_ms": 0.08368799899471924,
+        "offset_ms": 3251.406453004165,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 3750.1558439980727,
+        "event_dispatch_ms": 0.10019199544331059,
+        "offset_ms": 3501.704760004941,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 4000.1823290003813,
+        "event_dispatch_ms": 0.10407599620521069,
+        "offset_ms": 3751.2793080022675,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 4250.174854001671,
+        "event_dispatch_ms": 0.09069199586519971,
+        "offset_ms": 4001.5316780045396,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 4500.19551099831,
+        "event_dispatch_ms": 0.10054300219053403,
+        "offset_ms": 4251.641588001803,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 4750.079031000496,
+        "event_dispatch_ms": 0.08938799874158576,
+        "offset_ms": 4501.5125240024645,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 5000.174056003743,
+        "event_dispatch_ms": 0.04402200283948332,
+        "offset_ms": 4750.737144000595,
+        "workspace": 1
+      }
+    ]
+  },
+  "interaction_scope": "fake-niri",
+  "memory": {
+    "attribution": {
+      "categories": {
+        "c_cpp_runtime": {
+          "anonymous_kib": 124,
+          "private_kib": 184,
+          "pss_kib": 425,
+          "rss_kib": 4444,
+          "swap_kib": 0
+        },
+        "drm_gpu_buffers": {
+          "anonymous_kib": 0,
+          "private_kib": 0,
+          "pss_kib": 0,
+          "rss_kib": 0,
+          "swap_kib": 0
+        },
+        "executable": {
+          "anonymous_kib": 284,
+          "private_kib": 1572,
+          "pss_kib": 2182,
+          "rss_kib": 2792,
+          "swap_kib": 0
+        },
+        "gl_egl": {
+          "anonymous_kib": 3148,
+          "private_kib": 4016,
+          "pss_kib": 11636,
+          "rss_kib": 39988,
+          "swap_kib": 0
+        },
+        "glib": {
+          "anonymous_kib": 72,
+          "private_kib": 120,
+          "pss_kib": 291,
+          "rss_kib": 3376,
+          "swap_kib": 0
+        },
+        "heap_anon": {
+          "anonymous_kib": 36120,
+          "private_kib": 36120,
+          "pss_kib": 36120,
+          "rss_kib": 36120,
+          "swap_kib": 0
+        },
+        "image_svg": {
+          "anonymous_kib": 12,
+          "private_kib": 12,
+          "pss_kib": 18,
+          "rss_kib": 176,
+          "swap_kib": 0
+        },
+        "other": {
+          "anonymous_kib": 3056,
+          "private_kib": 9656,
+          "pss_kib": 12991,
+          "rss_kib": 27588,
+          "swap_kib": 0
+        },
+        "qt": {
+          "anonymous_kib": 1544,
+          "private_kib": 18120,
+          "pss_kib": 24609,
+          "rss_kib": 32392,
+          "swap_kib": 0
+        },
+        "stacks": {
+          "anonymous_kib": 64,
+          "private_kib": 64,
+          "pss_kib": 64,
+          "rss_kib": 64,
+          "swap_kib": 0
+        },
+        "text_fonts": {
+          "anonymous_kib": 168,
+          "private_kib": 224,
+          "pss_kib": 954,
+          "rss_kib": 8848,
+          "swap_kib": 0
+        },
+        "wayland_shm": {
+          "anonymous_kib": 0,
+          "private_kib": 0,
+          "pss_kib": 0,
+          "rss_kib": 0,
+          "swap_kib": 0
+        }
+      },
+      "top_25_by_pss": [
+        {
+          "anonymous_kib": 8480,
+          "category": "heap_anon",
+          "mapping": "[heap_anon]",
+          "private_kib": 8480,
+          "pss_kib": 8480,
+          "rss_kib": 8480,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 4660,
+          "category": "heap_anon",
+          "mapping": "[heap_anon]",
+          "private_kib": 4660,
+          "pss_kib": 4660,
+          "rss_kib": 4660,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "qt",
+          "mapping": "libQt6Gui.so.6.11.2",
+          "private_kib": 2396,
+          "pss_kib": 3692,
+          "rss_kib": 5076,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "qt",
+          "mapping": "libQt6Qml.so.6.11.2",
+          "private_kib": 1812,
+          "pss_kib": 3428,
+          "rss_kib": 5044,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "gl_egl",
+          "mapping": "libLLVM.so.23.1",
+          "private_kib": 0,
+          "pss_kib": 3215,
+          "rss_kib": 15392,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 2824,
+          "category": "heap_anon",
+          "mapping": "[heap_anon]",
+          "private_kib": 2824,
+          "pss_kib": 2824,
+          "rss_kib": 2824,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "qt",
+          "mapping": "libQt6Quick.so.6.11.2",
+          "private_kib": 1684,
+          "pss_kib": 2698,
+          "rss_kib": 3712,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 2612,
+          "category": "heap_anon",
+          "mapping": "[heap_anon]",
+          "private_kib": 2612,
+          "pss_kib": 2612,
+          "rss_kib": 2612,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 2180,
+          "category": "heap_anon",
+          "mapping": "[heap_anon]",
+          "private_kib": 2180,
+          "pss_kib": 2180,
+          "rss_kib": 2180,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "qt",
+          "mapping": "libQt6Quick.so.6.11.2",
+          "private_kib": 1928,
+          "pss_kib": 2116,
+          "rss_kib": 2304,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 2096,
+          "category": "heap_anon",
+          "mapping": "[heap_anon]",
+          "private_kib": 2096,
+          "pss_kib": 2096,
+          "rss_kib": 2096,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 1984,
+          "category": "heap_anon",
+          "mapping": "[heap_anon]",
+          "private_kib": 1984,
+          "pss_kib": 1984,
+          "rss_kib": 1984,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "gl_egl",
+          "mapping": "libgallium-26.2.8.so",
+          "private_kib": 312,
+          "pss_kib": 1929,
+          "rss_kib": 7884,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "qt",
+          "mapping": "libQt6Core.so.6.11.2",
+          "private_kib": 880,
+          "pss_kib": 1917,
+          "rss_kib": 3548,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 1824,
+          "category": "heap_anon",
+          "mapping": "[heap_anon]",
+          "private_kib": 1824,
+          "pss_kib": 1824,
+          "rss_kib": 1824,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 1704,
+          "category": "heap_anon",
+          "mapping": "[heap_anon]",
+          "private_kib": 1704,
+          "pss_kib": 1704,
+          "rss_kib": 1704,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "qt",
+          "mapping": "libQt6Widgets.so.6.11.2",
+          "private_kib": 1640,
+          "pss_kib": 1646,
+          "rss_kib": 1664,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "gl_egl",
+          "mapping": "libLLVM.so.23.1",
+          "private_kib": 0,
+          "pss_kib": 1617,
+          "rss_kib": 7872,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 1544,
+          "category": "heap_anon",
+          "mapping": "[heap_anon]",
+          "private_kib": 1544,
+          "pss_kib": 1544,
+          "rss_kib": 1544,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "qt",
+          "mapping": "libQt6Gui.so.6.11.2",
+          "private_kib": 1392,
+          "pss_kib": 1520,
+          "rss_kib": 1648,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 1424,
+          "category": "gl_egl",
+          "mapping": "libgallium-26.2.8.so",
+          "private_kib": 1428,
+          "pss_kib": 1429,
+          "rss_kib": 1432,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "other",
+          "mapping": "libgtk-3.so.0.2420.32",
+          "private_kib": 840,
+          "pss_kib": 1421,
+          "rss_kib": 2692,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "gl_egl",
+          "mapping": "libgallium-26.2.8.so",
+          "private_kib": 288,
+          "pss_kib": 1323,
+          "rss_kib": 4560,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 0,
+          "category": "other",
+          "mapping": "libgtk-3.so.0.2420.32",
+          "private_kib": 1172,
+          "pss_kib": 1314,
+          "rss_kib": 1724,
+          "swap_kib": 0
+        },
+        {
+          "anonymous_kib": 1312,
+          "category": "gl_egl",
+          "mapping": "libLLVM.so.23.1",
+          "private_kib": 1312,
+          "pss_kib": 1312,
+          "rss_kib": 1312,
+          "swap_kib": 0
+        }
+      ]
+    },
+    "main": {
+      "fds": 35,
+      "pss_anon_kib": 44592,
+      "pss_file_kib": 44521,
+      "pss_kib": 89417,
+      "rss_kib": 155788,
+      "threads": 23,
+      "uss_kib": 70088
+    },
+    "processes": {
+      "177572": {
+        "fds": 35,
+        "pss_anon_kib": 44592,
+        "pss_file_kib": 44521,
+        "pss_kib": 89417,
+        "rss_kib": 155788,
+        "threads": 23,
+        "uss_kib": 70088
+      }
+    },
+    "tree": {
+      "fds": 35,
+      "pss_anon_kib": 44592,
+      "pss_file_kib": 44521,
+      "pss_kib": 89417,
+      "rss_kib": 155788,
+      "threads": 23,
+      "uss_kib": 70088
+    }
+  },
+  "ready": true,
+  "run": 5,
+  "sample": 5,
+  "settings": {
+    "boot_vga_matched": true,
+    "clock_ticks_per_second": 100,
+    "compositor": "headless-gpu",
+    "compositor_config": "output HEADLESS-1 resolution 1920x1080 scale 1\n",
+    "compositor_egl_vendor": "mesa",
+    "drm_driver": "i915",
+    "egl_vendor": "mesa",
+    "idle_s": 60.0,
+    "jgt_build": {
+      "allow_dirty": false,
+      "cmake_build_type": "Release",
+      "cmake_cache_path": "build/release/CMakeCache.txt",
+      "git_describe": "d2c5c4478507",
+      "git_dirty": false,
+      "git_head": "d2c5c4478507bfe63c6033a4f196a46a88084493",
+      "path": "build/release/apps/shell/jgt-shell",
+      "sha256": "24b726d8afb987215f902790a289055e049470d93b0003d700be38c4103ed2d3",
+      "version_output": "jgt-shell 0.1.0 revision=d2c5c4478507bfe63c6033a4f196a46a88084493 describe=d2c5c4478507 dirty=false build_type=Release"
+    },
+    "kernel": "7.3.6-300.fc45.x86_64",
+    "machine": "x86_64",
+    "renderer": "gles2",
+    "repeat_invalid": 2,
+    "requested_runs": 5,
+    "software": false,
+    "target_binary": {
+      "path": "/usr/bin/quickshell",
+      "sha256": "f73998c207ecc24d22d99fb077a573323084340142e91779d8f5dbe8941a9688",
+      "version_output": "quickshell 0.2.1, revision dacfa9de829ac7cb173825f593236bf2c21f637e, distributed by: Fedora Project"
+    },
+    "versions": {
+      "quickshell": "quickshell 0.2.1, revision dacfa9de829ac7cb173825f593236bf2c21f637e, distributed by: Fedora Project",
+      "sway": "sway version 1.12"
+    },
+    "warmup_s": 10.0
+  },
+  "startup_ms": 196.32904500031145,
+  "status": "ok",
+  "target": "qml",
+  "terminated": true
+}
