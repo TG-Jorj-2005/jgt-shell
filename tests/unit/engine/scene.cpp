@@ -4,7 +4,10 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <chrono>
+
+#include "checks.hpp"
 
 using namespace jgt::engine;
 using namespace std::chrono_literals;
@@ -41,6 +44,35 @@ void emit(SceneRoot& scene) {
 KeyEvent key(KeySymbol symbol, bool shift = false) {
     return {static_cast<std::uint32_t>(symbol), {}, {shift}, true, false};
 }
+
+struct OutputControls {
+    std::array<int, 2> activations{};
+    SceneRoot scene{std::make_unique<Box>()};
+    NodeId first;
+    NodeId second;
+
+    OutputControls() {
+        auto left = std::make_unique<Button>([this] { ++activations[0]; });
+        left->setFixedSize(LogicalSize{13, 19});
+        first = scene.node().append(std::move(left)).id();
+        auto right = std::make_unique<Button>([this] { ++activations[1]; });
+        right->setFlexGrow(1);
+        second = scene.node().append(std::move(right)).id();
+    }
+
+    void layout(jgt::wayland::Size logical, jgt::wayland::Size pixels) {
+        const auto width = static_cast<float>(logical.width);
+        const auto height = static_cast<float>(logical.height);
+        scene.layout({width, height},
+                     {static_cast<float>(pixels.width) / width, static_cast<float>(pixels.height) / height});
+    }
+
+    void click(LogicalPoint point) {
+        scene.dispatch(PointerEnter{point});
+        REQUIRE(scene.dispatch(PointerButton{PointerButtonKind::Primary, true}));
+        REQUIRE(scene.dispatch(PointerButton{PointerButtonKind::Primary, false}));
+    }
+};
 
 } // namespace
 
@@ -316,4 +348,75 @@ TEST_CASE("Engine damage unions old new and detached bounds and resets on surfac
     CHECK(scene.damage() == LogicalRect{0, 0, 50, 40});
     emit(scene);
     CHECK_FALSE(scene.needsFrame());
+}
+
+TEST_CASE("Engine layout and input use logical edges at Wayland fractional scales", "[engine]") {
+    using jgt::wayland::Size;
+    using jgt::wayland::detail::scaledSize;
+    struct Case {
+        std::uint32_t scale120;
+        Size pixels;
+    };
+    const auto test = GENERATE(Case{120, {37, 19}}, Case{150, {46, 24}}, Case{180, {56, 29}},
+                               Case{210, {65, 33}}, Case{240, {74, 38}});
+    CAPTURE(test.scale120);
+    constexpr Size logical{37, 19};
+    REQUIRE(scaledSize(logical, test.scale120) == test.pixels);
+    OutputControls output;
+    auto& scene = output.scene;
+    output.layout(logical, test.pixels);
+    REQUIRE(scene.find(output.first)->bounds() == LogicalRect{0, 0, 13, 19});
+    REQUIRE(scene.find(output.second)->bounds() == LogicalRect{13, 0, 24, 19});
+
+    // Sample buffer pixel centers using the effective per-axis scales. The last
+    // buffer row must still map inside the logical surface after rounding.
+    const auto sample = [&](int x, int y) -> LogicalPoint {
+        return {(static_cast<float>(x) + 0.5F) * logical.width / static_cast<float>(test.pixels.width),
+                (static_cast<float>(y) + 0.5F) * logical.height / static_cast<float>(test.pixels.height)};
+    };
+    for (int x = 0; x < test.pixels.width; ++x) {
+        const auto expected = (2 * x + 1) * logical.width < 2 * 13 * test.pixels.width
+            ? output.first : output.second;
+        CHECK(scene.hitTest(sample(x, test.pixels.height - 1)) == expected);
+    }
+    CHECK_FALSE(scene.hitTest(sample(-1, 0)));
+    CHECK_FALSE(scene.hitTest(sample(test.pixels.width, 0)));
+    CHECK_FALSE(scene.hitTest(sample(0, test.pixels.height)));
+    CHECK(scene.hitTest({13, 0}) == output.second);
+    CHECK_FALSE(scene.hitTest({37, 0}));
+    CHECK_FALSE(scene.hitTest({0, 19}));
+
+    output.click(sample(test.pixels.width - 1, test.pixels.height - 1));
+    CHECK(scene.focused() == output.second);
+    REQUIRE(scene.dispatch(key(KeySymbol::Tab)));
+    CHECK(scene.focused() == output.first);
+    REQUIRE(scene.dispatch(key(KeySymbol::Enter)));
+    REQUIRE(scene.dispatch(key(KeySymbol::Tab, true)));
+    CHECK(scene.focused() == output.second);
+    REQUIRE(scene.dispatch(key(KeySymbol::Space)));
+    CHECK(output.activations == std::array{1, 2});
+}
+
+TEST_CASE("Engine keeps layout pointer and keyboard focus separate across mixed-scale outputs", "[engine]") {
+    OutputControls first;
+    OutputControls second;
+    first.layout({37, 19}, {37, 19});
+    const auto pixels = jgt::wayland::detail::scaledSize({53, 19}, 180);
+    REQUIRE(pixels == jgt::wayland::Size{80, 29});
+    second.layout({53, 19}, *pixels);
+    CHECK(first.scene.find(first.second)->bounds() == LogicalRect{13, 0, 24, 19});
+    CHECK(second.scene.find(second.second)->bounds() == LogicalRect{13, 0, 40, 19});
+    CHECK_FALSE(first.scene.hitTest({52.5F, 18.5F}));
+    CHECK(second.scene.hitTest({52.5F, 18.5F}) == second.second);
+
+    first.click({0.5F, 18.5F});
+    second.click({79.5F * 53 / 80, 28.5F * 19 / 29});
+    CHECK(first.scene.focused() == first.first);
+    CHECK(second.scene.focused() == second.second);
+    REQUIRE(second.scene.dispatch(key(KeySymbol::Tab)));
+    REQUIRE(second.scene.dispatch(key(KeySymbol::Enter)));
+    CHECK(first.scene.focused() == first.first);
+    REQUIRE(first.scene.dispatch(key(KeySymbol::Space)));
+    CHECK(first.activations == std::array{2, 0});
+    CHECK(second.activations == std::array{1, 1});
 }

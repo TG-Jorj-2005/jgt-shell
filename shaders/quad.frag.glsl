@@ -1,7 +1,6 @@
 #version 300 es
 precision highp float;
 
-in vec2 vPixel;
 in vec2 vLocal;
 in vec2 vUv;
 in vec4 vColor;
@@ -9,6 +8,7 @@ out vec4 outputColor;
 
 uniform int mode;
 uniform sampler2D atlas;
+uniform vec2 viewport;
 uniform vec2 rectSize;
 uniform vec4 radii;
 uniform float borderWidth;
@@ -17,11 +17,13 @@ uniform int stopCount;
 uniform vec4 gradientLine;
 uniform vec4 stopOffsets;
 uniform vec4 stopColors[4];
-uniform bool hasClip;
-uniform vec3 clipX;
-uniform vec3 clipY;
-uniform vec2 clipSize;
-uniform float clipRadius;
+uniform int clipCount;
+// Keep mask data out of the default uniform block, which llvmpipe uploads
+// even on draws using only a scissor.
+layout(std140) uniform ClipMasks {
+    // 64 masks, each with two affine rows and (width, height, radius).
+    vec4 clipData[192];
+};
 
 float cornerDistance(vec2 position, float radius, float distanceToEdge) {
     if (radius > 0.0 && position.x < radius && position.y < radius) {
@@ -88,10 +90,21 @@ void main() {
     } else if (mode == 3) {
         color *= texture(atlas, vUv).r;
     }
-    if (hasClip) {
-        vec3 position = vec3(vPixel, 1.0);
-        vec2 p = vec2(dot(clipX, position), dot(clipY, position));
-        color *= coverage(roundedDistance(p, clipSize, vec4(clipRadius)));
+    vec3 position = vec3(gl_FragCoord.x, viewport.y - gl_FragCoord.y, 1.0);
+    float clipCoverage = 1.0;
+    bool inside = true;
+    for (int i = 0; i < clipCount * 3; i += 3) {
+        vec2 p = vec2(dot(clipData[i].xyz, position), dot(clipData[i + 1].xyz, position));
+        vec3 shape = clipData[i + 2].xyz;
+        vec2 corner = p - clamp(p, vec2(shape.z), shape.xy - shape.z);
+        inside = inside && all(greaterThanEqual(p, vec2(0.0))) && all(lessThan(p, shape.xy))
+                        && dot(corner, corner) <= shape.z * shape.z;
+        clipCoverage = min(clipCoverage, coverage(roundedDistance(p, shape.xy, vec4(shape.z))));
     }
-    outputColor = color;
+    // Keep the edge fade for admitted pixel centers and apply the same
+    // half-open bounds and corner test as SceneRoot hit testing.
+    if (!inside) {
+        discard;
+    }
+    outputColor = color * clipCoverage;
 }

@@ -110,7 +110,7 @@ struct ActiveFrame {
     FramePlan plan;
     PhysicalSize size;
     Scale scale;
-    std::vector<PhysicalRect> damage;
+    std::span<const PhysicalRect> damage;
     std::uint64_t generation;
     std::size_t verticesUsed = 0;
     std::size_t indicesUsed = 0;
@@ -120,11 +120,16 @@ struct ActiveFrame {
 struct Uniforms {
     GLint viewport, mode, size, radii, borderWidth, borderColor;
     GLint stopCount, gradientLine, stopOffsets, stopColors;
-    GLint hasClip, clipX, clipY, clipSize, clipRadius;
+    GLint clipCount;
 };
 
 constexpr auto vertexCapacity = static_cast<GLsizeiptr>(maxQuads * 4 * sizeof(Vertex));
 constexpr auto indexCapacity = static_cast<GLsizeiptr>(maxQuads * 6 * sizeof(std::uint32_t));
+static_assert(maxClipDepth == 64); // Matches ClipMasks in quad.frag.glsl.
+constexpr std::size_t clipFloats = 3 * 4; // Three std140 vec4 rows per mask.
+constexpr auto clipMaskBytes = static_cast<GLsizeiptr>(clipFloats * sizeof(GLfloat));
+constexpr auto clipCapacity = static_cast<GLsizeiptr>(maxClipDepth) * clipMaskBytes;
+constexpr GLuint clipBinding = 0;
 constexpr auto maxTargets = 64U;
 constexpr auto maxTextures = 4096U;
 
@@ -147,20 +152,27 @@ void setColor(GLint location, Color value) {
     glUniform4f(location, value.r, value.g, value.b, value.a);
 }
 
-void setStyle(const Uniforms& u, const BatchKey& key, PhysicalSize size, GLuint texture) {
+void setStyle(const Uniforms& u, const BatchKey& key, std::span<const ClipMask> masks,
+              PhysicalSize size, GLuint texture) {
     const auto& scissor = key.scissor;
     glScissor(scissor.x, size.height - scissor.y - scissor.height, scissor.width, scissor.height);
     glUniform1i(u.mode, static_cast<GLint>(key.mode));
     glBindTexture(GL_TEXTURE_2D, texture);
-    glUniform1i(u.hasClip, key.mask ? 1 : 0);
+    GLsizei count = 0;
     if (key.mask) {
-        const auto& clip = *key.mask;
-        const auto& t = clip.pixelToLocal;
-        glUniform3f(u.clipX, t.xx, t.xy, t.tx);
-        glUniform3f(u.clipY, t.yx, t.yy, t.ty);
-        glUniform2f(u.clipSize, clip.size.width, clip.size.height);
-        glUniform1f(u.clipRadius, clip.radius);
+        std::array<GLfloat, maxClipDepth * clipFloats> data;
+        auto out = data.begin();
+        for (auto index = key.mask; index; ++count) {
+            const auto& clip = masks[index - 1];
+            const auto& t = clip.pixelToLocal;
+            const std::array values{t.xx, t.xy, t.tx, 0.0F, t.yx, t.yy, t.ty, 0.0F,
+                                    clip.size.width, clip.size.height, clip.radius, 0.0F};
+            out = std::ranges::copy(values, out).out;
+            index = clip.parent;
+        }
+        glBufferSubData(GL_UNIFORM_BUFFER, 0, count * clipMaskBytes, data.data());
     }
+    glUniform1i(u.clipCount, count);
     if (key.mode != Mode::Rounded) {
         return;
     }
@@ -223,6 +235,7 @@ struct Renderer::Impl {
     Program program;
     Buffer vbo;
     Buffer ibo;
+    Buffer clipBuffer;
     VertexArray vao;
     Uniforms uniforms{};
     std::string renderer;
@@ -230,6 +243,9 @@ struct Renderer::Impl {
     bool software = false;
     GLint maxTextureSize = 0;
     std::array<GLint, 2> maxViewport{};
+    Geometry geometry;
+    // At most one frame borrows this damage storage at a time.
+    std::array<PhysicalRect, maxDamageRects> damageStorage;
     std::optional<ActiveFrame> frame;
     RenderStats counters;
     std::uint64_t nextTarget = 1;
@@ -355,12 +371,14 @@ void Renderer::Impl::shutdown() noexcept {
             vao.release();
             vbo.release();
             ibo.release();
+            clipBuffer.release();
             program.release();
         }
         textures.clear();
         vao.reset();
         vbo.reset();
         ibo.reset();
+        clipBuffer.reset();
         program.reset();
         unbind();
     }
@@ -597,19 +615,26 @@ Result<void> Renderer::Impl::createPipeline() {
     const auto uniform = [&](const char* key) { return glGetUniformLocation(name, key); };
     uniforms = {uniform("viewport"), uniform("mode"), uniform("rectSize"), uniform("radii"),
                 uniform("borderWidth"), uniform("borderColor"), uniform("stopCount"), uniform("gradientLine"),
-                uniform("stopOffsets"), uniform("stopColors[0]"), uniform("hasClip"), uniform("clipX"),
-                uniform("clipY"), uniform("clipSize"), uniform("clipRadius")};
+                uniform("stopOffsets"), uniform("stopColors[0]"), uniform("clipCount")};
+    const auto clipBlock = glGetUniformBlockIndex(name, "ClipMasks");
+    if (clipBlock == GL_INVALID_INDEX) {
+        return graphicsError("Could not locate the GLES clip uniform block");
+    }
+    glUniformBlockBinding(name, clipBlock, clipBinding);
     glUseProgram(name);
     glUniform1i(uniform("atlas"), 0);
     vbo = Buffer::create();
     ibo = Buffer::create();
+    clipBuffer = Buffer::create();
     vao = VertexArray::create();
+    if (!vbo.get() || !ibo.get() || !clipBuffer.get() || !vao.get()) {
+        return graphicsError("Could not allocate GLES quad stream objects");
+    }
+    glBindBuffer(GL_UNIFORM_BUFFER, clipBuffer.get());
+    glBufferData(GL_UNIFORM_BUFFER, clipCapacity, nullptr, GL_DYNAMIC_DRAW);
     glBindVertexArray(vao.get());
     for (GLuint i = 0; i < 4; ++i) {
         glEnableVertexAttribArray(i);
-    }
-    if (!vbo.get() || !ibo.get() || !vao.get()) {
-        return graphicsError("Could not allocate GLES quad stream objects");
     }
     return checkGl("Could not set up the GLES quad pipeline");
 }
@@ -811,7 +836,7 @@ Result<FramePlan> Renderer::beginFrame(TargetId id, const FrameInput& input) try
         input.size.height <= 0 || input.size.width > p.maxViewport[0] || input.size.height > p.maxViewport[1]) {
         return graphicsError("Invalid GLES frame size, scale or clear color");
     }
-    auto damage = bufferDamage(input.damage, input.size, input.scale);
+    const auto damage = bufferDamage(p.damageStorage, input.damage, input.size, input.scale);
     if (target.resizeGeneration != state.generation) {
         if (auto resized = target.window->resize(state.generation); !resized) {
             return std::unexpected(resized.error());
@@ -838,6 +863,7 @@ Result<FramePlan> Renderer::beginFrame(TargetId id, const FrameInput& input) try
     glBindVertexArray(p.vao.get());
     glBindBuffer(GL_ARRAY_BUFFER, p.vbo.get());
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p.ibo.get());
+    glBindBufferBase(GL_UNIFORM_BUFFER, clipBinding, p.clipBuffer.get());
     orphanStream();
     if (auto cleared = p.checkGl("Could not begin the GLES frame"); !cleared) {
         target.presentGeneration = 0;
@@ -846,10 +872,10 @@ Result<FramePlan> Renderer::beginFrame(TargetId id, const FrameInput& input) try
     const FramePlan plan{id, p.nextFrame++};
     p.counters.drawCalls = 0;
     p.counters.batches = 0;
-    p.frame.emplace(ActiveFrame{plan, input.size, input.scale, std::move(damage), state.generation});
+    p.frame.emplace(ActiveFrame{plan, input.size, input.scale, damage, state.generation});
     return plan;
 } catch (...) {
-    return fail(ErrorCode::RES_002, "Could not allocate GLES frame damage storage");
+    return fail(ErrorCode::RES_002, "Could not prepare the GLES frame");
 }
 
 Result<void> Renderer::draw(const FramePlan& plan, std::span<const DrawCommand> commands) {
@@ -861,15 +887,15 @@ Result<void> Renderer::draw(const FramePlan& plan, std::span<const DrawCommand> 
         return graphicsError("GLES frame is inactive, failed or stale");
     }
     auto& f = *p.frame;
-    auto geometry = buildGeometry(commands, f.size, f.scale);
-    if (!geometry) {
+    auto& geometry = p.geometry;
+    if (auto built = buildGeometry(geometry, commands, f.size, f.scale); !built) {
         f.failed = true;
-        return std::unexpected(geometry.error());
+        return built;
     }
-    if (geometry->batches.empty()) {
+    if (geometry.batches.empty()) {
         return {};
     }
-    for (const auto& batch : geometry->batches) {
+    for (const auto& batch : geometry.batches) {
         if (batch.key.texture.value) {
             const auto texture = p.textures.find(batch.key.texture.value);
             const auto format = batch.key.mode == Mode::CoverageGlyph ? TextureFormat::R8 : TextureFormat::RGBA8;
@@ -883,8 +909,8 @@ Result<void> Renderer::draw(const FramePlan& plan, std::span<const DrawCommand> 
         f.failed = true;
         return current;
     }
-    const auto vertexBytes = geometry->vertices.size() * sizeof(Vertex);
-    const auto indexBytes = geometry->indices.size() * sizeof(std::uint32_t);
+    const auto vertexBytes = geometry.vertices.size() * sizeof(Vertex);
+    const auto indexBytes = geometry.indices.size() * sizeof(std::uint32_t);
     if (f.verticesUsed + vertexBytes > static_cast<std::size_t>(vertexCapacity) ||
         f.indicesUsed + indexBytes > static_cast<std::size_t>(indexCapacity)) {
         orphanStream();
@@ -892,14 +918,14 @@ Result<void> Renderer::draw(const FramePlan& plan, std::span<const DrawCommand> 
         f.indicesUsed = 0;
     }
     glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(f.verticesUsed),
-                    static_cast<GLsizeiptr>(vertexBytes), geometry->vertices.data());
+                    static_cast<GLsizeiptr>(vertexBytes), geometry.vertices.data());
     glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLintptr>(f.indicesUsed),
-                    static_cast<GLsizeiptr>(indexBytes), geometry->indices.data());
+                    static_cast<GLsizeiptr>(indexBytes), geometry.indices.data());
     configureVertices(f.verticesUsed);
     glEnable(GL_SCISSOR_TEST);
-    for (const auto& batch : geometry->batches) {
+    for (const auto& batch : geometry.batches) {
         const auto texture = batch.key.texture.value ? p.textures.at(batch.key.texture.value).object.get() : 0U;
-        setStyle(p.uniforms, batch.key, f.size, texture);
+        setStyle(p.uniforms, batch.key, geometry.masks, f.size, texture);
         const auto offset = f.indicesUsed + batch.firstIndex * sizeof(std::uint32_t);
         glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(batch.indexCount), GL_UNSIGNED_INT,
                        reinterpret_cast<const void*>(offset));
@@ -908,8 +934,8 @@ Result<void> Renderer::draw(const FramePlan& plan, std::span<const DrawCommand> 
     f.indicesUsed += indexBytes;
     const auto drawn = p.checkGl("GLES drawing failed");
     if (drawn) {
-        p.counters.drawCalls += geometry->batches.size();
-        p.counters.batches += geometry->batches.size();
+        p.counters.drawCalls += geometry.batches.size();
+        p.counters.batches += geometry.batches.size();
     } else {
         f.failed = true;
     }
@@ -943,7 +969,7 @@ Result<PresentReceipt> Renderer::present(FramePlan&& plan,
     EGLint rectCount = 0;
     if (p.swapDamage) {
         if (!full && overrideDamage) {
-            f.damage = bufferDamage(*overrideDamage, f.size, f.scale);
+            f.damage = bufferDamage(p.damageStorage, *overrideDamage, f.size, f.scale);
         }
         if (full || f.damage.empty()) {
             rects[2] = f.size.width;

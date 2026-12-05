@@ -6,8 +6,10 @@
 #include <cstdlib>
 #include <iostream>
 #include <string_view>
+#include <vector>
 
 #include <jgt/diagnostics/logger.hpp>
+#include <jgt/engine/widgets.hpp>
 #include <jgt/gles/renderer.hpp>
 #include <jgt/os/event_loop.hpp>
 #include <jgt/os/xdg.hpp>
@@ -42,6 +44,64 @@ bool pixel(PhysicalSize size, int x, int y, const std::array<int, 4>& expected) 
                   << +rgba[0] << ' ' << +rgba[1] << ' ' << +rgba[2] << ' ' << +rgba[3] << '\n';
     }
     return matches;
+}
+
+class ClipFill : public Node {
+    Result<void> onPaint(DrawList& list, const PaintContext&) const override {
+        // Paint past both clip bounds so the fill itself cannot hide a missing mask.
+        list.emplace_back(FillRect{{-96, -96, 192, 192}, {1, 1, 1, 1}});
+        return {};
+    }
+};
+
+bool nestedClips(gles::Renderer& renderer, const FramePlan& frame, PhysicalSize size, bool transformed) {
+    auto root = std::make_unique<Stack>();
+    auto parent = std::make_unique<Stack>();
+    parent->setFixedSize(LogicalSize{36, 32});
+    parent->setOffset({10, 8});
+    parent->setClipToBounds(true, transformed ? 0 : 12);
+    auto child = std::make_unique<ClipFill>();
+    child->setFixedSize(LogicalSize{46, 34});
+    child->setOffset(transformed ? LogicalPoint{-7, 6} : LogicalPoint{2, 1});
+    child->setClipToBounds(true, transformed ? 0 : 5);
+    if (transformed) {
+        parent->setTransform({1, 0.5F, 0, 1});
+        child->setTransform({1, 0, 0.25F, 1});
+    }
+    const auto& target = parent->append(std::move(child));
+    root->append(std::move(parent));
+    SceneRoot scene(std::move(root));
+    const auto width = static_cast<float>(size.width);
+    const auto height = static_cast<float>(size.height);
+    scene.layout({width, height});
+    DrawList commands{FillRect{{0, 0, width, height}, {0, 0, 0, 1}}};
+    if (!checked(scene.emit(commands)) || !checked(renderer.draw(frame, commands))) {
+        return false;
+    }
+    const auto stride = static_cast<std::size_t>(size.width);
+    std::vector<std::array<GLubyte, 4>> pixels(stride * static_cast<std::size_t>(size.height));
+    glReadPixels(0, 0, size.width, size.height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    if (glGetError() != GL_NO_ERROR) {
+        std::cerr << "Could not read nested clip pixels\n";
+        return false;
+    }
+    std::size_t hits = 0;
+    for (int y = 0; y < size.height; ++y) {
+        const auto row = static_cast<std::size_t>(size.height - 1 - y) * stride;
+        for (std::size_t x = 0; x < stride; ++x) {
+            const auto index = row + x;
+            const bool painted = pixels[index][0] != 0;
+            const bool hit = scene.hitTest({static_cast<float>(x) + 0.5F,
+                                            static_cast<float>(y) + 0.5F}) == target.id();
+            if (painted != hit) {
+                std::cerr << (transformed ? "Transformed" : "Rounded") << " nested clips at ("
+                          << x << ", " << y << ") painted=" << painted << " hit=" << hit << '\n';
+                return false;
+            }
+            hits += hit;
+        }
+    }
+    return hits > 0 && hits < pixels.size();
 }
 
 bool paint(gles::Renderer& renderer, wayland::LayerSurface& layer) {
@@ -98,6 +158,9 @@ bool paint(gles::Renderer& renderer, wayland::LayerSurface& layer) {
     const auto stats = renderer.stats();
     if (stats.batches != 4 || stats.drawCalls != 4) {
         std::cerr << "Unexpected GLES draw or batch counts\n";
+        return false;
+    }
+    if (!nestedClips(renderer, *frame, size, false) || !nestedClips(renderer, *frame, size, true)) {
         return false;
     }
     const auto receipt = renderer.present(std::move(*frame), damage);

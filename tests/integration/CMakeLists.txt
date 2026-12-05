@@ -71,6 +71,7 @@ if(NOT JGT_SANITIZERS OR (JGT_SANITIZERS STREQUAL "address,undefined" AND JGT_EN
         add_shell_e2e(shell_e2e_asan_ubsan lifecycle 360 --sanitized)
     else()
         add_shell_e2e(shell_e2e_lifecycle lifecycle 180)
+        add_shell_e2e(shell_e2e_fractional fractional 60)
         add_shell_e2e(shell_e2e_corrupt_config corrupt-config 60)
         add_shell_e2e(shell_e2e_gpu_failure gpu-failure 60)
         add_shell_e2e(shell_e2e_unicode unicode 60)

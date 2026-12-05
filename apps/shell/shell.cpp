@@ -349,6 +349,8 @@ ipc::Json Shell::status() const {
             {"dock_apps", output.dock.mapped() ?
                 static_cast<const desktop::Dock&>(output.dock.scene->node()).appCount() : 0},
             {"bar_frames", barState.frames}, {"bar_height", barState.logical.height},
+            {"bar_logical_size", {barState.logical.width, barState.logical.height}},
+            {"bar_buffer_size", {barState.pixels.width, barState.pixels.height}},
             {"clock_bounds", {clock.x, clock.y, clock.width, clock.height}},
             {"app_label_width", bar.appLabelWidth()}});
     }
@@ -548,10 +550,13 @@ Result<void> Shell::addOutput(const wayland::Output& identity) {
     }
 
     const auto edge = config_.bar.position == config::Edge::Bottom ? Edge::Bottom : Edge::Top;
+    const auto caps = display_->capabilities().snapshot().value;
     auto bar = display_->createLayer({
         .output = identity.id, .layer = wayland::Layer::Top,
         .anchors = edge | Edge::Left | Edge::Right, .requestedSize = {0, height},
-        .exclusiveZone = height, .exclusiveEdge = {}, .roleNamespace = "jgt-bar",
+        .exclusiveZone = height, .exclusiveEdge = {},
+        .keyboard = caps && caps->layerShell >= 4 ? wayland::KeyboardMode::OnDemand : wayland::KeyboardMode::None,
+        .roleNamespace = "jgt-bar",
     });
     if (!bar) {
         return std::unexpected(bar.error());

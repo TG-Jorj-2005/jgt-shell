@@ -39,6 +39,14 @@ jgt_set_warnings(jgt_unit_tests)
 jgt_enable_sanitizers(jgt_unit_tests)
 catch_discover_tests(jgt_unit_tests PROPERTIES LABELS unit TIMEOUT 20)
 
+add_executable(jgt_gles_allocation_tests gles/allocations.cpp)
+target_link_libraries(jgt_gles_allocation_tests PRIVATE jgt_render_gles Catch2::Catch2WithMain)
+target_include_directories(jgt_gles_allocation_tests PRIVATE
+    "${PROJECT_SOURCE_DIR}/backends/rendering/opengles/src")
+jgt_set_warnings(jgt_gles_allocation_tests)
+jgt_enable_sanitizers(jgt_gles_allocation_tests)
+catch_discover_tests(jgt_gles_allocation_tests PROPERTIES LABELS unit TIMEOUT 20)
+
 add_executable(jgt_niri_protocol_tests niri/protocol.cpp)
 target_link_libraries(jgt_niri_protocol_tests PRIVATE jgt_compositor_niri Catch2::Catch2WithMain)
 target_include_directories(jgt_niri_protocol_tests PRIVATE

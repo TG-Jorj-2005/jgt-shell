@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace jgt::gles::detail {
 namespace {
@@ -112,21 +113,21 @@ constexpr std::size_t maxCommands = maxQuads * 4;
 
 struct Clip {
     PhysicalRect scissor;
-    std::optional<ClipMask> mask;
+    std::size_t mask = 0;
 };
 
 struct Builder {
-    Geometry geometry;
+    Geometry& geometry;
     PhysicalSize size;
     std::array<Transform2D, maxDepth + 1> transforms{};
     std::array<float, maxDepth + 1> opacities{1};
-    std::array<Clip, maxDepth + 1> clips{};
+    std::array<Clip, maxClipDepth + 1> clips{};
     std::size_t transformDepth = 0;
     std::size_t opacityDepth = 0;
     std::size_t clipDepth = 0;
     std::size_t quadCount = 0;
 
-    Builder(PhysicalSize physical, Scale scale) : size(physical) {
+    Builder(Geometry& output, PhysicalSize physical, Scale scale) : geometry(output), size(physical) {
         transforms[0] = {scale.x, 0, 0, scale.y, 0, 0};
         clips[0].scissor = {0, 0, size.width, size.height};
     }
@@ -243,7 +244,7 @@ struct Builder {
     }
 
     Result<void> process(const PushClip& clip) {
-        if (clipDepth == maxDepth || !valid(clip.rect) || !finite(clip.radius) || clip.radius < 0) {
+        if (clipDepth == maxClipDepth || !valid(clip.rect) || !finite(clip.radius) || clip.radius < 0) {
             return invalid("Clip stack or clip geometry is out of range");
         }
         const auto transform = transforms[transformDepth];
@@ -252,21 +253,24 @@ struct Builder {
             return invalid("Transformed clip is out of range");
         }
         const auto parent = clips[clipDepth];
-        const bool aligned = (transform.xy == 0 && transform.yx == 0) ||
-                             (transform.xx == 0 && transform.yy == 0);
+        // A scissor includes the leading edge and excludes the trailing edge.
+        // Reflected axes need a shader mask to retain that rule in local space.
+        const bool aligned = (transform.xy == 0 && transform.yx == 0 && transform.xx > 0 && transform.yy > 0) ||
+                             (transform.xx == 0 && transform.yy == 0 && transform.xy > 0 && transform.yx > 0);
         const bool needsMask = clip.radius > 0 || !aligned;
         const auto scissor = intersect(parent.scissor, pixels(bounds(points), size, needsMask));
         auto& state = clips[++clipDepth];
         state = {scissor, parent.mask};
         if (clip.rect.width == 0 || clip.rect.height == 0) {
             state.scissor.width = 0;
-        } else if (needsMask) {
+        } else if (needsMask && scissor.width > 0 && scissor.height > 0) {
             auto local = transform;
             local.tx = points[0].x;
             local.ty = points[0].y;
             if (const auto inv = inverse(local)) {
                 const auto radius = std::min(clip.radius, 0.5F * std::min(clip.rect.width, clip.rect.height));
-                state.mask = ClipMask{*inv, {clip.rect.width, clip.rect.height}, radius};
+                geometry.masks.push_back({*inv, {clip.rect.width, clip.rect.height}, radius, parent.mask});
+                state.mask = geometry.masks.size();
             } else {
                 state.scissor.width = 0;
             }
@@ -316,30 +320,36 @@ bool valid(Scale scale) noexcept {
     return finite(scale.x, scale.y) && scale.x > 0 && scale.y > 0;
 }
 
-Result<Geometry> buildGeometry(std::span<const DrawCommand> commands, PhysicalSize size, Scale scale) try {
+Result<void> buildGeometry(Geometry& geometry, std::span<const DrawCommand> commands,
+                           PhysicalSize size, Scale scale) try {
+    geometry.vertices.clear();
+    geometry.indices.clear();
+    geometry.batches.clear();
+    geometry.masks.clear();
     if (commands.size() > maxCommands || size.width <= 0 || size.height <= 0 || !valid(scale)) {
         return invalid("Draw list or framebuffer dimensions exceed renderer limits");
     }
-    Builder builder(size, scale);
+    Builder builder(geometry, size, scale);
     for (const auto& command : commands) {
         auto result = std::visit([&](const auto& entry) { return builder.process(entry); }, command);
         if (!result) {
-            return std::unexpected(result.error());
+            return result;
         }
     }
     if (builder.clipDepth || builder.opacityDepth || builder.transformDepth) {
         return invalid("Draw list stacks must be balanced");
     }
-    return std::move(builder.geometry);
+    return {};
 } catch (...) {
     return fail(ErrorCode::RES_002, "Could not allocate quad batches");
 }
 
-std::vector<PhysicalRect> bufferDamage(std::span<const LogicalRect> damage, PhysicalSize size, Scale scale) {
-    std::vector<PhysicalRect> result;
-    if (damage.size() > maxDamageRects) {
-        return result;
+std::span<const PhysicalRect> bufferDamage(std::span<PhysicalRect, maxDamageRects> storage,
+                                          std::span<const LogicalRect> damage, PhysicalSize size, Scale scale) {
+    if (damage.size() > storage.size()) {
+        return {};
     }
+    std::size_t count = 0;
     for (const auto rect : damage) {
         if (!valid(rect)) {
             return {};
@@ -353,10 +363,10 @@ std::vector<PhysicalRect> bufferDamage(std::span<const LogicalRect> damage, Phys
                            (y + rect.height) * scale.y}, size, true);
         if (box.width > 0 && box.height > 0) {
             box.y = size.height - box.y - box.height;
-            result.push_back(box);
+            storage[count++] = box;
         }
     }
-    return result;
+    return storage.first(count);
 }
 
 } // namespace jgt::gles::detail

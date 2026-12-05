@@ -1,6 +1,7 @@
 """Exercise the shell over private Sway, Wayland, niri and shell IPC sockets."""
 
 import argparse
+from array import array
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime
 import errno
@@ -60,34 +61,124 @@ def wayland_message(sender, opcode, payload=b""):
     return struct.pack("=II", sender, ((8 + len(payload)) << 16) | opcode) + payload
 
 
-def enable_virtual_pointer(sock, path, timeout):
-    """Give Sway's empty headless seat the pointer capability for its IPC commands."""
-    sock.settimeout(timeout)
-    sock.connect(str(path))
-    registry, sync, manager, pointer = 2, 3, 4, 5
-    interface = b"zwlr_virtual_pointer_manager_v1\0"
-    sock.sendall(wayland_message(1, 1, struct.pack("=I", registry)) +  # wl_display.get_registry
-                 wayland_message(1, 0, struct.pack("=I", sync)))  # wl_display.sync
-    deadline = time.monotonic() + timeout
-    global_name = None
+def wayland_events(sock, deadline):
     while True:
         sender, header = struct.unpack("=II", read_exact(sock, 8, deadline))
         size, opcode = header >> 16, header & 0xFFFF
         assert size >= 8 and size % 4 == 0, f"invalid Wayland message size: {size}"
         payload = read_exact(sock, size - 8, deadline)
         if sender == 1 and opcode == 0:  # wl_display.error
-            raise RuntimeError(f"virtual pointer setup failed: {payload!r}")
+            raise RuntimeError(f"Wayland protocol error: {payload!r}")
+        yield sender, opcode, payload
+
+
+def wayland_globals(sock, path, timeout):
+    sock.settimeout(timeout)
+    sock.connect(str(path))
+    registry, sync = 2, 3
+    sock.sendall(wayland_message(1, 1, struct.pack("=I", registry)) +  # wl_display.get_registry
+                 wayland_message(1, 0, struct.pack("=I", sync)))  # wl_display.sync
+    globals_by_interface = {}
+    for sender, opcode, payload in wayland_events(sock, time.monotonic() + timeout):
         if sender == sync:
             break
         if sender == registry and opcode == 0:  # wl_registry.global
             name, length = struct.unpack_from("=II", payload)
-            if payload[8:8 + length] == interface:
-                global_name = name
-    assert global_name is not None, "Sway did not advertise the virtual pointer protocol"
+            interface = bytes(payload[8:8 + length])
+            padded_length = length + (-length % 4)
+            version, = struct.unpack_from("=I", payload, 8 + padded_length)
+            globals_by_interface.setdefault(interface, []).append((name, version))
+    return registry, globals_by_interface
+
+
+def registry_bind(registry, interface, entry, object_id, version):
+    name, advertised_version = entry
+    assert advertised_version >= version, (interface, advertised_version, version)
     padded_interface = interface + b"\0" * (-len(interface) % 4)
-    bind = struct.pack("=II", global_name, len(interface)) + padded_interface + struct.pack("=II", 1, manager)
-    sock.sendall(wayland_message(registry, 0, bind) +  # wl_registry.bind
+    bind = struct.pack("=II", name, len(interface)) + padded_interface + struct.pack("=II", version, object_id)
+    return wayland_message(registry, 0, bind)
+
+
+def bind_global(registry, globals_by_interface, interface, object_id, version=1):
+    interface += b"\0"
+    entries = globals_by_interface.get(interface, [])
+    assert len(entries) == 1, (interface, entries)
+    return registry_bind(registry, interface, entries[0], object_id, version)
+
+
+def enable_virtual_pointer(sock, path, timeout):
+    """Give Sway's empty headless seat the pointer capability for its IPC commands."""
+    registry, globals_by_interface = wayland_globals(sock, path, timeout)
+    manager, pointer = 4, 5
+    sock.sendall(bind_global(registry, globals_by_interface, b"zwlr_virtual_pointer_manager_v1", manager) +
                  wayland_message(manager, 0, struct.pack("=II", 0, pointer)))  # create for the default seat
+
+
+class OutputPointer:
+    def __init__(self, sock, path, output, timeout):
+        self.sock = sock
+        registry, globals_by_interface = wayland_globals(sock, path, timeout)
+        output_interface = b"wl_output\0"
+        entries = globals_by_interface.get(output_interface, [])
+        output_ids = range(4, 4 + len(entries))
+        sync = output_ids.stop
+        binds = b"".join(registry_bind(registry, output_interface, entry, object_id, 4)
+                         for object_id, entry in zip(output_ids, entries))
+        sock.sendall(binds + wayland_message(1, 0, struct.pack("=I", sync)))  # wl_display.sync
+
+        target = None
+        output_name = output.encode() + b"\0"
+        for sender, opcode, payload in wayland_events(sock, time.monotonic() + timeout):
+            if sender == sync:
+                break
+            if sender in output_ids and opcode == 4:  # wl_output.name (since v4)
+                length, = struct.unpack_from("=I", payload)
+                if payload[4:4 + length] == output_name:
+                    target = sender
+        assert target is not None, f"no wl_output named {output}"
+
+        manager, self.object_id = sync + 1, sync + 2
+        # create_virtual_pointer_with_output on the default seat
+        sock.sendall(bind_global(registry, globals_by_interface, b"zwlr_virtual_pointer_manager_v1", manager, 2) +
+                     wayland_message(manager, 2, struct.pack("=III", 0, target, self.object_id)))
+
+    def click(self, x, y, width, height):
+        now = time.monotonic_ns() // 1_000_000 & 0xFFFFFFFF
+        motion = wayland_message(self.object_id, 1, struct.pack("=IIIII", now, x, y, width, height))
+        frame = wayland_message(self.object_id, 4)
+        button = 272  # BTN_LEFT
+        press = wayland_message(self.object_id, 2, struct.pack("=III", now, button, 1))
+        release = wayland_message(self.object_id, 2, struct.pack("=III", now, button, 0))
+        self.sock.sendall(motion + frame + press + frame + release + frame)
+
+
+class VirtualKeyboard:
+    def __init__(self, sock, path, timeout):
+        self.sock = sock
+        registry, globals_by_interface = wayland_globals(sock, path, timeout)
+        seat, manager, self.object_id = 4, 5, 6
+        sock.sendall(bind_global(registry, globals_by_interface, b"wl_seat", seat) +
+                     bind_global(registry, globals_by_interface, b"zwp_virtual_keyboard_manager_v1", manager) +
+                     wayland_message(manager, 0, struct.pack("=II", seat, self.object_id)))
+        # XKB keycodes are evdev keycodes plus eight.
+        keymap = b"""xkb_keymap {
+            xkb_keycodes { minimum = 8; maximum = 36; <TAB> = 23; <RTRN> = 36; };
+            xkb_types { type "ONE_LEVEL" { modifiers = None; map[None] = Level1; }; };
+            xkb_compatibility {};
+            xkb_symbols { key <TAB> { [ Tab ] }; key <RTRN> { [ Return ] }; };
+        };\0"""
+        with os.fdopen(os.memfd_create("jgt-e2e-keymap", os.MFD_CLOEXEC), "wb") as file:
+            file.write(keymap)
+            file.flush()
+            message = wayland_message(self.object_id, 0, struct.pack("=II", 1, len(keymap)))
+            written = sock.sendmsg([message], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [file.fileno()]))])
+            if written != len(message):
+                sock.sendall(message[written:])
+
+    def tap(self, key):
+        now = time.monotonic_ns() // 1_000_000 & 0xFFFFFFFF
+        self.sock.sendall(b"".join(wayland_message(self.object_id, 1, struct.pack("=III", now, key, state))
+                                  for state in (1, 0)))
 
 
 def shell_status(runtime, timeout):
@@ -177,7 +268,7 @@ class Sway:
         return json.loads(result.stdout)
 
     def command(self, *command):
-        result = self.request(*command)
+        result = self.request("--", *command)
         assert result and all(item["success"] for item in result), (command, result)
 
     def outputs(self):
@@ -185,7 +276,10 @@ class Sway:
                 if item["active"]}
 
     def has_pointer(self):
-        return any(seat["name"] == "seat0" and seat["capabilities"] & 1
+        return self.has_capability(1)
+
+    def has_capability(self, flag):
+        return any(seat["name"] == "seat0" and seat["capabilities"] & flag
                    for seat in self.request("-t", "get_seats"))
 
     @contextmanager
@@ -259,6 +353,45 @@ def hotplug(sway, expect):
     sway.command("output", added.pop(), "unplug")
     expect(lambda item: rendered_outputs(item, {OUTPUT}), "only the original output after unplug")
     assert set(sway.outputs()) == {OUTPUT}, "the new output was not removed from Sway"
+
+
+def add_scaled_output(sway, timeout):
+    sway.command("create_output")
+    added = wait_for(lambda _: set(sway.outputs()) - {OUTPUT}, "new Sway output", timeout)
+    assert len(added) == 1, added
+    output = next(iter(added))
+    assert output.startswith("HEADLESS-"), output
+    original = sway.outputs()[OUTPUT]
+    sway.command("output", output, "mode", "--custom", "1200x720", "scale", "1.5", "position",
+                 str(original["x"] + original["width"]), str(original["y"]))
+    expected = {"x": original["x"] + original["width"], "y": original["y"], "width": 800, "height": 480}
+    wait_for(lambda _: sway.outputs()[output] == expected, "scaled Sway output", timeout)
+    return output
+
+
+def interact_scaled(sway, output, pointer, keyboard, fake, expect, timeout):
+    rects = sway.outputs()
+    sizes = {OUTPUT: ([1280, 40], [1280, 40]), output: ([800, 40], [1200, 60])}
+
+    def bars_match(status):
+        return (rendered_outputs(status, set(sizes))
+                and all((item["bar_logical_size"], item["bar_buffer_size"]) == sizes[name]
+                        for name, item in outputs(status).items())
+                and outputs(status)[output]["workspaces"] == 2)
+
+    expect(bars_match, "two bars with their output's logical and buffer sizes")
+    assert fake.received_actions() == [], "unexpected action before clicking"
+    rect = rects[output]
+    # The first pill is at x=8..40 in surface-local coordinates. It starts
+    # active so the click does not rebuild the pills before the Tab test.
+    pointer.click(24, 20, rect["width"], rect["height"])
+    first_action = {"Action": {"FocusWorkspace": {"reference": {"Id": 1}}}}
+    wait_for(lambda _: fake.received_actions(), "workspace click on the scaled bar", timeout)
+    assert fake.received_actions() == [first_action], fake.received_actions()
+    keyboard.tap(15)  # KEY_TAB: the next workspace pill should receive focus.
+    keyboard.tap(28)  # KEY_ENTER: activate the focused pill.
+    wait_for(lambda _: len(fake.received_actions()) >= 2, "keyboard activation on the scaled bar", timeout)
+    assert fake.received_actions() == [first_action, *EXPECTED_ACTIONS], fake.received_actions()
 
 
 def resources(pid):
@@ -383,23 +516,31 @@ def run(args, runtime, wayland, log):
             assert "JGT-GPU-001" in log.read_text(), "missing EGL initialization diagnostic"
             return
 
+        if args.mode in ("lifecycle", "fractional"):
+            sway = Sway(wait_for(lambda _: sway_socket(runtime), "private Sway IPC socket", timeout))
+            assert set(sway.outputs()) == {OUTPUT}, "expected one initial headless output"
+            if args.mode == "lifecycle" and not sway.has_capability(1):
+                pointer = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+                enable_virtual_pointer(pointer, wayland, timeout)
+                wait_for(lambda _: sway.has_capability(1), "pointer capability on seat0", timeout)
+        workspace_output = OUTPUT
+        if args.mode == "fractional":
+            workspace_output = add_scaled_output(sway, timeout)
+            sock = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+            pointer = OutputPointer(sock, wayland, workspace_output, timeout)
+            wait_for(lambda _: sway.has_capability(1), "pointer capability on seat0", timeout)
+            sock = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+            keyboard = VirtualKeyboard(sock, wayland, timeout)
+            wait_for(lambda _: sway.has_capability(2), "keyboard capability on seat0", timeout)
+
         if args.mode == "corrupt-config":
             config, invalid = corrupt_config()
         else:
             path = runtime / "fake-niri.sock"
             app_ids = ("اختبار",) if args.mode == "unicode" else ("test-a", "test-b")
-            fake = stack.enter_context(closing(FakeNiri(OUTPUT, 1280, 720, app_ids)))
+            fake = stack.enter_context(closing(FakeNiri(workspace_output, 1280, 720, app_ids)))
             fake.start(path)
             env["NIRI_SOCKET"] = str(path)
-
-        if args.mode == "lifecycle":
-            sway = Sway(wait_for(lambda _: sway_socket(runtime), "private Sway IPC socket", timeout))
-            rect = sway.outputs()[OUTPUT]
-            assert set(sway.outputs()) == {OUTPUT}, "expected one initial headless output"
-            if not sway.has_pointer():
-                pointer = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
-                enable_virtual_pointer(pointer, wayland, timeout)
-                wait_for(lambda _: sway.has_pointer(), "pointer capability on seat0", timeout)
 
         notify_path = runtime / "notify.sock"
         notify = stack.enter_context(private_socket(socket.SOCK_DGRAM, notify_path))
@@ -411,10 +552,12 @@ def run(args, runtime, wayland, log):
             return wait_status(runtime, process, predicate, description, timeout)
 
         if args.mode == "lifecycle":
-            interact(sway, rect, fake, expect)
+            interact(sway, sway.outputs()[OUTPUT], fake, expect)
             hotplug_cycles(sway, process, expect, args.sanitized)
             replacement = stack.enter_context(closing(FakeNiri(OUTPUT, 1280, 720, ("test-reconnected",))))
             niri_loss_and_recovery(fake, replacement, path, expect)
+        elif args.mode == "fractional":
+            interact_scaled(sway, workspace_output, pointer, keyboard, fake, expect, timeout)
         elif args.mode == "corrupt-config":
             status = expect(lambda item: rendered_outputs(item, {OUTPUT}), "default shell surfaces")
             assert outputs(status)[OUTPUT]["bar_height"] == 40 and not status["safe_mode"], status
@@ -430,14 +573,14 @@ def run(args, runtime, wayland, log):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("shell")
-    parser.add_argument("mode", choices=("lifecycle", "corrupt-config", "gpu-failure", "unicode"))
+    parser.add_argument("mode", choices=("lifecycle", "fractional", "corrupt-config", "gpu-failure", "unicode"))
     parser.add_argument("--mesa-vendor", required=True)
     parser.add_argument("--sanitized", action="store_true")
     args = parser.parse_args()
     runtime, wayland = runtime_paths()
     log = runtime / "shell-e2e.log"
     try:
-        if args.mode == "lifecycle" and not shutil.which("swaymsg"):
+        if args.mode in ("lifecycle", "fractional") and not shutil.which("swaymsg"):
             raise Skip("swaymsg unavailable")
         run(args, runtime, wayland, log)
     except Skip as error:
@@ -551,8 +694,8 @@ if __name__ == "__main__":
             print(f"SKIP: {error}", file=sys.stderr)
             sys.exit(77)
     else:
-        if len(sys.argv) > 2 and sys.argv[2] == "lifecycle":
-            # The lifecycle test clicks the top bar at fixed screen coordinates.
+        if len(sys.argv) > 2 and sys.argv[2] in ("lifecycle", "fractional"):
+            # These modes click the top bar at fixed surface coordinates; the schema default is bottom.
             config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
             config.parent.mkdir(mode=0o700, exist_ok=True)
             config.write_text('{"schemaVersion":1,"bar":{"position":"top"}}')
