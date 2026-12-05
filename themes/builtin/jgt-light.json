@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "id": "builtin:jgt-light",
+  "name": "JGT Light",
+  "attribution": {
+    "family": "JGT",
+    "variant": "Light"
+  },
+  "appearance": "light",
+  "colour": {
+    "background": "#f5f7fb",
+    "surface": "#ffffff",
+    "raised": "#e9edf4",
+    "text": "#171e2a",
+    "textMuted": "#34465b",
+    "textDisabled": "#26394e",
+    "border": "#526782",
+    "accent": "#193e75",
+    "onAccent": "#ffffff",
+    "focus": "#193e75",
+    "selection": "#193e75",
+    "onSelection": "#ffffff",
+    "info": "#164569",
+    "success": "#165438",
+    "warning": "#654300",
+    "danger": "#732c32",
+    "scrim": "#131620",
+    "shadow": "#080b10"
+  },
+  "typography": {
+    "families": [
+      "sans-serif"
+    ],
+    "roles": {
+      "caption": {
+        "size": 12,
+        "weight": 400,
+        "lineHeight": 1.4
+      },
+      "body": {
+        "size": 14,
+        "weight": 400,
+        "lineHeight": 1.45
+      },
+      "label": {
+        "size": 14,
+        "weight": 600,
+        "lineHeight": 1.35
+      },
+      "title": {
+        "size": 20,
+        "weight": 600,
+        "lineHeight": 1.25
+      },
+      "display": {
+        "size": 28,
+        "weight": 700,
+        "lineHeight": 1.2
+      }
+    }
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24
+  },
+  "geometry": {
+    "controlMin": 32,
+    "targetMin": 32,
+    "iconSize": 16,
+    "radius": 6,
+    "panelRadius": 12
+  },
+  "border": {
+    "width": 1,
+    "focusWidth": 2,
+    "focusOffset": 2
+  },
+  "opacity": {
+    "panel": 1,
+    "overlay": 0.6,
+    "disabled": 0.75
+  },
+  "effects": {
+    "blur": false,
+    "shadowRadius": 12,
+    "shadowOffsetY": 4,
+    "shadowOpacity": 0.24
+  },
+  "motion": {
+    "enterMs": 140,
+    "exitMs": 100,
+    "stateMs": 90,
+    "easing": "ease-out"
+  },
+  "interaction": {
+    "hover": 0.04,
+    "pressed": 0.08,
+    "selected": 0.12
+  }
+}

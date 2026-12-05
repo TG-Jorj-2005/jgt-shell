@@ -56,23 +56,21 @@ If candidate B is chosen, apply the recorded MIT AND FTL terms to PlutoVG and it
 
 ### Theme palette sources (data assets)
 
-Palettes are data, not code, but their licences still apply when JGT ships them. **VERIFIED** through the GitHub API (`public-repo-metadata.txt`). Record source, revision and licence for each shipped palette in `THIRD_PARTY_NOTICES` ([ADR-0018](docs/adr/0018-theming.md)).
+Palette redistribution follows the upstream licences. The pinned source inventory records each shipped palette's source file, revision, licence and hash. [Palette source inventory](third_party/theme-palettes/README.md), [ADR-0018](docs/adr/0018-theming.md)
 
 | Theme | Source and licence |
 |---|---|
 | Catppuccin | `catppuccin/palette` MIT (Latte, Frappé, Macchiato, Mocha) |
-| Tokyo Night | `enkia/tokyo-night-vscode-theme` MIT (Night, Storm, Light) and `folke/tokyonight.nvim` Apache-2.0 (Night, Storm, Moon, Day) |
+| Tokyo Night | `folke/tokyonight.nvim` Apache-2.0 (Night, Storm, Moon, Day) |
 | Nord | `nordtheme/nord` MIT (dark only; no official light) |
-| Gruvbox | `morhetz/gruvbox`: the API reports no licence (the README states MIT/X11); `gruvbox-community/gruvbox` has an MIT LICENSE |
-| Dracula | `dracula/dracula-theme` MIT. Dracula PRO is commercial and must be excluded. A light variant is not verified. |
+| Gruvbox | `gruvbox-community/gruvbox` MIT (Dark, Light) |
+| Dracula | `dracula/dracula-theme` MIT (Dracula and the official light variant Alucard, **VERIFIED** at pinned revision `f7dd2bb6a8a35637a398e8a8a3a0bab5174aa18d`). |
 | Rosé Pine | `rose-pine/palette` MIT (Main, Moon, Dawn) |
 | Everforest | `sainnhe/everforest` MIT (dark/light, hard/medium/soft) |
 | One Dark / One Light | `atom/one-dark-syntax` and `atom/one-light-syntax` MIT (archived) |
 | Kanagawa | `rebelot/kanagawa.nvim` MIT (Wave, Dragon, Lotus) |
 | Solarized | `altercation/solarized` MIT (dark/light) |
 | Monochrome | Original, from niri-monochrome: bg `#080808`, surface `#141414`, card `#1a1a1a`, line `#292929`, dim `#999999`, fg `#ffffff`, accent `#f5f5f5` |
-
-Gruvbox: prefer the `gruvbox-community` source, which has a LICENSE file. Dracula PRO is excluded.
 
 ### Linkage, redistribution and reproducibility
 

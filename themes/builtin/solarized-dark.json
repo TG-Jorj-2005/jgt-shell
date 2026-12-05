@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 1,
+  "id": "builtin:solarized-dark",
+  "name": "Solarized Dark",
+  "appearance": "dark",
+  "attribution": {
+    "family": "Solarized",
+    "variant": "Dark",
+    "repo": "https://github.com/altercation/solarized",
+    "revision": "62f656a02f93c5190a8753159e34b385588d5ff3",
+    "licence": "MIT",
+    "adjustments": [
+      {
+        "role": "accent",
+        "upstreamName": "blue",
+        "mixTarget": "text",
+        "ratio": 0.4
+      },
+      {
+        "role": "textMuted",
+        "upstreamName": "base01",
+        "mixTarget": "text",
+        "ratio": 0.98
+      },
+      {
+        "role": "border",
+        "upstreamName": "base01",
+        "mixTarget": "text",
+        "ratio": 0.4
+      },
+      {
+        "role": "danger",
+        "upstreamName": "red",
+        "mixTarget": "text",
+        "ratio": 0.48
+      },
+      {
+        "role": "selection",
+        "upstreamName": "blue",
+        "mixTarget": "text",
+        "ratio": 0.4
+      },
+      {
+        "role": "surface",
+        "upstreamName": "base02",
+        "mixTarget": "background",
+        "ratio": 0.7
+      },
+      {
+        "role": "raised",
+        "upstreamName": "base01",
+        "mixTarget": "background",
+        "ratio": 0.96
+      }
+    ]
+  },
+  "colour": {
+    "background": "#002b36",
+    "surface": "#022e3a",
+    "raised": "#042e39",
+    "text": "#93a1a1",
+    "textMuted": "#92a0a0",
+    "textDisabled": "#fdf6e3",
+    "border": "#708287",
+    "accent": "#5294be",
+    "onAccent": "#002b36",
+    "focus": "#268bd2",
+    "selection": "#5294be",
+    "onSelection": "#002b36",
+    "info": "#2aa198",
+    "success": "#859900",
+    "warning": "#b58900",
+    "danger": "#b96766",
+    "scrim": "#002b36",
+    "shadow": "#002b36"
+  },
+  "typography": {
+    "families": [
+      "sans-serif"
+    ],
+    "roles": {
+      "caption": {
+        "size": 12,
+        "weight": 400,
+        "lineHeight": 1.4
+      },
+      "body": {
+        "size": 14,
+        "weight": 400,
+        "lineHeight": 1.45
+      },
+      "label": {
+        "size": 14,
+        "weight": 600,
+        "lineHeight": 1.35
+      },
+      "title": {
+        "size": 20,
+        "weight": 600,
+        "lineHeight": 1.25
+      },
+      "display": {
+        "size": 28,
+        "weight": 700,
+        "lineHeight": 1.2
+      }
+    }
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24
+  },
+  "geometry": {
+    "controlMin": 32,
+    "targetMin": 32,
+    "iconSize": 16,
+    "radius": 6,
+    "panelRadius": 12
+  },
+  "border": {
+    "width": 1,
+    "focusWidth": 2,
+    "focusOffset": 2
+  },
+  "opacity": {
+    "panel": 1,
+    "overlay": 0.6,
+    "disabled": 0.75
+  },
+  "effects": {
+    "blur": false,
+    "shadowRadius": 12,
+    "shadowOffsetY": 4,
+    "shadowOpacity": 0.24
+  },
+  "motion": {
+    "enterMs": 140,
+    "exitMs": 100,
+    "stateMs": 90,
+    "easing": "ease-out"
+  },
+  "interaction": {
+    "hover": 0.04,
+    "pressed": 0.08,
+    "selected": 0.12
+  }
+}

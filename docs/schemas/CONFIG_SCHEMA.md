@@ -37,6 +37,7 @@ This is a Draft 2020-12 proposal for the schema shipped at `config/schemas/confi
   },
   "$defs": {
     "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+    "themeId": {"type": "string", "maxLength": 80, "pattern": "^(builtin|user):[a-z0-9]+([.-][a-z0-9]+)*$"},
     "text": {"type": "string", "minLength": 1, "maxLength": 128},
     "path": {"type": "string", "minLength": 1, "maxLength": 4096},
     "argv": {
@@ -53,7 +54,7 @@ This is a Draft 2020-12 proposal for the schema shipped at `config/schemas/confi
     "general": {
       "type": "object", "additionalProperties": false,
       "properties": {
-        "theme": {"$ref": "#/$defs/id", "default": "builtin.catppuccin.mocha"},
+        "theme": {"$ref": "#/$defs/themeId", "default": "builtin:jgt-dark"},
         "style": {"enum": ["glass", "solid", "flat", "minimal", "rounded"], "default": "glass"},
         "accentColor": {"anyOf": [{"$ref": "#/$defs/color"}, {"type": "null"}], "default": null},
         "grayscaleAppIcons": {"$ref": "#/$defs/off"},
@@ -393,7 +394,7 @@ T6a parses and validates `bar.enabled`, `position`, `height`, `widthPercent`, `m
 
 T6a parses and validates `dock.enabled`, `position`, `autoHide`, `iconSize`, `hideDelayMs`, `triggerSize`, `showRunning`, `groupWindows` and `pinnedApps`. The current dock uses enabled state, position and pinned apps. Each `monitors` entry accepts sparse overrides of the supported bar, dock and wallpaper members. Each key is 1–512 UTF-8 bytes and the map permits 64 entries. Arrays replace as a unit, including an explicit empty array. An explicit null wallpaper path clears an inherited image. The static wallpaper renderer also accepts `directory` and `backgroundColor` as aliases for `path` and `color`.
 
-- Treat theme IDs, the example default theme, and schema bounds beyond the lead decisions as proposed. Native starts with the fields' annotated defaults except where a runtime default is specified here. An omitted object is equivalent to an empty object, including monitor subobjects before inheritance. `qalc` starts disabled even if its provider object only sets a timeout. Other implemented built-in providers are enabled by default subject to backend availability. The clipboard provider requires enabled history and a supported backend.
+- Theme IDs use `builtin:<id>` or `user:<id>`. The default is `builtin:jgt-dark`. Native starts with the fields' annotated defaults except where a runtime default is specified here. An omitted object is equivalent to an empty object, including monitor subobjects before inheritance. `qalc` starts disabled even if its provider object only sets a timeout. Other implemented built-in providers are enabled by default subject to backend availability. The clipboard provider requires enabled history and a supported backend.
 - With a software renderer, `graphics.softwareRendering = notify` runs in forced Lite and reports JGT-GPU-005 with an indicator. `refuse` exits with an actionable report. `allow` is for tests and CI.
 - `graphics.eglVendor` defaults to `auto`, which pins Mesa when the compositor's linux-dmabuf v4+ main device maps to an allowlisted Mesa driver. `mesa` permits other identified drivers except proprietary NVIDIA drivers. Either policy leaves EGL selection to the system if the driver cannot be identified, the Mesa vendor manifest is unavailable, or the user's environment sets a vendor or PRIME override. `system` always uses EGL's system selection. Product children inherit no Mesa pin. [ADR-0016](../adr/0016-gpu-selection.md)
 - `render.partialRedraw` stays off until Phase 3 shows pixel equivalence and a measured benefit. [ADR-0004](../adr/0004-renderer.md)
@@ -421,7 +422,7 @@ The example uses a sparse override for a fictional monitor key. It demonstrates 
 {
   "schemaVersion": 1,
   "general": {
-    "theme": "builtin.catppuccin.mocha",
+    "theme": "builtin:catppuccin-mocha",
     "style": "glass",
     "accentColor": null,
     "grayscaleAppIcons": false,

@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "id": "builtin:gruvbox-dark",
+  "name": "Gruvbox Dark",
+  "appearance": "dark",
+  "attribution": {
+    "family": "Gruvbox",
+    "variant": "Dark",
+    "repo": "https://github.com/gruvbox-community/gruvbox",
+    "revision": "180ad85971343df68be3422a5630fa84e45a9ab2",
+    "licence": "MIT",
+    "adjustments": [
+      {
+        "role": "textMuted",
+        "upstreamName": "light2",
+        "mixTarget": "text",
+        "ratio": 0.16
+      },
+      {
+        "role": "border",
+        "upstreamName": "dark4",
+        "mixTarget": "text",
+        "ratio": 0.42
+      },
+      {
+        "role": "info",
+        "upstreamName": "bright_blue",
+        "mixTarget": "text",
+        "ratio": 0.12
+      },
+      {
+        "role": "warning",
+        "upstreamName": "neutral_yellow",
+        "mixTarget": "text",
+        "ratio": 0.04
+      },
+      {
+        "role": "danger",
+        "upstreamName": "bright_red",
+        "mixTarget": "text",
+        "ratio": 0.36
+      }
+    ]
+  },
+  "colour": {
+    "background": "#282828",
+    "surface": "#3c3836",
+    "raised": "#504945",
+    "text": "#fbf1c7",
+    "textMuted": "#dbcba7",
+    "textDisabled": "#fbf1c7",
+    "border": "#b1a68e",
+    "accent": "#8ec07c",
+    "onAccent": "#1d2021",
+    "focus": "#8ec07c",
+    "selection": "#8ec07c",
+    "onSelection": "#1d2021",
+    "info": "#91ae9e",
+    "success": "#b8bb26",
+    "warning": "#d89d28",
+    "danger": "#fb8569",
+    "scrim": "#32302f",
+    "shadow": "#1d2021"
+  },
+  "typography": {
+    "families": [
+      "sans-serif"
+    ],
+    "roles": {
+      "caption": {
+        "size": 12,
+        "weight": 400,
+        "lineHeight": 1.4
+      },
+      "body": {
+        "size": 14,
+        "weight": 400,
+        "lineHeight": 1.45
+      },
+      "label": {
+        "size": 14,
+        "weight": 600,
+        "lineHeight": 1.35
+      },
+      "title": {
+        "size": 20,
+        "weight": 600,
+        "lineHeight": 1.25
+      },
+      "display": {
+        "size": 28,
+        "weight": 700,
+        "lineHeight": 1.2
+      }
+    }
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24
+  },
+  "geometry": {
+    "controlMin": 32,
+    "targetMin": 32,
+    "iconSize": 16,
+    "radius": 6,
+    "panelRadius": 12
+  },
+  "border": {
+    "width": 1,
+    "focusWidth": 2,
+    "focusOffset": 2
+  },
+  "opacity": {
+    "panel": 1,
+    "overlay": 0.6,
+    "disabled": 0.75
+  },
+  "effects": {
+    "blur": false,
+    "shadowRadius": 12,
+    "shadowOffsetY": 4,
+    "shadowOpacity": 0.24
+  },
+  "motion": {
+    "enterMs": 140,
+    "exitMs": 100,
+    "stateMs": 90,
+    "easing": "ease-out"
+  },
+  "interaction": {
+    "hover": 0.04,
+    "pressed": 0.08,
+    "selected": 0.12
+  }
+}

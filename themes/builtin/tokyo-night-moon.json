@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "id": "builtin:tokyo-night-moon",
+  "name": "Tokyo Night Moon",
+  "appearance": "dark",
+  "attribution": {
+    "family": "Tokyo Night",
+    "variant": "Moon",
+    "repo": "https://github.com/folke/tokyonight.nvim",
+    "revision": "d8e9ca64c0b8e574051f14bf1486ecd12b81de89",
+    "licence": "Apache-2.0",
+    "adjustments": [
+      {
+        "role": "textMuted",
+        "upstreamName": "fg_dark",
+        "mixTarget": "text",
+        "ratio": 0.48
+      },
+      {
+        "role": "danger",
+        "upstreamName": "red1",
+        "mixTarget": "text",
+        "ratio": 0.38
+      }
+    ]
+  },
+  "colour": {
+    "background": "#1e2030",
+    "surface": "#222436",
+    "raised": "#2f334d",
+    "text": "#c8d3f5",
+    "textMuted": "#a4aed5",
+    "textDisabled": "#c8d3f5",
+    "border": "#589ed7",
+    "accent": "#82aaff",
+    "onAccent": "#222436",
+    "focus": "#82aaff",
+    "selection": "#82aaff",
+    "onSelection": "#1e2030",
+    "info": "#86e1fc",
+    "success": "#c3e88d",
+    "warning": "#ffc777",
+    "danger": "#c67591",
+    "scrim": "#1e2030",
+    "shadow": "#1b1d2b"
+  },
+  "typography": {
+    "families": [
+      "sans-serif"
+    ],
+    "roles": {
+      "caption": {
+        "size": 12,
+        "weight": 400,
+        "lineHeight": 1.4
+      },
+      "body": {
+        "size": 14,
+        "weight": 400,
+        "lineHeight": 1.45
+      },
+      "label": {
+        "size": 14,
+        "weight": 600,
+        "lineHeight": 1.35
+      },
+      "title": {
+        "size": 20,
+        "weight": 600,
+        "lineHeight": 1.25
+      },
+      "display": {
+        "size": 28,
+        "weight": 700,
+        "lineHeight": 1.2
+      }
+    }
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24
+  },
+  "geometry": {
+    "controlMin": 32,
+    "targetMin": 32,
+    "iconSize": 16,
+    "radius": 6,
+    "panelRadius": 12
+  },
+  "border": {
+    "width": 1,
+    "focusWidth": 2,
+    "focusOffset": 2
+  },
+  "opacity": {
+    "panel": 1,
+    "overlay": 0.6,
+    "disabled": 0.75
+  },
+  "effects": {
+    "blur": false,
+    "shadowRadius": 12,
+    "shadowOffsetY": 4,
+    "shadowOpacity": 0.24
+  },
+  "motion": {
+    "enterMs": 140,
+    "exitMs": 100,
+    "stateMs": 90,
+    "easing": "ease-out"
+  },
+  "interaction": {
+    "hover": 0.04,
+    "pressed": 0.08,
+    "selected": 0.12
+  }
+}

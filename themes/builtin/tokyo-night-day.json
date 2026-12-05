@@ -1,0 +1,186 @@
+{
+  "schemaVersion": 1,
+  "id": "builtin:tokyo-night-day",
+  "name": "Tokyo Night Day",
+  "appearance": "light",
+  "attribution": {
+    "family": "Tokyo Night",
+    "variant": "Day",
+    "repo": "https://github.com/folke/tokyonight.nvim",
+    "revision": "d8e9ca64c0b8e574051f14bf1486ecd12b81de89",
+    "licence": "Apache-2.0",
+    "adjustments": [
+      {
+        "role": "accent",
+        "upstreamName": "blue",
+        "mixTarget": "text",
+        "ratio": 0.92
+      },
+      {
+        "role": "onAccent",
+        "upstreamName": "bg",
+        "mixTarget": "white",
+        "ratio": 0.1
+      },
+      {
+        "role": "text",
+        "upstreamName": "fg",
+        "mixTarget": "black",
+        "ratio": 0.26
+      },
+      {
+        "role": "textMuted",
+        "upstreamName": "fg_dark",
+        "mixTarget": "black",
+        "ratio": 0.36
+      },
+      {
+        "role": "border",
+        "upstreamName": "border_highlight",
+        "mixTarget": "black",
+        "ratio": 0.26
+      },
+      {
+        "role": "focus",
+        "upstreamName": "blue",
+        "mixTarget": "text",
+        "ratio": 0.92
+      },
+      {
+        "role": "info",
+        "upstreamName": "cyan",
+        "mixTarget": "text",
+        "ratio": 0.28
+      },
+      {
+        "role": "success",
+        "upstreamName": "green",
+        "mixTarget": "black",
+        "ratio": 0.06
+      },
+      {
+        "role": "warning",
+        "upstreamName": "warning",
+        "mixTarget": "black",
+        "ratio": 0.1
+      },
+      {
+        "role": "danger",
+        "upstreamName": "red1",
+        "mixTarget": "black",
+        "ratio": 0.1
+      },
+      {
+        "role": "selection",
+        "upstreamName": "blue",
+        "mixTarget": "text",
+        "ratio": 0.92
+      },
+      {
+        "role": "onSelection",
+        "upstreamName": "bg",
+        "mixTarget": "white",
+        "ratio": 0.1
+      },
+      {
+        "role": "textDisabled",
+        "upstreamName": "fg",
+        "mixTarget": "black",
+        "ratio": 0.54
+      }
+    ]
+  },
+  "colour": {
+    "background": "#e1e2e7",
+    "surface": "#d0d5e3",
+    "raised": "#c4c8da",
+    "text": "#29478d",
+    "textMuted": "#3e4971",
+    "textDisabled": "#192c58",
+    "border": "#2f6e79",
+    "accent": "#3662c2",
+    "onAccent": "#e4e5e9",
+    "focus": "#3662c2",
+    "selection": "#3662c2",
+    "onSelection": "#e4e5e9",
+    "info": "#0f6ca2",
+    "success": "#536e36",
+    "warning": "#7e6138",
+    "danger": "#b23c3c",
+    "scrim": "#d0d5e3",
+    "shadow": "#b4b5b9"
+  },
+  "typography": {
+    "families": [
+      "sans-serif"
+    ],
+    "roles": {
+      "caption": {
+        "size": 12,
+        "weight": 400,
+        "lineHeight": 1.4
+      },
+      "body": {
+        "size": 14,
+        "weight": 400,
+        "lineHeight": 1.45
+      },
+      "label": {
+        "size": 14,
+        "weight": 600,
+        "lineHeight": 1.35
+      },
+      "title": {
+        "size": 20,
+        "weight": 600,
+        "lineHeight": 1.25
+      },
+      "display": {
+        "size": 28,
+        "weight": 700,
+        "lineHeight": 1.2
+      }
+    }
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24
+  },
+  "geometry": {
+    "controlMin": 32,
+    "targetMin": 32,
+    "iconSize": 16,
+    "radius": 6,
+    "panelRadius": 12
+  },
+  "border": {
+    "width": 1,
+    "focusWidth": 2,
+    "focusOffset": 2
+  },
+  "opacity": {
+    "panel": 1,
+    "overlay": 0.6,
+    "disabled": 0.75
+  },
+  "effects": {
+    "blur": false,
+    "shadowRadius": 12,
+    "shadowOffsetY": 4,
+    "shadowOpacity": 0.24
+  },
+  "motion": {
+    "enterMs": 140,
+    "exitMs": 100,
+    "stateMs": 90,
+    "easing": "ease-out"
+  },
+  "interaction": {
+    "hover": 0.04,
+    "pressed": 0.08,
+    "selected": 0.12
+  }
+}

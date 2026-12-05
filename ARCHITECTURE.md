@@ -39,6 +39,7 @@ Package T1, the module framework, is implemented and tested. [Task 3 plan](docs/
 - **`jgt_services`.** Connects session and system D-Bus to the core event loop with cancellable calls, typed properties, owner tracking and bounded reconnects. `PowerService` publishes UPower battery data and power-profiles-daemon state independently and changes profiles only through its explicit action.
 - The shell does not instantiate these yet. Integration happens when service and desktop modules are added in T3 to T6.
 - **T6a per-output desktop.** Wayland supplies connected outputs and niri supplies EDID fields to the monitor-key resolver. The shell merges sparse overrides before creating each output's bar, dock and wallpaper. The bar instantiates configured widgets through `WidgetRegistry` and reports typed refusals. The privacy widget derives active, hidden or unknown presentation from the cast snapshot. Status publishes connector and key kind. [Desktop implementation](modules/views.cpp) · [Shell implementation](apps/shell/shell.cpp)
+- **`jgt_theme` catalogue.** The build embeds 32 immutable theme documents. ThemeEngine validates and lists built-in and user themes, supports inheritance and single-step rollback, and supplies offline theme validation to `jgtctl`. [Theme API](libs/theme/include/jgt/theme/theme.hpp), [Design system](DESIGN_SYSTEM.md#curated-families)
 
 ## 1. Layers and dependency rules
 

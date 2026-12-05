@@ -51,6 +51,14 @@ jgt_set_warnings(jgt_unit_tests)
 jgt_enable_sanitizers(jgt_unit_tests)
 catch_discover_tests(jgt_unit_tests PROPERTIES LABELS unit TIMEOUT 20)
 
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+foreach(check IN ITEMS deterministic frozen_bytes provenance invariants)
+    add_test(NAME "theme_builtin_${check}"
+        COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/theme/builtins.py"
+            "BuiltinTests.test_${check}")
+    set_tests_properties("theme_builtin_${check}" PROPERTIES LABELS unit TIMEOUT 20)
+endforeach()
+
 # The allocation test replaces the global operator new to count heap allocations per frame.
 # Sanitizer runtimes own operator new (TSan links its own definition), so the count is only
 # meaningful, and the test is only built, without sanitizers. Debug, release and Clang run it.

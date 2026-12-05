@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 1,
+  "id": "builtin:one-light",
+  "name": "One Light",
+  "appearance": "light",
+  "attribution": {
+    "family": "One",
+    "variant": "One Light",
+    "repo": "https://github.com/atom/one-light-syntax",
+    "revision": "d84579027410c576086dfca14d934c4bd74b0438",
+    "licence": "MIT",
+    "adjustments": [
+      {
+        "role": "accent",
+        "upstreamName": "hue-2",
+        "mixTarget": "text",
+        "ratio": 0.16
+      },
+      {
+        "role": "textMuted",
+        "upstreamName": "mono-2",
+        "mixTarget": "text",
+        "ratio": 0.36
+      },
+      {
+        "role": "border",
+        "upstreamName": "mono-3",
+        "mixTarget": "text",
+        "ratio": 0.42
+      },
+      {
+        "role": "focus",
+        "upstreamName": "hue-2",
+        "mixTarget": "text",
+        "ratio": 0.12
+      },
+      {
+        "role": "info",
+        "upstreamName": "hue-1",
+        "mixTarget": "text",
+        "ratio": 0.08
+      },
+      {
+        "role": "success",
+        "upstreamName": "hue-4",
+        "mixTarget": "text",
+        "ratio": 0.3
+      },
+      {
+        "role": "warning",
+        "upstreamName": "hue-6-2",
+        "mixTarget": "text",
+        "ratio": 0.3
+      },
+      {
+        "role": "selection",
+        "upstreamName": "hue-2",
+        "mixTarget": "text",
+        "ratio": 0.16
+      },
+      {
+        "role": "surface",
+        "upstreamName": "mono-3",
+        "mixTarget": "background",
+        "ratio": 0.72
+      },
+      {
+        "role": "raised",
+        "upstreamName": "mono-2",
+        "mixTarget": "background",
+        "ratio": 0.82
+      }
+    ]
+  },
+  "colour": {
+    "background": "#fafafa",
+    "surface": "#e1e1e3",
+    "raised": "#e0e0e2",
+    "text": "#383a42",
+    "textMuted": "#575a64",
+    "textDisabled": "#383a42",
+    "border": "#74767d",
+    "accent": "#3f6ed6",
+    "onAccent": "#fafafa",
+    "focus": "#3f71dd",
+    "selection": "#3f6ed6",
+    "onSelection": "#fafafa",
+    "info": "#057eb2",
+    "success": "#49824b",
+    "warning": "#986e15",
+    "danger": "#ca1243",
+    "scrim": "#fafafa",
+    "shadow": "#fafafa"
+  },
+  "typography": {
+    "families": [
+      "sans-serif"
+    ],
+    "roles": {
+      "caption": {
+        "size": 12,
+        "weight": 400,
+        "lineHeight": 1.4
+      },
+      "body": {
+        "size": 14,
+        "weight": 400,
+        "lineHeight": 1.45
+      },
+      "label": {
+        "size": 14,
+        "weight": 600,
+        "lineHeight": 1.35
+      },
+      "title": {
+        "size": 20,
+        "weight": 600,
+        "lineHeight": 1.25
+      },
+      "display": {
+        "size": 28,
+        "weight": 700,
+        "lineHeight": 1.2
+      }
+    }
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24
+  },
+  "geometry": {
+    "controlMin": 32,
+    "targetMin": 32,
+    "iconSize": 16,
+    "radius": 6,
+    "panelRadius": 12
+  },
+  "border": {
+    "width": 1,
+    "focusWidth": 2,
+    "focusOffset": 2
+  },
+  "opacity": {
+    "panel": 1,
+    "overlay": 0.6,
+    "disabled": 0.75
+  },
+  "effects": {
+    "blur": false,
+    "shadowRadius": 12,
+    "shadowOffsetY": 4,
+    "shadowOpacity": 0.24
+  },
+  "motion": {
+    "enterMs": 140,
+    "exitMs": 100,
+    "stateMs": 90,
+    "easing": "ease-out"
+  },
+  "interaction": {
+    "hover": 0.04,
+    "pressed": 0.08,
+    "selected": 0.12
+  }
+}

@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "id": "builtin:everforest-dark-medium",
+  "name": "Everforest Dark Medium",
+  "appearance": "dark",
+  "attribution": {
+    "family": "Everforest",
+    "variant": "Dark Medium",
+    "repo": "https://github.com/sainnhe/everforest",
+    "revision": "85a86eb62409e3ec88713bff3d1b9d7374e112e4",
+    "licence": "MIT",
+    "adjustments": [
+      {
+        "role": "textMuted",
+        "upstreamName": "grey2",
+        "mixTarget": "text",
+        "ratio": 0.02
+      },
+      {
+        "role": "border",
+        "upstreamName": "grey0",
+        "mixTarget": "text",
+        "ratio": 0.08
+      },
+      {
+        "role": "surface",
+        "upstreamName": "bg0",
+        "mixTarget": "background",
+        "ratio": 0.7
+      },
+      {
+        "role": "raised",
+        "upstreamName": "bg1",
+        "mixTarget": "background",
+        "ratio": 0.8
+      }
+    ]
+  },
+  "colour": {
+    "background": "#232a2e",
+    "surface": "#262d32",
+    "raised": "#262e32",
+    "text": "#d3c6aa",
+    "textMuted": "#9eaaa0",
+    "textDisabled": "#d3c6aa",
+    "border": "#81897c",
+    "accent": "#83c092",
+    "onAccent": "#232a2e",
+    "focus": "#83c092",
+    "selection": "#83c092",
+    "onSelection": "#232a2e",
+    "info": "#7fbbb3",
+    "success": "#a7c080",
+    "warning": "#dbbc7f",
+    "danger": "#e67e80",
+    "scrim": "#232a2e",
+    "shadow": "#232a2e"
+  },
+  "typography": {
+    "families": [
+      "sans-serif"
+    ],
+    "roles": {
+      "caption": {
+        "size": 12,
+        "weight": 400,
+        "lineHeight": 1.4
+      },
+      "body": {
+        "size": 14,
+        "weight": 400,
+        "lineHeight": 1.45
+      },
+      "label": {
+        "size": 14,
+        "weight": 600,
+        "lineHeight": 1.35
+      },
+      "title": {
+        "size": 20,
+        "weight": 600,
+        "lineHeight": 1.25
+      },
+      "display": {
+        "size": 28,
+        "weight": 700,
+        "lineHeight": 1.2
+      }
+    }
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24
+  },
+  "geometry": {
+    "controlMin": 32,
+    "targetMin": 32,
+    "iconSize": 16,
+    "radius": 6,
+    "panelRadius": 12
+  },
+  "border": {
+    "width": 1,
+    "focusWidth": 2,
+    "focusOffset": 2
+  },
+  "opacity": {
+    "panel": 1,
+    "overlay": 0.6,
+    "disabled": 0.75
+  },
+  "effects": {
+    "blur": false,
+    "shadowRadius": 12,
+    "shadowOffsetY": 4,
+    "shadowOpacity": 0.24
+  },
+  "motion": {
+    "enterMs": 140,
+    "exitMs": 100,
+    "stateMs": 90,
+    "easing": "ease-out"
+  },
+  "interaction": {
+    "hover": 0.04,
+    "pressed": 0.08,
+    "selected": 0.12
+  }
+}

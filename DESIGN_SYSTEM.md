@@ -1,6 +1,6 @@
 # JGT Shell Design System
 
-**Status:** draft for review. No theme, control or Studio code exists yet. Theme decisions are in [ADR-0018](docs/adr/0018-theming.md); the schemas are in [CONFIG_SCHEMA.md](docs/schemas/CONFIG_SCHEMA.md).
+**Status** ThemeEngine implements token validation, the built-in catalogue and switching. The design also specifies planned control and Studio behavior. [ADR-0018](docs/adr/0018-theming.md), [CONFIG_SCHEMA.md](docs/schemas/CONFIG_SCHEMA.md)
 
 JGT Engine controls consume semantic tokens from ThemeEngine. A theme is declarative, versioned data that can be applied at runtime. Colour values belong in palette data. Control implementations refer to roles such as `text`, `focus`, and `surface`.
 
@@ -50,13 +50,34 @@ Ship this Draft 2020-12 schema in `themes/schemas`. It validates source document
     "name": { "type": "string", "minLength": 1, "maxLength": 80 },
     "inherits": { "$ref": "#/$defs/id" },
     "appearance": { "enum": ["light", "dark"] },
+    "attribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "family": { "$ref": "#/$defs/attributionLabel" },
+        "variant": { "$ref": "#/$defs/attributionLabel" },
+        "repo": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+        "revision": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+        "licence": { "$ref": "#/$defs/attributionLabel" },
+        "adjustments": {
+          "type": "array", "maxItems": 18,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["role", "upstreamName", "mixTarget", "ratio"],
+            "properties": {
+              "role": { "$ref": "#/$defs/colourRole" },
+              "upstreamName": { "$ref": "#/$defs/attributionLabel" },
+              "mixTarget": { "enum": ["text", "background", "black", "white"] },
+              "ratio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+            }
+          }
+        }
+      }
+    },
     "colour": {
       "type": "object",
-      "propertyNames": {
-        "enum": ["background", "surface", "raised", "text", "textMuted", "textDisabled",
-                 "border", "accent", "onAccent", "focus", "selection", "onSelection",
-                 "info", "success", "warning", "danger", "scrim", "shadow"]
-      },
+      "propertyNames": { "$ref": "#/$defs/colourRole" },
       "additionalProperties": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
     },
     "typography": {
@@ -135,6 +156,12 @@ Ship this Draft 2020-12 schema in `themes/schemas`. It validates source document
       "type": "string", "maxLength": 80,
       "pattern": "^(builtin|user):[a-z0-9]+([.-][a-z0-9]+)*$"
     },
+    "colourRole": {
+      "enum": ["background", "surface", "raised", "text", "textMuted", "textDisabled",
+               "border", "accent", "onAccent", "focus", "selection", "onSelection",
+               "info", "success", "warning", "danger", "scrim", "shadow"]
+    },
+    "attributionLabel": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
     "size": { "type": "number", "minimum": 0, "maximum": 128 },
     "positiveSize": { "type": "number", "minimum": 1, "maximum": 128 },
     "unit": { "type": "number", "minimum": 0, "maximum": 1 },
@@ -152,7 +179,9 @@ Ship this Draft 2020-12 schema in `themes/schemas`. It validates source document
 }
 ```
 
-Complete optional Monochrome example. The palette values come from the decisions brief. The role assignments and measurements are proposed defaults. The status foregrounds intentionally share a neutral colour in this scheme.
+Built-in and user documents may include `attribution`. `repo` names the upstream repository, `revision` identifies the pinned source, and `licence` records its redistribution terms. `family` and `variant` label the catalogue. ThemeEngine applies the attribution string limits in UTF-8 bytes and allows at most one adjustment per colour role. Each adjustment identifies the mapped upstream name, the mix target, and the target's fraction of the mix. Curated generation tries mixes in 0.02 increments toward the mapped text for foregrounds and the mapped background for elevation. If those mixes cannot produce a valid palette, foregrounds may mix toward black in light themes or white in dark themes. Text on accent and selection fills uses the opposite endpoint. It keeps changes within 15 degrees of the source HSL hue and preserves at least 20 degrees between status hues. Achromatic source colours have undefined hue. Mixing uses sRGB channels rounded to the nearest byte, with ties rounded up. Frozen Monochrome retains its historical attribution.
+
+Complete optional Monochrome example. The source values come from the owner's `niri-monochrome` palette. The generator records any contrast adjustments in the packaged document. The status foregrounds intentionally share a neutral colour.
 
 ```json
 {
@@ -196,37 +225,62 @@ Complete optional Monochrome example. The palette values come from the decisions
   "opacity": { "panel": 1, "overlay": 0.6, "disabled": 0.65 },
   "effects": { "blur": false, "shadowRadius": 12, "shadowOffsetY": 4, "shadowOpacity": 0.24 },
   "motion": { "enterMs": 140, "exitMs": 100, "stateMs": 90, "easing": "ease-out" },
-  "interaction": { "hover": 0.08, "pressed": 0.16, "selected": 0.2 }
+  "interaction": { "hover": 0.08, "pressed": 0.16, "selected": 0.2 },
+  "attribution": { "family": "Monochrome", "variant": "Original", "repo": "niri-monochrome", "adjustments": [] }
 }
 ```
 
 ## Resolution and switching
 
 - Resolve `inherits` by stable ID from the local registry. Allow one parent per document and at most four parent edges. Track visited IDs, including the starting ID, and reject self-reference, cycles, missing parents, namespace violations, and unsupported versions. Built-ins can inherit only from built-ins. An imported user theme cannot claim a built-in ID.
-- Apply overrides root first. Merge objects by key and replace arrays and scalars as units. Identity fields belong to each source document. The resolved theme must supply `appearance` and every catalogue leaf. Reject invalid side effects before publication, including inconsistent spacing order or non-finite quantities. Report errors with a stable code and JSON pointer.
+- Apply overrides root first. Merge token objects by key and replace arrays and scalars as units. Identity and attribution belong to each source document. The resolved theme must supply `appearance` and every catalogue leaf. Reject invalid side effects before publication, including inconsistent spacing order or non-finite quantities. Report errors with a stable code and JSON pointer.
 - Parse UTF-8 locally through the bounded SAX parser. Cap each theme at 256 KiB and JSON nesting at 16 levels (proposed). Reject duplicate keys, unknown fields, malformed values, control characters in labels and family names, and external references. Keep the schema and all references local. Identity lookup never interprets IDs as paths.
 - Build an immutable candidate, validate it, compute effective contrast, and stage any needed resources. Publish one generation at an event-loop boundary and retain the previous generation until successful activation. Diff effective tokens by dependency. Colours and opacity ordinarily invalidate paint. Font metrics, spacing, and hit geometry invalidate affected layout and input regions. Radius, shadows and blur invalidate affected paint, clips, damage bounds and compositor effect regions. Motion changes affect relevant timelines. Reuse unchanged textures and glyph pages. Coalesce invalidation per surface and discard stale asynchronous results.
 - Package immutable themes under `themes/builtin`. Store user themes under `$XDG_DATA_HOME/jgt-shell/themes`, selection in `$XDG_CONFIG_HOME/jgt-shell/`, and backups under `$XDG_STATE_HOME/jgt-shell/backups`, with standard XDG defaults. Use same-directory temporary files, file sync, atomic rename, and directory sync, with five backups plus last-known-good state. Preserve invalid originals as `*.invalid-<UTC>`. On failure keep the effective last-known-good theme and report `JGT-THEME-001`. Use an available built-in default when no last-known-good copy exists.
+- `ThemeEngine::catalogue()` returns up to 256 entries sorted by ID, including all built-ins and validated user documents. `rollback()` restores the effective snapshot from before the last successful change and returns its invalidation diff. The snapshot can be restored once.
 
 ## Curated families
 
-Phase 6 loads palettes from pinned upstream files. Record source path, revision, licence and applicable notices with each distribution artifact. For MIT copies retain the upstream copyright and permission notice. For Apache-2.0 copies include the licence, preserve required attribution and any applicable `NOTICE`, and mark modified files. Retain the origin and separate redistribution record for any imported user asset.
+The build embeds the JSON documents under `themes/builtin`. Regenerate them offline with `python3 -I scripts/themes/build_builtins.py`. The command validates all candidates before writing. Repeat `--theme ID` with the unqualified IDs to regenerate a subset. The table counts recorded colour adjustments and reports the maximum HSL hue change among those adjustments. Distribution must retain the pinned source information and applicable MIT and Apache-2.0 notices. [Palette sources and licences](third_party/theme-palettes/README.md)
 
-| Family | Variants | Upstream and licence |
-|---|---|---|
-| Catppuccin | Latte, Frappé, Macchiato, Mocha | `catppuccin/palette`, MIT |
-| Tokyo Night | Night, Storm, Moon, Day from Folke. Enkia supplies Night, Storm, Light. | `folke/tokyonight.nvim`, Apache-2.0. `enkia/tokyo-night-vscode-theme`, MIT. |
-| Nord | Dark only. No official light variant verified. | `nordtheme/nord`, MIT |
-| Gruvbox | Dark and light subject to confirmation at the pinned community revision. | Use `gruvbox-community/gruvbox`, which has an MIT `LICENSE`. `morhetz/gruvbox` states MIT/X11 in its README and has no `LICENSE` file. |
-| Dracula | Dracula dark. A light variant is unverified. | `dracula/dracula-theme`, MIT. Exclude commercial Dracula PRO. |
-| Rosé Pine | Main, Moon, Dawn | `rose-pine/palette`, MIT |
-| Everforest | Dark and light, each in hard, medium, and soft | `sainnhe/everforest`, MIT |
-| One Dark / One Light | One Dark, One Light | `atom/one-dark-syntax`, `atom/one-light-syntax`, MIT, both archived |
-| Kanagawa | Wave, Dragon, Lotus | `rebelot/kanagawa.nvim`, MIT |
-| Solarized | Dark, light | `altercation/solarized`, MIT |
-| Optional Monochrome | Original dark | Original `niri-monochrome` palette (`DECISIONS.md` §1). The source project lacks a verified licence. Record provenance and confirm redistribution rights before packaging. |
+| Built-in ID without `builtin:` | Adjustments | Max hue shift | Adjusted roles or stock exceptions |
+|---|---:|---:|---|
+| `catppuccin-frappe` | 2 | 0.43° | `border`, `raised` |
+| `catppuccin-latte` | 7 | 9.37° | `text`, `textMuted`, `border`, `info`, `success`, `warning`, `textDisabled` |
+| `catppuccin-macchiato` | 1 | 1.32° | `border` |
+| `catppuccin-mocha` | 1 | 2.50° | `border` |
+| `dracula` | 7 | 11.17° | `accent`, `textMuted`, `border`, `focus`, `danger`, `selection`, `raised` |
+| `dracula-alucard` | 10 | 2.94° | `accent`, `textMuted`, `border`, `focus`, `info`, `success`, `warning`, `danger`, `selection`, `raised` |
+| `everforest-dark-hard` | 4 | 13.08° | `textMuted`, `border`, `surface`, `raised` |
+| `everforest-dark-medium` | 4 | 13.08° | `textMuted`, `border`, `surface`, `raised` |
+| `everforest-dark-soft` | 4 | 2.00° | `textMuted`, `border`, `danger`, `textDisabled` |
+| `everforest-light-hard` | 13 | 10.13° | `accent`, `onAccent`, `text`, `textMuted`, `border`, `focus`, `info`, `success`, `warning`, `danger`, `selection`, `onSelection`, `textDisabled` |
+| `everforest-light-medium` | 13 | 10.13° | `accent`, `onAccent`, `text`, `textMuted`, `border`, `focus`, `info`, `success`, `warning`, `danger`, `selection`, `onSelection`, `textDisabled` |
+| `everforest-light-soft` | 13 | 14.83° | `accent`, `onAccent`, `text`, `textMuted`, `border`, `focus`, `info`, `success`, `warning`, `danger`, `selection`, `onSelection`, `textDisabled` |
+| `gruvbox-dark` | 5 | 13.64° | `textMuted`, `border`, `info`, `warning`, `danger` |
+| `gruvbox-light` | 6 | 0.66° | `accent`, `border`, `focus`, `success`, `warning`, `selection` |
+| `jgt-dark` | 0 | — | |
+| `jgt-light` | 0 | — | Frozen elevation increases and then decreases |
+| `kanagawa-dragon` | 1 | 10.00° | `border` |
+| `kanagawa-lotus` | 11 | 6.80° | `accent`, `onAccent`, `text`, `textMuted`, `focus`, `success`, `warning`, `danger`, `selection`, `onSelection`, `textDisabled` |
+| `kanagawa-wave` | 3 | 10.00° | `border`, `info`, `danger` |
+| `monochrome` | 3 | Undefined | Frozen opacity, interaction and mix increments. Historical adjustments to `textMuted`, `textDisabled`, `border` |
+| `nord` | 2 | 2.18° | `border`, `danger` |
+| `one-dark` | 5 | 7.45° | `textMuted`, `border`, `danger`, `surface`, `raised` |
+| `one-light` | 10 | 12.86° | `accent`, `textMuted`, `border`, `focus`, `info`, `success`, `warning`, `selection`, `surface`, `raised` |
+| `rose-pine-dawn` | 9 | 14.49° | `accent`, `textMuted`, `border`, `info`, `success`, `warning`, `selection`, `surface`, `raised` |
+| `rose-pine-main` | 3 | 12.18° | `textMuted`, `border`, `success` |
+| `rose-pine-moon` | 3 | 12.63° | `textMuted`, `border`, `success` |
+| `solarized-dark` | 7 | 14.48° | `accent`, `textMuted`, `border`, `danger`, `selection`, `surface`, `raised` |
+| `solarized-light` | 10 | 11.54° | `accent`, `textMuted`, `border`, `focus`, `info`, `success`, `warning`, `danger`, `selection`, `textDisabled` |
+| `tokyo-night-day` | 13 | 6.94° | `accent`, `onAccent`, `text`, `textMuted`, `border`, `focus`, `info`, `success`, `warning`, `danger`, `selection`, `onSelection`, `textDisabled` |
+| `tokyo-night-moon` | 2 | 10.31° | `textMuted`, `danger` |
+| `tokyo-night-night` | 1 | 4.14° | `danger` |
+| `tokyo-night-storm` | 1 | 4.14° | `danger` |
 
-The proposed Tokyo Night selection uses Folke as a single pinned source for a coherent four-variant family with a light option (Day). Enkia remains the separately licensed source for its Night, Storm, and Light. Document the selected upstream before packaging and attribute any files from each source actually shipped.
+The mapped dark ramps increase in relative luminance from background to surface to raised. Light ramps decrease in that order. Rosé Pine Dawn starts at upstream `surface` then uses `base` and `overlay`. Dracula Dark, One and Solarized draw their third level from the palette's neutral ramp. If contrast requires compressing an elevation ramp toward its background, generation retains its strict luminance order.
+
+The curated variants use JGT Dark's non-colour defaults, including 0.75 disabled opacity and 0.04, 0.08 and 0.12 hover, pressed and selected strength. All shipped themes pass the engine contrast checks. The user authorized two stock exceptions to preserve the original palettes byte-for-byte. The JGT Light ramp has relative luminances of 0.9290, 1.0000 and 0.8442 in role order. Monochrome shares a status colour and retains its historical 0.05 mix increments, 0.65 disabled opacity and 0.08, 0.16 and 0.20 interaction strengths.
 
 ## Contrast and accessibility
 

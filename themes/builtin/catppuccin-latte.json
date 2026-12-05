@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 1,
+  "id": "builtin:catppuccin-latte",
+  "name": "Catppuccin Latte",
+  "appearance": "light",
+  "attribution": {
+    "family": "Catppuccin",
+    "variant": "Latte",
+    "repo": "https://github.com/catppuccin/palette",
+    "revision": "07d02aa110ef9eb7e7427afca5c73ba9cf7f8ebd",
+    "licence": "MIT",
+    "adjustments": [
+      {
+        "role": "text",
+        "upstreamName": "text",
+        "mixTarget": "black",
+        "ratio": 0.02
+      },
+      {
+        "role": "textMuted",
+        "upstreamName": "subtext1",
+        "mixTarget": "black",
+        "ratio": 0.18
+      },
+      {
+        "role": "border",
+        "upstreamName": "surface2",
+        "mixTarget": "text",
+        "ratio": 0.74
+      },
+      {
+        "role": "info",
+        "upstreamName": "sapphire",
+        "mixTarget": "text",
+        "ratio": 0.58
+      },
+      {
+        "role": "success",
+        "upstreamName": "green",
+        "mixTarget": "black",
+        "ratio": 0.26
+      },
+      {
+        "role": "warning",
+        "upstreamName": "yellow",
+        "mixTarget": "text",
+        "ratio": 0.66
+      },
+      {
+        "role": "textDisabled",
+        "upstreamName": "text",
+        "mixTarget": "black",
+        "ratio": 0.38
+      }
+    ]
+  },
+  "colour": {
+    "background": "#eff1f5",
+    "surface": "#e6e9ef",
+    "raised": "#ccd0da",
+    "text": "#4a4d67",
+    "textMuted": "#4b4e62",
+    "textDisabled": "#2f3141",
+    "border": "#65687f",
+    "accent": "#8839ef",
+    "onAccent": "#eff1f5",
+    "focus": "#8839ef",
+    "selection": "#8839ef",
+    "onSelection": "#eff1f5",
+    "info": "#3a7189",
+    "success": "#2f7620",
+    "warning": "#7e644f",
+    "danger": "#d20f39",
+    "scrim": "#e6e9ef",
+    "shadow": "#dce0e8"
+  },
+  "typography": {
+    "families": [
+      "sans-serif"
+    ],
+    "roles": {
+      "caption": {
+        "size": 12,
+        "weight": 400,
+        "lineHeight": 1.4
+      },
+      "body": {
+        "size": 14,
+        "weight": 400,
+        "lineHeight": 1.45
+      },
+      "label": {
+        "size": 14,
+        "weight": 600,
+        "lineHeight": 1.35
+      },
+      "title": {
+        "size": 20,
+        "weight": 600,
+        "lineHeight": 1.25
+      },
+      "display": {
+        "size": 28,
+        "weight": 700,
+        "lineHeight": 1.2
+      }
+    }
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24
+  },
+  "geometry": {
+    "controlMin": 32,
+    "targetMin": 32,
+    "iconSize": 16,
+    "radius": 6,
+    "panelRadius": 12
+  },
+  "border": {
+    "width": 1,
+    "focusWidth": 2,
+    "focusOffset": 2
+  },
+  "opacity": {
+    "panel": 1,
+    "overlay": 0.6,
+    "disabled": 0.75
+  },
+  "effects": {
+    "blur": false,
+    "shadowRadius": 12,
+    "shadowOffsetY": 4,
+    "shadowOpacity": 0.24
+  },
+  "motion": {
+    "enterMs": 140,
+    "exitMs": 100,
+    "stateMs": 90,
+    "easing": "ease-out"
+  },
+  "interaction": {
+    "hover": 0.04,
+    "pressed": 0.08,
+    "selected": 0.12
+  }
+}

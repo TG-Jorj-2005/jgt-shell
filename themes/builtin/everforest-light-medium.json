@@ -1,0 +1,186 @@
+{
+  "schemaVersion": 1,
+  "id": "builtin:everforest-light-medium",
+  "name": "Everforest Light Medium",
+  "appearance": "light",
+  "attribution": {
+    "family": "Everforest",
+    "variant": "Light Medium",
+    "repo": "https://github.com/sainnhe/everforest",
+    "revision": "85a86eb62409e3ec88713bff3d1b9d7374e112e4",
+    "licence": "MIT",
+    "adjustments": [
+      {
+        "role": "accent",
+        "upstreamName": "aqua",
+        "mixTarget": "text",
+        "ratio": 0.66
+      },
+      {
+        "role": "onAccent",
+        "upstreamName": "bg0",
+        "mixTarget": "white",
+        "ratio": 0.84
+      },
+      {
+        "role": "text",
+        "upstreamName": "fg",
+        "mixTarget": "black",
+        "ratio": 0.08
+      },
+      {
+        "role": "textMuted",
+        "upstreamName": "grey2",
+        "mixTarget": "black",
+        "ratio": 0.32
+      },
+      {
+        "role": "border",
+        "upstreamName": "grey0",
+        "mixTarget": "black",
+        "ratio": 0.28
+      },
+      {
+        "role": "focus",
+        "upstreamName": "aqua",
+        "mixTarget": "text",
+        "ratio": 0.52
+      },
+      {
+        "role": "info",
+        "upstreamName": "blue",
+        "mixTarget": "text",
+        "ratio": 0.4
+      },
+      {
+        "role": "success",
+        "upstreamName": "green",
+        "mixTarget": "text",
+        "ratio": 0.52
+      },
+      {
+        "role": "warning",
+        "upstreamName": "yellow",
+        "mixTarget": "text",
+        "ratio": 0.66
+      },
+      {
+        "role": "danger",
+        "upstreamName": "red",
+        "mixTarget": "text",
+        "ratio": 0.32
+      },
+      {
+        "role": "selection",
+        "upstreamName": "aqua",
+        "mixTarget": "text",
+        "ratio": 0.66
+      },
+      {
+        "role": "onSelection",
+        "upstreamName": "bg0",
+        "mixTarget": "white",
+        "ratio": 0.84
+      },
+      {
+        "role": "textDisabled",
+        "upstreamName": "fg",
+        "mixTarget": "black",
+        "ratio": 0.4
+      }
+    ]
+  },
+  "colour": {
+    "background": "#fdf6e3",
+    "surface": "#f4f0d9",
+    "raised": "#efebd4",
+    "text": "#556269",
+    "textMuted": "#586358",
+    "textDisabled": "#374044",
+    "border": "#787f73",
+    "accent": "#4f7f75",
+    "onAccent": "#fffefb",
+    "focus": "#498777",
+    "selection": "#4f7f75",
+    "onSelection": "#fffefb",
+    "info": "#4883a4",
+    "success": "#74843c",
+    "warning": "#897c4b",
+    "danger": "#c65c5c",
+    "scrim": "#efebd4",
+    "shadow": "#efebd4"
+  },
+  "typography": {
+    "families": [
+      "sans-serif"
+    ],
+    "roles": {
+      "caption": {
+        "size": 12,
+        "weight": 400,
+        "lineHeight": 1.4
+      },
+      "body": {
+        "size": 14,
+        "weight": 400,
+        "lineHeight": 1.45
+      },
+      "label": {
+        "size": 14,
+        "weight": 600,
+        "lineHeight": 1.35
+      },
+      "title": {
+        "size": 20,
+        "weight": 600,
+        "lineHeight": 1.25
+      },
+      "display": {
+        "size": 28,
+        "weight": 700,
+        "lineHeight": 1.2
+      }
+    }
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24
+  },
+  "geometry": {
+    "controlMin": 32,
+    "targetMin": 32,
+    "iconSize": 16,
+    "radius": 6,
+    "panelRadius": 12
+  },
+  "border": {
+    "width": 1,
+    "focusWidth": 2,
+    "focusOffset": 2
+  },
+  "opacity": {
+    "panel": 1,
+    "overlay": 0.6,
+    "disabled": 0.75
+  },
+  "effects": {
+    "blur": false,
+    "shadowRadius": 12,
+    "shadowOffsetY": 4,
+    "shadowOpacity": 0.24
+  },
+  "motion": {
+    "enterMs": 140,
+    "exitMs": 100,
+    "stateMs": 90,
+    "easing": "ease-out"
+  },
+  "interaction": {
+    "hover": 0.04,
+    "pressed": 0.08,
+    "selected": 0.12
+  }
+}

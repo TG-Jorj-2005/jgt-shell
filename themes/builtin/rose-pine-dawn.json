@@ -1,0 +1,162 @@
+{
+  "schemaVersion": 1,
+  "id": "builtin:rose-pine-dawn",
+  "name": "Rosé Pine Dawn",
+  "appearance": "light",
+  "attribution": {
+    "family": "Rosé Pine",
+    "variant": "Dawn",
+    "repo": "https://github.com/rose-pine/palette",
+    "revision": "92af52b465ab6e47437aca223c9b8d3009a2023b",
+    "licence": "MIT",
+    "adjustments": [
+      {
+        "role": "accent",
+        "upstreamName": "iris",
+        "mixTarget": "text",
+        "ratio": 0.26
+      },
+      {
+        "role": "textMuted",
+        "upstreamName": "subtle",
+        "mixTarget": "text",
+        "ratio": 0.34
+      },
+      {
+        "role": "border",
+        "upstreamName": "muted",
+        "mixTarget": "text",
+        "ratio": 0.22
+      },
+      {
+        "role": "info",
+        "upstreamName": "foam",
+        "mixTarget": "text",
+        "ratio": 0.1
+      },
+      {
+        "role": "success",
+        "upstreamName": "pine",
+        "mixTarget": "text",
+        "ratio": 0.56
+      },
+      {
+        "role": "warning",
+        "upstreamName": "gold",
+        "mixTarget": "text",
+        "ratio": 0.38
+      },
+      {
+        "role": "selection",
+        "upstreamName": "iris",
+        "mixTarget": "text",
+        "ratio": 0.26
+      },
+      {
+        "role": "surface",
+        "upstreamName": "base",
+        "mixTarget": "background",
+        "ratio": 0.3
+      },
+      {
+        "role": "raised",
+        "upstreamName": "overlay",
+        "mixTarget": "background",
+        "ratio": 0.74
+      }
+    ]
+  },
+  "colour": {
+    "background": "#fffaf3",
+    "surface": "#fcf6ef",
+    "raised": "#fcf6ee",
+    "text": "#464261",
+    "textMuted": "#686482",
+    "textDisabled": "#464261",
+    "border": "#868196",
+    "accent": "#7d6b96",
+    "onAccent": "#fffaf3",
+    "focus": "#907aa9",
+    "selection": "#7d6b96",
+    "onSelection": "#fffaf3",
+    "info": "#548c99",
+    "success": "#395370",
+    "warning": "#ac7a45",
+    "danger": "#b4637a",
+    "scrim": "#faf4ed",
+    "shadow": "#faf4ed"
+  },
+  "typography": {
+    "families": [
+      "sans-serif"
+    ],
+    "roles": {
+      "caption": {
+        "size": 12,
+        "weight": 400,
+        "lineHeight": 1.4
+      },
+      "body": {
+        "size": 14,
+        "weight": 400,
+        "lineHeight": 1.45
+      },
+      "label": {
+        "size": 14,
+        "weight": 600,
+        "lineHeight": 1.35
+      },
+      "title": {
+        "size": 20,
+        "weight": 600,
+        "lineHeight": 1.25
+      },
+      "display": {
+        "size": 28,
+        "weight": 700,
+        "lineHeight": 1.2
+      }
+    }
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24
+  },
+  "geometry": {
+    "controlMin": 32,
+    "targetMin": 32,
+    "iconSize": 16,
+    "radius": 6,
+    "panelRadius": 12
+  },
+  "border": {
+    "width": 1,
+    "focusWidth": 2,
+    "focusOffset": 2
+  },
+  "opacity": {
+    "panel": 1,
+    "overlay": 0.6,
+    "disabled": 0.75
+  },
+  "effects": {
+    "blur": false,
+    "shadowRadius": 12,
+    "shadowOffsetY": 4,
+    "shadowOpacity": 0.24
+  },
+  "motion": {
+    "enterMs": 140,
+    "exitMs": 100,
+    "stateMs": 90,
+    "easing": "ease-out"
+  },
+  "interaction": {
+    "hover": 0.04,
+    "pressed": 0.08,
+    "selected": 0.12
+  }
+}

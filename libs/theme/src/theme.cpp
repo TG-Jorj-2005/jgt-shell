@@ -1,5 +1,7 @@
 #include <jgt/theme/theme.hpp>
 
+#include "builtin_themes.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -14,57 +16,42 @@ namespace jgt::theme {
 namespace {
 
 using Json = nlohmann::json;
-using namespace nlohmann::literals;
 constexpr auto invalidCode = ErrorCode::THEME_001;
 constexpr auto contrastCode = ErrorCode::THEME_002;
 constexpr std::size_t maxBytes = 256 * 1024;
 
+constexpr std::size_t maxCatalogueSize = 256;
+
+std::optional<Json> builtin(std::string_view id) {
+    const auto documents = detail::builtinDocuments();
+    const auto found = std::ranges::find(documents, id, &detail::BuiltinDocument::id);
+    if (found == documents.end()) {
+        return std::nullopt;
+    }
+    return core::detail::BoundedJson::parse(found->json, 16);
+}
+
+void stripMetadata(Json& document) {
+    for (const auto key : {"id", "name", "schemaVersion", "attribution"}) {
+        document.erase(key);
+    }
+}
+
 const Json& dark() {
-    static const auto tokens = R"({
-      "appearance":"dark",
-      "colour":{"background":"#141820","surface":"#202631","raised":"#29313e",
-        "text":"#f5f7fb","textMuted":"#bec8d8","textDisabled":"#bec8d8","border":"#8695ad",
-        "accent":"#a8caff","onAccent":"#101c30","focus":"#a8caff","selection":"#a8caff",
-        "onSelection":"#101c30","info":"#ade0ff","success":"#abebc3","warning":"#ffe1a0",
-        "danger":"#ffc0c3","scrim":"#101318","shadow":"#000000"},
-      "typography":{"families":["sans-serif"],"roles":{
-        "caption":{"size":12,"weight":400,"lineHeight":1.4},
-        "body":{"size":14,"weight":400,"lineHeight":1.45},
-        "label":{"size":14,"weight":600,"lineHeight":1.35},
-        "title":{"size":20,"weight":600,"lineHeight":1.25},
-        "display":{"size":28,"weight":700,"lineHeight":1.2}}},
-      "spacing":{"xs":4,"sm":8,"md":12,"lg":16,"xl":24},
-      "geometry":{"controlMin":32,"targetMin":32,"iconSize":16,"radius":6,"panelRadius":12},
-      "border":{"width":1,"focusWidth":2,"focusOffset":2},
-      "opacity":{"panel":1,"overlay":0.6,"disabled":0.75},
-      "effects":{"blur":false,"shadowRadius":12,"shadowOffsetY":4,"shadowOpacity":0.24},
-      "motion":{"enterMs":140,"exitMs":100,"stateMs":90,"easing":"ease-out"},
-      "interaction":{"hover":0.04,"pressed":0.08,"selected":0.12}
-    })"_json;
+    static const auto tokens = [] {
+        auto stock = builtin("builtin:jgt-dark");
+        if (!stock || !stock->is_object()) {
+            return Json{};
+        }
+        stripMetadata(*stock);
+        return std::move(*stock);
+    }();
     return tokens;
 }
 
-std::optional<Json> builtin(std::string_view id) {
-    if (id == "builtin:jgt-dark") {
-        return dark();
-    }
-    if (id == "builtin:jgt-light") {
-        auto theme = dark();
-        theme["appearance"] = "light";
-        theme["colour"] = R"({
-          "background":"#f5f7fb","surface":"#ffffff","raised":"#e9edf4","text":"#171e2a",
-          "textMuted":"#34465b","textDisabled":"#26394e","border":"#526782",
-          "accent":"#193e75","onAccent":"#ffffff","focus":"#193e75","selection":"#193e75",
-          "onSelection":"#ffffff","info":"#164569","success":"#165438","warning":"#654300",
-          "danger":"#732c32","scrim":"#131620","shadow":"#080b10"})"_json;
-        return theme;
-    }
-    return std::nullopt;
-}
-
-bool label(const Json& value) {
+bool label(const Json& value, std::size_t limit = 80) {
     const auto* text = value.get_ptr<const std::string*>();
-    return text && !text->empty() && text->size() <= 80 &&
+    return text && !text->empty() && text->size() <= limit &&
         std::ranges::none_of(*text, [](unsigned char ch) { return ch < 32 || ch == 127; });
 }
 
@@ -118,6 +105,54 @@ std::optional<Json> readTheme(const std::filesystem::path& path) {
 
 bool within(const Json& value, double min, double max, bool integer = false) {
     return (integer ? value.is_number_integer() : value.is_number()) && value >= min && value <= max;
+}
+
+bool validAdjustments(const Json& adjustments) {
+    const auto& roles = dark()["colour"];
+    if (!adjustments.is_array() || adjustments.size() > roles.size()) {
+        return false;
+    }
+    std::set<std::string> seen;
+    for (const auto& adjustment : adjustments) {
+        if (!adjustment.is_object() || adjustment.size() != 4 ||
+            !adjustment.contains("role") || !label(adjustment["role"]) ||
+            !adjustment.contains("upstreamName") || !label(adjustment["upstreamName"]) ||
+            !adjustment.contains("mixTarget") ||
+            !adjustment.contains("ratio") || !within(adjustment["ratio"], 0, 1) ||
+            adjustment["ratio"] == 0) {
+            return false;
+        }
+        const auto& role = adjustment["role"].get_ref<const std::string&>();
+        const auto& target = adjustment["mixTarget"];
+        if (!roles.contains(role) || !seen.insert(role).second ||
+            (target != "text" && target != "background" && target != "black" && target != "white")) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool validAttribution(const Json& attribution, std::vector<Issue>& issues) {
+    const Json::json_pointer path("/attribution");
+    if (!attribution.is_object()) {
+        issues.push_back({path.to_string(), invalidCode});
+        return false;
+    }
+    for (const auto& [key, value] : attribution.items()) {
+        bool valid = false;
+        if (key == "adjustments") {
+            valid = validAdjustments(value);
+        } else if (key == "repo" || key == "revision") {
+            valid = label(value, key == "repo" ? 256 : 128);
+        } else if (key == "family" || key == "variant" || key == "licence") {
+            valid = label(value);
+        }
+        if (!valid) {
+            issues.push_back({(path / key).to_string(), invalidCode});
+            return false;
+        }
+    }
+    return true;
 }
 
 bool validLeaf(const Json& value, std::string_view group, std::string_view key) {
@@ -204,21 +239,17 @@ bool complete(const Json& value, const Json& spec, const Json::json_pointer& pat
 }
 
 std::optional<Json> resolveTokens(const std::filesystem::path& directory, const std::string& id,
-                                  std::set<std::string>& visited, unsigned depth, std::vector<Issue>& issues) {
+                                  std::set<std::string>& visited, unsigned depth,
+                                  std::vector<Issue>& issues, ThemeInfo* info = nullptr) {
     if (!validId(id) || depth > 4 || !visited.insert(id).second) {
         issues.push_back({"/inherits", invalidCode});
         return std::nullopt;
     }
-    if (id.starts_with("builtin:")) {
-        auto theme = builtin(id);
-        if (!theme) {
-            issues.push_back({"/id", invalidCode});
-        }
-        return theme;
-    }
-    auto doc = directory.empty() ? std::nullopt : readTheme(directory / (id.substr(5) + ".json"));
+    const bool isBuiltin = id.starts_with("builtin:");
+    auto doc = isBuiltin ? builtin(id)
+        : directory.empty() ? std::nullopt : readTheme(directory / (id.substr(5) + ".json"));
     if (!doc || !doc->is_object()) {
-        issues.push_back({"", invalidCode});
+        issues.push_back({isBuiltin ? "/id" : "", invalidCode});
         return std::nullopt;
     }
     if (!doc->contains("id") || (*doc)["id"] != id) {
@@ -234,11 +265,30 @@ std::optional<Json> resolveTokens(const std::filesystem::path& directory, const 
         issues.push_back({"/schemaVersion", invalidCode});
         return std::nullopt;
     }
+    const auto attribution = doc->find("attribution");
+    if (attribution != doc->end() && !validAttribution(*attribution, issues)) {
+        return std::nullopt;
+    }
+    if (info) {
+        info->id = id;
+        info->name = (*doc)["name"].get<std::string>();
+        info->builtin = isBuiltin;
+        if (attribution != doc->end()) {
+            info->family = attribution->value("family", std::string{});
+            info->variant = attribution->value("variant", std::string{});
+            info->attribution = {
+                attribution->value("repo", std::string{}),
+                attribution->value("revision", std::string{}),
+                attribution->value("licence", std::string{}),
+                attribution->contains("adjustments") ? (*attribution)["adjustments"].size() : 0,
+            };
+        }
+    }
 
     auto base = Json::object();
     if (auto parent = doc->find("inherits"); parent != doc->end()) {
         const auto* name = parent->get_ptr<const std::string*>();
-        if (!name) {
+        if (!name || (isBuiltin && !name->starts_with("builtin:"))) {
             issues.push_back({"/inherits", invalidCode});
             return std::nullopt;
         }
@@ -249,9 +299,7 @@ std::optional<Json> resolveTokens(const std::filesystem::path& directory, const 
         base = std::move(*inherited);
         doc->erase(parent);
     }
-    for (const auto key : {"id", "name", "schemaVersion"}) {
-        doc->erase(key);
-    }
+    stripMetadata(*doc);
     if (!checkTokens(*doc, dark(), Json::json_pointer{}, "", issues)) {
         return std::nullopt;
     }
@@ -315,21 +363,16 @@ std::vector<Issue> contrast(const Json& tokens, double alpha) {
     return issues;
 }
 
-} // namespace
-
-bool Theme::valid() const {
-    // Contrast issues are recoverable only when an effective candidate is available.
-    return !tokens.is_null() && !tokens.empty();
-}
-
-ThemeEngine::ThemeEngine(std::filesystem::path userDirectory)
-    : directory_(std::move(userDirectory)), active_(resolve("jgt-dark")) {}
-
-Theme ThemeEngine::resolve(std::string_view name) const try {
+Theme resolveTheme(const std::filesystem::path& directory, std::string_view name,
+                   ThemeInfo* info = nullptr) try {
     Theme result;
     result.id = name.find(':') == name.npos ? "builtin:" + std::string(name) : std::string(name);
+    if (dark().empty()) {
+        result.issues.push_back({"", invalidCode});
+        return result;
+    }
     std::set<std::string> visited;
-    auto tokens = resolveTokens(directory_, result.id, visited, 0, result.issues);
+    auto tokens = resolveTokens(directory, result.id, visited, 0, result.issues, info);
     if (!tokens || !complete(*tokens, dark(), Json::json_pointer{}, result.issues)) {
         return result;
     }
@@ -341,10 +384,85 @@ Theme ThemeEngine::resolve(std::string_view name) const try {
         }
         (*tokens)["opacity"]["panel"] = 1;
     }
+    if (info) {
+        info->appearance = (*tokens)["appearance"].get<std::string>();
+    }
     result.tokens = std::move(*tokens);
     return result;
 } catch (const nlohmann::json::exception&) {
     return {{}, {}, {{"", invalidCode}}};
+}
+
+Diff diffTokens(const Json& before, const Json& after) {
+    const auto changed = [&](const char* key) {
+        const auto token = before.find(key);
+        return token == before.end() || *token != after[key];
+    };
+    Diff diff;
+    diff.layout = changed("typography") || changed("spacing") || changed("geometry") || changed("border");
+    diff.paint = diff.layout || changed("colour") || changed("opacity") || changed("effects") ||
+        changed("appearance") || changed("interaction");
+    diff.motion = changed("motion");
+    return diff;
+}
+
+} // namespace
+
+bool Theme::valid() const {
+    // Contrast issues are recoverable only when an effective candidate is available.
+    return !tokens.is_null() && !tokens.empty();
+}
+
+ThemeEngine::ThemeEngine(std::filesystem::path userDirectory)
+    : directory_(std::move(userDirectory)), active_(resolve("jgt-dark")) {}
+
+Theme ThemeEngine::resolve(std::string_view name) const {
+    return resolveTheme(directory_, name);
+}
+
+std::vector<ThemeInfo> ThemeEngine::catalogue() const {
+    std::vector<ThemeInfo> entries;
+    static const auto builtins = [] {
+        std::vector<ThemeInfo> result;
+        for (const auto& document : detail::builtinDocuments()) {
+            ThemeInfo info;
+            if (resolveTheme({}, document.id, &info).valid()) {
+                result.push_back(std::move(info));
+            }
+        }
+        std::ranges::sort(result, {}, &ThemeInfo::id);
+        return result;
+    }();
+    entries = builtins;
+    if (entries.size() >= maxCatalogueSize) {
+        entries.resize(maxCatalogueSize);
+        return entries;
+    }
+    if (directory_.empty()) {
+        return entries;
+    }
+
+    std::error_code error;
+    for (auto it = std::filesystem::directory_iterator(directory_, error);
+         !error && it != std::filesystem::directory_iterator{}; it.increment(error)) {
+        const auto filename = it->path().filename().string();
+        if (!filename.ends_with(".json") || filename.size() > 80) {
+            continue;
+        }
+        const auto id = "user:" + filename.substr(0, filename.size() - 5);
+        if (!validId(id) || (entries.size() == maxCatalogueSize && id >= entries.back().id)) {
+            continue;
+        }
+        ThemeInfo info;
+        if (resolveTheme(directory_, id, &info).valid()) {
+            if (entries.size() == maxCatalogueSize) {
+                entries.pop_back();
+            }
+            const auto position = std::ranges::lower_bound(entries, id, {}, &ThemeInfo::id);
+            entries.insert(position, std::move(info));
+        }
+    }
+    return entries;
 }
 
 Result<Diff> ThemeEngine::switchTheme(std::string_view name) {
@@ -353,15 +471,21 @@ Result<Diff> ThemeEngine::switchTheme(std::string_view name) {
         const auto code = next.issues.empty() ? invalidCode : next.issues.front().code;
         return fail(code, "Theme candidate failed validation");
     }
-    const auto& before = active_.tokens;
-    const auto& after = next.tokens;
-    const auto changed = [&](const char* key) { return before.value(key, Json{}) != after[key]; };
-    Diff diff;
-    diff.layout = changed("typography") || changed("spacing") || changed("geometry") || changed("border");
-    diff.paint = diff.layout || changed("colour") || changed("opacity") || changed("effects") ||
-        changed("appearance") || changed("interaction");
-    diff.motion = changed("motion");
+    const auto diff = diffTokens(active_.tokens, next.tokens);
+    if (active_.valid() && (active_.id != next.id || active_.tokens != next.tokens)) {
+        previous_ = std::move(active_);
+    }
     active_ = std::move(next);
+    return diff;
+}
+
+Result<Diff> ThemeEngine::rollback() {
+    if (!previous_) {
+        return fail(invalidCode, "No previous theme to restore");
+    }
+    const auto diff = diffTokens(active_.tokens, previous_->tokens);
+    active_ = std::move(*previous_);
+    previous_.reset();
     return diff;
 }
 
