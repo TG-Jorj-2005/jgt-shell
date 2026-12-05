@@ -137,4 +137,4 @@ cmake --preset tsan && cmake --build --preset tsan
 ctest --preset tsan --output-on-failure
 ```
 
-The final runs used private Unix sockets for IPC, fake niri and headless Sway. TSan suppressions cover calls from uninstrumented libraries. Its presets exclude the decoder test that exercises the libpng/libjpeg `longjmp` path. Automated compositor evidence is Tier 1. [TSan suppressions](tests/sanitizers/tsan.supp), [Recorded results](docs/reports/evidence/task-02/ORCHESTRATION.md)
+The final runs used private Unix sockets for IPC, fake niri and headless Sway. TSan suppressions cover calls from uninstrumented libraries. Its presets exclude the decoder test that exercises the libpng/libjpeg `longjmp` path. Sanitizer builds do not build `jgt_gles_allocation_tests`. It replaces the global `operator new` to count heap allocations per frame, which conflicts with the sanitizer runtime's allocator: TSan's static runtime defines `operator new` itself. Debug, release and Clang builds run it. Automated compositor evidence is Tier 1. [TSan suppressions](tests/sanitizers/tsan.supp), [Recorded results](docs/reports/evidence/task-02/ORCHESTRATION.md)
