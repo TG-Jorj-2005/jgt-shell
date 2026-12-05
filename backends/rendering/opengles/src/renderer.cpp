@@ -20,11 +20,35 @@
 #include "quad_vert.hpp"
 #include "vendor_pin.hpp"
 
+#if defined(__SANITIZE_THREAD__)
+#define JGT_GLES_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define JGT_GLES_TSAN 1
+#endif
+#endif
+
 namespace jgt::gles {
 namespace {
 
 using namespace engine;
 using namespace detail;
+
+// Mesa copies client memory in its own uninstrumented loops, so ThreadSanitizer never sees the
+// driver read an upload buffer. tests/sanitizers/tsan.supp also suppresses data races with a
+// libgallium frame (Mesa-internal shader-thread allocations). Under TSan, every byte of an
+// upload is read here, in instrumented JGT code, before the driver gets it. A JGT thread that
+// still writes the buffer is then reported with JGT-only stacks, which the suppression does not
+// cover. Other builds compile this to nothing.
+void observeUploadBytes([[maybe_unused]] std::span<const std::byte> bytes) noexcept {
+#ifdef JGT_GLES_TSAN
+    std::byte folded{};
+    for (const auto byte : bytes) {
+        folded |= byte;
+    }
+    [[maybe_unused]] volatile std::byte sink = folded;
+#endif
+}
 
 template <class Proc>
 Proc proc(const char* name) {
@@ -828,6 +852,7 @@ Result<void> Renderer::updateTexture(TextureId id, PhysicalRect region,
     if (auto current = p.resourcesCurrent(); !current) {
         return current;
     }
+    observeUploadBytes(bytes.first(extraRows * stride + rowBytes));
     const GLenum format = texture.format == TextureFormat::R8 ? GL_RED : GL_RGBA;
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture.object.get());

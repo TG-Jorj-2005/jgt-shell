@@ -16,13 +16,21 @@ called_from_lib:libfontconfig.so.1
 # libraries are uninstrumented distribution builds, so they are treated the same way as GLib.
 called_from_lib:libgio-2.0.so.0
 called_from_lib:librsvg-2.so.2
-# Mesa's Gallium drivers (libgallium-<version>.so, distribution build) compile shaders on their own
-# util_queue threads ("<process>:sh0") and synchronise them with futex-based primitives inside the
-# uninstrumented library. gles_partial_redraw_hw (Intel iris) reported memory allocated by vasprintf
-# on sh0 and freed by libgallium on the main thread; every frame of both stacks is inside libgallium
-# or libc. called_from_lib is NOT used here: hiding libgallium's interceptors hides its mutexes and
-# produced false lock-order inversions against libLLVM and libEGL_mesa. Only data-race reports
-# with a libgallium frame are suppressed. Lock-order, mutex and JGT-only races are still reported.
+# Mesa's Gallium drivers (libgallium-<version>.so, distribution build, stripped) compile shaders
+# on their own util_queue threads ("<process>:sh0") and synchronise them with futex-based
+# primitives inside the uninstrumented library. In gles_partial_redraw_hw (Intel iris), TSan
+# reported heap blocks written on sh0 and freed by libgallium on the main thread. The sh0 writer
+# was malloc inside __vasprintf_internal in one run and realloc called directly from libgallium in
+# another. Every frame of both stacks is inside libgallium or libc.
+# Rejected scopes:
+# - called_from_lib:libgallium hid the driver's mutexes and produced false lock-order inversions
+#   against libLLVM and libEGL_mesa.
+# - race:__vasprintf_internal missed the realloc variant.
+# race:libgallium also hides a race between a JGT thread and memory that the driver touches
+# through an intercepted call such as memcpy. TSan never saw the driver's own copy loops anyway,
+# because the library is uninstrumented. To compensate, Renderer::updateTexture reads every
+# upload byte in instrumented JGT code in TSan builds (observeUploadBytes), so a JGT thread still
+# writing an upload buffer is reported with JGT-only stacks.
 race:libgallium
 #
 # Not a suppression, recorded here for discoverability: the TSan test presets exclude
