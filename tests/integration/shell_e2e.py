@@ -342,6 +342,19 @@ def rendered_outputs(status, names):
             and all(item["surfaces"] == 3 and item["bar_frames"] > 0 for item in details.values()))
 
 
+def assert_settled_idle(expect, seconds=3.0):
+    """Phase 2 exit: the settled idle frame counter does not increase without input."""
+    time.sleep(1.0)  # Let focus, press and popup transitions finish.
+    # The bar clock legitimately repaints once per minute; keep the window off that boundary.
+    remaining = 60 - time.time() % 60
+    if remaining < seconds + 1.0:
+        time.sleep(remaining + 0.5)
+    first = expect(lambda _: True, "status before the settled window")["render"]["frames_rendered"]
+    time.sleep(seconds)
+    last = expect(lambda _: True, "status after the settled window")["render"]["frames_rendered"]
+    assert last == first, f"{last - first} frames rendered in a {seconds} s settled window"
+
+
 def hotplug(sway, expect):
     sway.command("create_output")
     added = wait_for(lambda _: set(sway.outputs()) - {OUTPUT}, "new Sway output", 5)
@@ -553,11 +566,13 @@ def run(args, runtime, wayland, log):
 
         if args.mode == "lifecycle":
             interact(sway, sway.outputs()[OUTPUT], fake, expect)
+            assert_settled_idle(expect)
             hotplug_cycles(sway, process, expect, args.sanitized)
             replacement = stack.enter_context(closing(FakeNiri(OUTPUT, 1280, 720, ("test-reconnected",))))
             niri_loss_and_recovery(fake, replacement, path, expect)
         elif args.mode == "fractional":
             interact_scaled(sway, workspace_output, pointer, keyboard, fake, expect, timeout)
+            assert_settled_idle(expect)
         elif args.mode == "corrupt-config":
             status = expect(lambda item: rendered_outputs(item, {OUTPUT}), "default shell surfaces")
             assert outputs(status)[OUTPUT]["bar_height"] == 40 and not status["safe_mode"], status
