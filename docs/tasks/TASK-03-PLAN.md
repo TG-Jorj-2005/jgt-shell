@@ -51,8 +51,8 @@ Owners: **C** is Claude and **X** is Codex. Status: todo, active, done (commit) 
 
 | ID | Package | Depends on | Owner | Status |
 |---|---|---|---|---|
-| T1 | Module framework: lifecycle (id, schema, dependencies, capabilities, init, activate, deactivate, shutdown), health, resource ownership; widget registry with shared subscriptions; adaptive resource manager for memory pressure, cache shrink and effect reduction. | G5 | X | todo |
-| T2 | Niri adapter completion (WP-4.1): snapshot barrier, bounded reconnect, Wayland-authoritative outputs, multi-monitor model, windows and workspaces per output. | G5 | X | todo |
+| T1 | Module framework: lifecycle (id, schema, dependencies, capabilities, init, activate, deactivate, shutdown), health, resource ownership; widget registry with shared subscriptions; adaptive resource manager for memory pressure, cache shrink and effect reduction. | G5 | X | done (e00af25) |
+| T2 | Niri adapter completion (WP-4.1): snapshot barrier, bounded reconnect, Wayland-authoritative outputs, multi-monitor model, windows and workspaces per output. | G5 | X | done (4226597; Tier 2 contract 15/15) |
 | T3 | D-Bus services (WP-4.2): battery and power (UPower, power-profiles-daemon), network (NetworkManager), Bluetooth (BlueZ), MPRIS, notifications bridge and opt-in server, SNI tray. Tests run on a private bus. | T1 | X | todo |
 | T4 | Audio service and visualizer: out-of-process PipeWire backend (OPEN-10), volume and mute, devices, in-tree FFT, capture only while visible. | T1 | X | todo |
 | T5 | ThemeEngine: versioned schema, semantic tokens, inheritance limits, validation, last-known-good, runtime switching with targeted invalidation, styles, ten verified theme families plus Monochrome with licences recorded, contrast checks. | T1 | X | todo |
