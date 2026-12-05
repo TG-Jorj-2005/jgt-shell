@@ -1,6 +1,7 @@
 #include <array>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -104,7 +105,9 @@ public:
     MemoryLedger ledger{64};
     std::unique_ptr<EventLoop> loop;
     std::unique_ptr<WorkerPool> pool;
-    std::vector<RequestHandle> requests;
+    // A deque never relocates handles. GCC 16 -O3 reports a false -Wmaybe-uninitialized
+    // when std::vector relocates std::move_only_function members.
+    std::deque<RequestHandle> requests;
 };
 
 void ignore(Result<int>) {}
