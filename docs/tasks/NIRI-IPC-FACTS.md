@@ -18,6 +18,10 @@ not recorded. This is our own description of the public wire format. Do not use 
     - `WorkspaceActivated{id,focused}`, `WorkspaceActiveWindowChanged{workspace_id,active_window_id|null}` and `WorkspaceUrgencyChanged{id,urgent}`.
     - `WindowOpenedOrChanged{window:{…same as above}}`, `WindowClosed{id}`, `WindowFocusChanged{id|null}`, `WindowUrgencyChanged{id,urgent}`, `WindowLayoutsChanged{changes:[…]}` and `WindowFocusTimestampChanged{…}`.
     - `KeyboardLayoutSwitched{idx}`.
+  - Overview and cast schemas (source: niri-ipc 26.4.0 docs). **VERIFIED** on niri 26.04 by `tests/integration/niri_real/contract_checks.py`: the initial burst carries `OverviewOpenedOrClosed` with a boolean `is_open` and `CastsChanged` with an array, and `ToggleOverview` produces the open and closed events. A non-empty cast object is not produced in the fixture (no screencast client), so its field shape below is from the docs only (**UNVERIFIED** on the wire). [Protocol reference](https://docs.rs/niri-ipc/26.4.0/niri_ipc/)
+    - `{"OverviewOpenedOrClosed":{"is_open":true}}`
+    - `{"CastsChanged":{"casts":[CAST]}}`, `{"CastStartedOrChanged":{"cast":CAST}}` and `{"CastStopped":{"stream_id":N}}`.
+    - `CAST` has u64 `stream_id` and `session_id`, `kind` (`"PipeWire"` or `"WlrScreencopy"`), `target` (`{"Nothing":{}}`, `{"Output":{"name":"DP-1"}}` or `{"Window":{"id":N}}`), and boolean `is_dynamic_target` and `is_active`. The adapter ignores `pid` and `pw_node_id`.
   - `WorkspaceActivated`: the workspace becomes active on its output, and other workspaces on that output become inactive. If `focused` is set, it becomes the only focused workspace.
   - `WindowOpenedOrChanged` with `is_focused:true` unfocuses all other windows.
 - `"Outputs"\n` gets `{"Ok":{"Outputs":{"<name>":{"name","make","model","serial"(hardware id: never store or log),"physical_size","modes":[{"width","height","refresh_rate"(mHz),"is_preferred"}],"current_mode":idx|null,"vrr_supported","vrr_enabled","logical":{"x","y","width","height","scale","transform"}|null}}}}`.
@@ -26,4 +30,9 @@ not recorded. This is our own description of the public wire format. Do not use 
   - `{"Action":{"FocusWindow":{"id":N}}}`
   - `{"Action":{"CloseWindow":{"id":N}}}`
   - `{"Action":{"MoveWindowToWorkspace":{"window_id":N,"reference":{"Id":M},"focus":false}}}`
+  - Additional actions (source: niri-ipc 26.4.0 docs). **VERIFIED** on niri 26.04 by `tests/integration/niri_real/contract_checks.py`: each form below is answered `{"Ok":"Handled"}`, and the workspace forms emit `WorkspaceActivated`. Negative controls (an unknown layout value, an unknown variant, a missing field) are answered `Err`; unknown extra fields inside a known variant are ignored by niri. [Protocol reference](https://docs.rs/niri-ipc/26.4.0/niri_ipc/)
+    - `{"Action":{"ToggleOverview":{}}}`
+    - `{"Action":{"SwitchLayout":{"layout":"Next"}}}`, `{"Action":{"SwitchLayout":{"layout":"Prev"}}}` or `{"Action":{"SwitchLayout":{"layout":{"Index":N}}}}`, with a u8 index.
+    - `{"Action":{"FocusWorkspaceUp":{}}}` or `{"Action":{"FocusWorkspaceDown":{}}}`
+    - `{"Action":{"FocusMonitor":{"output":"DP-1"}}}`
 - Positive integers parse as unsigned in nlohmann/json. Unknown fields and unknown events must be tolerated, because they are additive.

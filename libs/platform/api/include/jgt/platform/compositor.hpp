@@ -52,6 +52,19 @@ struct WindowInfo {
     bool urgent = false;
 };
 
+enum class CastKind { PipeWire, WlrScreencopy, Unknown };
+// Nothing, an output name, or a generation-scoped window ID.
+using CastTarget = std::variant<std::monostate, std::string, WindowId>;
+
+struct CastInfo {
+    std::uint64_t streamId = 0;
+    std::uint64_t sessionId = 0;
+    CastKind kind = CastKind::Unknown;
+    CastTarget target;
+    bool dynamicTarget = false;
+    bool active = false;
+};
+
 struct CompositorSnapshot {
     std::uint64_t generation = 0;
     std::vector<OutputInfo> outputs;
@@ -62,22 +75,56 @@ struct CompositorSnapshot {
     bool workspacesStale = true;
     bool windowsStale = true;
     bool keyboardLayoutsStale = true;
+    bool overviewOpen = false;
+    bool overviewStale = true;
+    std::vector<CastInfo> casts;
+    bool castsStale = true;
+    std::optional<std::string> focusedOutput;
+};
+
+enum class CompositorActionKind {
+    FocusWorkspace, FocusWindow, CloseWindow, MoveWindowToWorkspace,
+    ToggleOverview, SwitchKeyboardLayout, FocusWorkspaceRelative, FocusOutput,
 };
 
 struct FocusWorkspace {
+    static constexpr auto kind = CompositorActionKind::FocusWorkspace;
     WorkspaceId workspace;
 };
 struct FocusWindow {
+    static constexpr auto kind = CompositorActionKind::FocusWindow;
     WindowId window;
 };
 struct CloseWindow {
+    static constexpr auto kind = CompositorActionKind::CloseWindow;
     WindowId window;
 };
 struct MoveWindowToWorkspace {
+    static constexpr auto kind = CompositorActionKind::MoveWindowToWorkspace;
     WindowId window;
     WorkspaceId workspace;
 };
+struct ToggleOverview {
+    static constexpr auto kind = CompositorActionKind::ToggleOverview;
+};
+struct SwitchKeyboardLayout {
+    static constexpr auto kind = CompositorActionKind::SwitchKeyboardLayout;
+    struct Next {};
+    struct Prev {};
+    struct Index { std::uint8_t value; };
+    std::variant<Next, Prev, Index> target;
+};
+struct FocusWorkspaceRelative {
+    static constexpr auto kind = CompositorActionKind::FocusWorkspaceRelative;
+    enum class Direction { Up, Down };
+    Direction direction;
+};
+struct FocusOutput {
+    static constexpr auto kind = CompositorActionKind::FocusOutput;
+    std::string name;
+};
 
-using CompositorAction = std::variant<FocusWorkspace, FocusWindow, CloseWindow, MoveWindowToWorkspace>;
+using CompositorAction = std::variant<FocusWorkspace, FocusWindow, CloseWindow, MoveWindowToWorkspace,
+    ToggleOverview, SwitchKeyboardLayout, FocusWorkspaceRelative, FocusOutput>;
 
 } // namespace jgt::platform

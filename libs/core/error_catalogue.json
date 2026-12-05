@@ -231,6 +231,32 @@
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
     },
     {
+      "id": "JGT-NIRI-006",
+      "area": "NIRI",
+      "number": 6,
+      "severity": "warning",
+      "subsystem": "niri actions",
+      "title": "The requested action capability is unavailable",
+      "impact": "The requested action is not sent to niri.",
+      "causes": "The Version handshake has not succeeded, or the relevant event domain has not been observed.",
+      "action": "Check the connection and the action's advertised capability.",
+      "recovery": "Reevaluate capabilities after the handshake and event updates.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-NIRI-007",
+      "area": "NIRI",
+      "number": 7,
+      "severity": "warning",
+      "subsystem": "niri actions",
+      "title": "The requested action has an invalid argument",
+      "impact": "The requested action is not sent to niri.",
+      "causes": "A focus-output name is empty, exceeds 64 bytes, contains control characters or is invalid UTF-8.",
+      "action": "Select an output from the current connector list.",
+      "recovery": "Reject the action locally.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
       "id": "JGT-IPC-001",
       "area": "IPC",
       "number": 1,

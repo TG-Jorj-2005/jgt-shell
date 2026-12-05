@@ -14,6 +14,8 @@ def json_line(value):
 class FakeNiri:
     """Single-output fixture. Only the private runtime directory can reach its socket."""
 
+    layouts = ("English (US)", "Romanian")
+
     def __init__(self, output, width, height, app_ids):
         self.output = output
         self.width = width
@@ -21,6 +23,9 @@ class FakeNiri:
         self.app_ids = tuple(app_ids)
         self.indices = range(1, len(self.app_ids) + 1)
         self.active = 1
+        self.layout = 0
+        self.overview_open = False
+        self.casts = {}
         self.stream = None
         self.lock = threading.Lock()
         self.actions = []
@@ -84,11 +89,11 @@ class FakeNiri:
         return [
             {"WorkspacesChanged": {"workspaces": self.workspaces()}},
             {"WindowsChanged": {"windows": self.windows()}},
-            {"KeyboardLayoutsChanged": {"keyboard_layouts": {"names": ["English (US)", "Romanian"],
-                                                             "current_idx": 0}}},
-            {"OverviewOpenedOrClosed": {"is_open": False}},
+            {"KeyboardLayoutsChanged": {"keyboard_layouts": {"names": self.layouts,
+                                                             "current_idx": self.layout}}},
+            {"OverviewOpenedOrClosed": {"is_open": self.overview_open}},
             {"ConfigLoaded": {"failed": False}},
-            {"CastsChanged": {"casts": []}},
+            {"CastsChanged": {"casts": list(self.casts.values())}},
         ]
 
     def switch(self, index):
@@ -99,13 +104,34 @@ class FakeNiri:
         with self.lock:
             return self.actions.copy()
 
+    def set_cast(self, cast):
+        with self.lock:
+            self.casts[cast["stream_id"]] = cast
+            return self.emit({"CastStartedOrChanged": {"cast": cast}})
+
+    def stop_cast(self, stream_id):
+        with self.lock:
+            self.casts.pop(stream_id, None)
+            return self.emit({"CastStopped": {"stream_id": stream_id}})
+
     def activate(self, index):
         self.active = index
+        return self.emit({"WorkspaceActivated": {"id": index, "focused": True}},
+                         {"WindowFocusChanged": {"id": index}})
+
+    def set_layout(self, index):
+        self.layout = index
+        return self.emit({"KeyboardLayoutSwitched": {"idx": index}})
+
+    def toggle_overview(self):
+        self.overview_open = not self.overview_open
+        return self.emit({"OverviewOpenedOrClosed": {"is_open": self.overview_open}})
+
+    def emit(self, *events):
         if self.stream is None:
             return False
         try:
-            self.stream.sendall(json_line({"WorkspaceActivated": {"id": index, "focused": True}})
-                                + json_line({"WindowFocusChanged": {"id": index}}))
+            self.stream.sendall(b"".join(map(json_line, events)))
         except OSError:
             self.stream.close()
             self.stream = None
@@ -135,10 +161,10 @@ class FakeNiri:
                 else:
                     if isinstance(request, dict) and "Action" in request:
                         self.actions.append(request)
-                    reply, activate = self.reply(request)
+                    reply, update = self.reply(request)
                     conn.sendall(json_line(reply))
-                    if activate is not None:
-                        self.activate(activate)
+                    if update is not None:
+                        update()
         except OSError:
             # A request or stream can be abandoned by its client.
             pass
@@ -168,10 +194,29 @@ class FakeNiri:
                 index = payload["reference"]["Id"]
             elif action == "FocusWindow":
                 index = payload["id"]
+            elif action == "ToggleOverview" and payload == {}:
+                return {"Ok": "Handled"}, self.toggle_overview
+            elif action == "SwitchLayout":
+                layout = payload["layout"]
+                if layout == "Next":
+                    index = (self.layout + 1) % len(self.layouts)
+                elif layout == "Prev":
+                    index = (self.layout - 1) % len(self.layouts)
+                else:
+                    index = layout["Index"]
+                if type(index) is int and 0 <= index < len(self.layouts):
+                    return {"Ok": "Handled"}, lambda: self.set_layout(index)
+                return {"Err": "unknown layout"}, None
+            elif action in ("FocusWorkspaceUp", "FocusWorkspaceDown") and payload == {}:
+                index = self.active + (-1 if action == "FocusWorkspaceUp" else 1)
+                if index not in self.indices:
+                    return {"Ok": "Handled"}, None
+            elif action == "FocusMonitor" and payload == {"output": self.output}:
+                return {"Ok": "Handled"}, None
             else:
                 return {"Err": "unsupported action"}, None
             if type(index) is int and index in self.indices:
-                return {"Ok": "Handled"}, index
+                return {"Ok": "Handled"}, lambda: self.activate(index)
         except (KeyError, TypeError, ValueError):
             pass
         return {"Err": "error parsing request"}, None

@@ -324,7 +324,8 @@ def outputs(status):
 def desktop_matches(status, count):
     output = outputs(status).get(OUTPUT)
     return (status["ready"] and status["compositor_available"]
-            and status["niri"] == {"link": "ready", "workspaces": count, "windows": count}
+            and status["niri"] == {"link": "ready", "workspaces": count, "windows": count,
+                                   "overview_open": False, "casts_active": 0, "focused_output": OUTPUT}
             and output is not None and output["workspaces"] == count and output["dock_apps"] == count
             and output["surfaces"] == 3 and output["bar_frames"] > 0 and output["app_label_width"] > 0)
 
@@ -778,6 +779,14 @@ def ledger_pressure(sway, large, log, expect):
 
 def niri_loss_and_recovery(fake, replacement, path, expect):
     before = expect(lambda item: desktop_matches(item, 2), "initial niri state")
+    cast = {"stream_id": 1, "session_id": 1, "kind": "PipeWire", "target": {"Output": {"name": OUTPUT}},
+            "is_dynamic_target": False, "is_active": True}
+    assert fake.set_cast(cast)
+    expect(lambda item: item["niri"]["casts_active"] == 1, "active niri cast")
+    assert fake.stop_cast(cast["stream_id"])
+    expect(lambda item: item["niri"]["casts_active"] == 0, "stopped niri cast")
+    assert fake.set_cast(cast)
+    expect(lambda item: item["niri"]["casts_active"] == 1, "active niri cast before loss")
     fake.close()
 
     def disconnected(item):
@@ -785,6 +794,7 @@ def niri_loss_and_recovery(fake, replacement, path, expect):
         return (item["ready"] and not item["compositor_available"]
                 and item["niri"]["link"] in {"unavailable", "recovering"}
                 and item["niri"]["workspaces"] == item["niri"]["windows"] == 0
+                and all(item["niri"][key] is None for key in ("overview_open", "casts_active", "focused_output"))
                 and output is not None and output["workspaces"] == output["dock_apps"] == 0
                 and output["surfaces"] == 3 and output["bar_frames"] > outputs(before)[OUTPUT]["bar_frames"])
 

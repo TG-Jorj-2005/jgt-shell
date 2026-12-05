@@ -1,0 +1,17 @@
+Fixture: niri-real
+PASS initial burst carries OverviewOpenedOrClosed with a boolean is_open
+PASS initial burst carries CastsChanged with a casts array: 0 casts
+PASS Version handshake: 26.04
+PASS ToggleOverview is handled: {"Ok": "Handled"}
+PASS ToggleOverview opens the overview
+PASS second ToggleOverview closes it
+PASS {"Action":{"SwitchLayout":{"layout":"Next"}}} is handled: {"Ok": "Handled"}
+PASS {"Action":{"SwitchLayout":{"layout":"Prev"}}} is handled: {"Ok": "Handled"}
+PASS {"Action":{"SwitchLayout":{"layout":{"Index":0}}}} is handled: {"Ok": "Handled"}
+PASS FocusWorkspaceDown is handled and activates a workspace: {"Ok": "Handled"}
+PASS FocusWorkspaceUp is handled and activates a workspace: {"Ok": "Handled"}
+PASS FocusMonitor with the fixture output is handled: {"Ok": "Handled"}
+PASS {"Action":{"SwitchLayout":{"layout":"Sideways"}}} is rejected: {"Err": "error parsing request"}
+PASS {"Action":{"FocusWorkspaceUpward":{}}} is rejected: {"Err": "error parsing request"}
+PASS {"Action":{"FocusMonitor":{}}} is rejected: {"Err": "error parsing request"}
+15/15 contract checks passed

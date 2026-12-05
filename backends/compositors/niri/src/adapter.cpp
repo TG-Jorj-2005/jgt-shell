@@ -126,9 +126,11 @@ public:
 
     core::Publisher<CompositorSnapshot> snapshots;
     core::Publisher<CompositorStatus> statuses;
+    core::Publisher<CompositorCapabilities> actionCapabilities;
 
     void start() {
         checkPublication(snapshots.publish({}, Availability::Unavailable));
+        checkPublication(actionCapabilities.publish({}, Availability::Unavailable));
         connectStream();
     }
 
@@ -146,7 +148,17 @@ public:
             return fail(ErrorCode::NIRI_001, "Compositor action generation is unavailable",
                         {}, ErrorOutcome::NotApplied);
         }
-        auto result = request(RequestKind::Action, protocol::encodeAction(action), std::move(completion));
+        const auto capabilities = actionCapabilities.observable().snapshot().value;
+        const auto kind = std::visit([](const auto& item) { return item.kind; }, action);
+        if (!capabilities || !capabilities->supports(kind)) {
+            return fail(ErrorCode::NIRI_006, "Compositor action capability is unavailable",
+                        {}, ErrorOutcome::NotApplied);
+        }
+        auto wire = protocol::encodeAction(action);
+        if (!wire) {
+            return std::unexpected(wire.error());
+        }
+        auto result = request(RequestKind::Action, std::move(*wire), std::move(completion));
         if (!result) {
             result.error().outcome = ErrorOutcome::NotApplied;
         }
@@ -344,7 +356,21 @@ private:
 
     void publishSnapshot() {
         published_ = true;
-        checkPublication(snapshots.publish(model_->snapshot()));
+        refreshCapabilities();
+        if (alive_) {
+            checkPublication(snapshots.publish(model_->snapshot()));
+        }
+    }
+
+    void refreshCapabilities() {
+        if (!published_ || status_.compositorVersion.empty()) {
+            return;
+        }
+        const auto previous = actionCapabilities.observable().snapshot().value;
+        auto next = model_->capabilities();
+        if (!previous || *previous != next) {
+            checkPublication(actionCapabilities.publish(std::move(next)));
+        }
     }
 
     void resetRetryBudget() {
@@ -364,6 +390,9 @@ private:
     }
 
     void disconnect(Error error) {
+        const auto previous = snapshots.observable().snapshot().value;
+        const bool castsInvalidated = error.code == ErrorCode::NIRI_002 &&
+            model_ && model_->castsStale() && previous && !previous->castsStale;
         stream_.reset();
         model_.reset();
         subscribed_ = false;
@@ -407,6 +436,16 @@ private:
             pending.channel.watch.cancel();
             pending.channel.timer.cancel();
             pending.channel.fd.reset();
+        }
+        if (actionCapabilities.observable().snapshot().availability != Availability::Unavailable) {
+            checkPublication(actionCapabilities.publish({}, Availability::Unavailable));
+        }
+        if (alive_ && castsInvalidated) {
+            // Withdraw the bad domain without publishing other changes from the failed read.
+            auto invalidated = *previous;
+            invalidated.casts.clear();
+            invalidated.castsStale = true;
+            checkPublication(snapshots.publish(std::move(invalidated)));
         }
         if (snapshots.observable().snapshot().availability != Availability::Unavailable) {
             checkPublication(snapshots.publish({}, Availability::Unavailable));
@@ -623,6 +662,7 @@ private:
             if (version) {
                 status_.compositorVersion = std::move(*version);
                 compatibilityWarning_ = status_.compositorVersion != "26.04";
+                refreshCapabilities();
             } else {
                 result = std::unexpected(version.error());
                 compatibilityWarning_ = version.error().code == ErrorCode::NIRI_002;
@@ -707,6 +747,9 @@ public:
     }
     const core::Observable<CompositorStatus>& status() const override {
         return session_->statuses.observable();
+    }
+    const core::Observable<CompositorCapabilities>& capabilities() const override {
+        return session_->actionCapabilities.observable();
     }
     Result<void> execute(CompositorAction action, Completion completion) override {
         return session_->execute(std::move(action), std::move(completion));

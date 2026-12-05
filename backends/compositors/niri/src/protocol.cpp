@@ -15,6 +15,7 @@ using namespace platform;
 
 // Incremental window events can accumulate independently of the line cap.
 constexpr std::size_t windowBudget = 16 * 1024 * 1024;
+constexpr std::size_t castLimit = 4096;
 
 std::size_t windowBytes(const WindowInfo& item) {
     return sizeof(item) + (item.title ? item.title->size() : 0) +
@@ -121,6 +122,59 @@ bool window(const Json& value, WindowInfo& item, std::uint64_t generation) {
         item.workspace = WorkspaceId{*workspaceId, generation};
     }
     return true;
+}
+
+bool validOutputName(std::string_view name) {
+    if (name.empty() || name.size() > 64) {
+        return false;
+    }
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        const auto byte = static_cast<unsigned char>(name[i]);
+        if (byte < 0x20 || byte == 0x7f) {
+            return false;
+        }
+        if (byte == 0xc2 && i + 1 < name.size()) {
+            const auto next = static_cast<unsigned char>(name[i + 1]);
+            if (next >= 0x80 && next <= 0x9f) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool cast(const Json& value, CastInfo& item, std::uint64_t generation) {
+    const auto* kind = field(value, "kind").get_ptr<const std::string*>();
+    const auto& target = field(value, "target");
+    if (!kind || !read(value, "stream_id", item.streamId) || !read(value, "session_id", item.sessionId) ||
+        !read(value, "is_dynamic_target", item.dynamicTarget) || !read(value, "is_active", item.active) ||
+        !target.is_object() || target.size() != 1) {
+        return false;
+    }
+    if (*kind == "PipeWire") {
+        item.kind = CastKind::PipeWire;
+    } else if (*kind == "WlrScreencopy") {
+        item.kind = CastKind::WlrScreencopy;
+    }
+
+    const auto entry = target.begin();
+    if (entry.key() == "Nothing") {
+        return entry->is_object();
+    }
+    if (entry.key() == "Output") {
+        std::string name;
+        if (read(*entry, "name", name) && validOutputName(name)) {
+            item.target = std::move(name);
+            return true;
+        }
+    } else if (entry.key() == "Window") {
+        WindowId id{0, generation};
+        if (read(*entry, "id", id.value)) {
+            item.target = id;
+            return true;
+        }
+    }
+    return false;
 }
 
 Result<Json> reply(std::string_view line) {
@@ -320,11 +374,49 @@ Result<bool> Model::apply(std::string_view line) {
             return malformed();
         }
         layout_ = index;
+    } else if (kind == "OverviewOpenedOrClosed") {
+        bool open{};
+        if (!read(value, "is_open", open)) {
+            return malformed();
+        }
+        overviewOpen_ = open;
+    } else if (kind == "CastsChanged" || kind == "CastStartedOrChanged" || kind == "CastStopped") {
+        const auto invalidateCasts = [&] {
+            casts_.clear();
+            castsStale_ = true;
+            return malformed();
+        };
+        if (kind == "CastsChanged") {
+            const auto& items = field(value, "casts");
+            if (!items.is_array() || items.size() > castLimit) {
+                return invalidateCasts();
+            }
+            decltype(casts_) replacement;
+            for (const auto& entry : items) {
+                CastInfo item;
+                if (!cast(entry, item, generation_) || !replacement.emplace(item.streamId, std::move(item)).second) {
+                    return invalidateCasts();
+                }
+            }
+            casts_ = std::move(replacement);
+        } else if (kind == "CastStartedOrChanged") {
+            CastInfo item;
+            if (!cast(field(value, "cast"), item, generation_) ||
+                (casts_.size() == castLimit && !casts_.contains(item.streamId))) {
+                return invalidateCasts();
+            }
+            casts_.insert_or_assign(item.streamId, std::move(item));
+        } else {
+            std::uint64_t id{};
+            if (!read(value, "stream_id", id)) {
+                return invalidateCasts();
+            }
+            casts_.erase(id);
+        }
+        castsStale_ = false;
     } else {
         bool flag{};
-        if ((kind == "OverviewOpenedOrClosed" && !read(value, "is_open", flag)) ||
-            (kind == "ConfigLoaded" && !read(value, "failed", flag)) ||
-            (kind == "CastsChanged" && !field(value, "casts").is_array())) {
+        if (kind == "ConfigLoaded" && !read(value, "failed", flag)) {
             return malformed();
         }
         return false;
@@ -341,14 +433,49 @@ CompositorSnapshot Model::snapshot() const {
     result.keyboardLayoutsStale = (baseline_ & layoutsBit) == 0;
     result.keyboardLayouts = layouts_;
     result.activeKeyboardLayout = layout_;
+    result.overviewOpen = overviewOpen_.value_or(false);
+    result.overviewStale = !overviewOpen_;
+    result.castsStale = castsStale_;
+    for (const auto& [id, item] : casts_) {
+        result.casts.push_back(item);
+    }
     for (const auto& [id, item] : workspaces_) {
         result.workspaces.push_back(item);
     }
     std::ranges::sort(result.workspaces, [](const auto& a, const auto& b) {
         return std::tie(a.outputName, a.index, a.id.value) < std::tie(b.outputName, b.index, b.id.value);
     });
+    const auto focused = std::ranges::find(result.workspaces, true, &WorkspaceInfo::focused);
+    if (focused != result.workspaces.end()) {
+        result.focusedOutput = focused->outputName;
+    }
     for (const auto& [id, item] : windows_) {
         result.windows.push_back(item);
+    }
+    return result;
+}
+
+CompositorCapabilities Model::capabilities() const {
+    CompositorCapabilities result;
+    using Kind = CompositorActionKind;
+    if (baseline_ & workspacesBit) {
+        result.actions.insert(result.actions.end(), {Kind::FocusWorkspace, Kind::FocusWorkspaceRelative,
+                                                     Kind::FocusOutput});
+    }
+    if (baseline_ & windowsBit) {
+        result.actions.insert(result.actions.end(), {Kind::FocusWindow, Kind::CloseWindow});
+    }
+    if ((baseline_ & (workspacesBit | windowsBit)) == (workspacesBit | windowsBit)) {
+        result.actions.push_back(Kind::MoveWindowToWorkspace);
+    }
+    result.overview = overviewOpen_.has_value();
+    result.casts = !castsStale_;
+    result.keyboardLayoutSwitching = (baseline_ & layoutsBit) != 0;
+    if (result.overview) {
+        result.actions.push_back(Kind::ToggleOverview);
+    }
+    if (result.keyboardLayoutSwitching) {
+        result.actions.push_back(Kind::SwitchKeyboardLayout);
     }
     return result;
 }
@@ -360,14 +487,23 @@ bool currentGeneration(const CompositorAction& action, std::uint64_t generation)
             return item.workspace.generation == generation;
         } else if constexpr (std::is_same_v<T, MoveWindowToWorkspace>) {
             return item.window.generation == generation && item.workspace.generation == generation;
-        } else {
+        } else if constexpr (std::is_same_v<T, FocusWindow> || std::is_same_v<T, CloseWindow>) {
             return item.window.generation == generation;
+        } else {
+            return true;
         }
     }, action);
 }
 
-std::string encodeAction(const CompositorAction& action) {
+Result<std::string> encodeAction(const CompositorAction& action) {
+    const auto invalidOutput = [] {
+        return fail(ErrorCode::NIRI_007, "Invalid niri output name", {}, ErrorOutcome::NotApplied);
+    };
+    if (const auto* focus = std::get_if<FocusOutput>(&action); focus && !validOutputName(focus->name)) {
+        return invalidOutput();
+    }
     const auto body = std::visit([](const auto& item) -> nlohmann::ordered_json {
+        using Wire = nlohmann::ordered_json;
         using T = std::decay_t<decltype(item)>;
         if constexpr (std::is_same_v<T, FocusWorkspace>) {
             return {{"FocusWorkspace", {{"reference", {{"Id", item.workspace.value}}}}}};
@@ -376,11 +512,28 @@ std::string encodeAction(const CompositorAction& action) {
                 {"reference", {{"Id", item.workspace.value}}}, {"focus", false}}}};
         } else if constexpr (std::is_same_v<T, FocusWindow>) {
             return {{"FocusWindow", {{"id", item.window.value}}}};
-        } else {
+        } else if constexpr (std::is_same_v<T, CloseWindow>) {
             return {{"CloseWindow", {{"id", item.window.value}}}};
+        } else if constexpr (std::is_same_v<T, ToggleOverview>) {
+            return {{"ToggleOverview", Wire::object()}};
+        } else if constexpr (std::is_same_v<T, SwitchKeyboardLayout>) {
+            if (const auto* index = std::get_if<SwitchKeyboardLayout::Index>(&item.target)) {
+                return {{"SwitchLayout", {{"layout", {{"Index", index->value}}}}}};
+            }
+            return {{"SwitchLayout", {{"layout",
+                std::holds_alternative<SwitchKeyboardLayout::Next>(item.target) ? "Next" : "Prev"}}}};
+        } else if constexpr (std::is_same_v<T, FocusWorkspaceRelative>) {
+            return {{item.direction == FocusWorkspaceRelative::Direction::Up ? "FocusWorkspaceUp" :
+                "FocusWorkspaceDown", Wire::object()}};
+        } else if constexpr (std::is_same_v<T, FocusOutput>) {
+            return {{"FocusMonitor", {{"output", item.name}}}};
         }
     }, action);
-    return nlohmann::ordered_json{{"Action", body}}.dump() + '\n';
+    try {
+        return nlohmann::ordered_json{{"Action", body}}.dump() + '\n';
+    } catch (const Json::type_error&) {
+        return invalidOutput();
+    }
 }
 
 Result<void> parseHandled(std::string_view line) {

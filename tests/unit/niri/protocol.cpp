@@ -43,6 +43,7 @@ TEST_CASE("niri event model applies baselines and focus changes", "[unit]") {
     CHECK(snapshot.workspaces[0].id == WorkspaceId{8, 19});
     CHECK(snapshot.workspaces[1].id == WorkspaceId{3, 19});
     CHECK(snapshot.workspaces[2].id == WorkspaceId{5, 19});
+    CHECK(snapshot.focusedOutput == "A");
     CHECK_FALSE(snapshot.workspacesStale);
     CHECK(snapshot.windowsStale);
     CHECK(snapshot.keyboardLayoutsStale);
@@ -53,6 +54,11 @@ TEST_CASE("niri event model applies baselines and focus changes", "[unit]") {
          "pid":123,"is_floating":false,"layout":{},"focus_timestamp":null}]}})").value());
     REQUIRE(model.apply(R"({"KeyboardLayoutsChanged":{"keyboard_layouts":{"names":["US","RO"],"current_idx":0}}})").value());
     REQUIRE(model.complete());
+    CHECK(model.snapshot().overviewStale);
+    CHECK(model.snapshot().castsStale);
+    CHECK_FALSE(model.capabilities().overview);
+    CHECK_FALSE(model.capabilities().casts);
+    CHECK(model.capabilities().keyboardLayoutSwitching);
     REQUIRE(model.apply(R"({"WorkspaceActivated":{"id":3,"focused":false}})").value());
     snapshot = model.snapshot();
     CHECK_FALSE(snapshot.workspaces[0].active);
@@ -70,6 +76,7 @@ TEST_CASE("niri event model applies baselines and focus changes", "[unit]") {
     CHECK_FALSE(snapshot.keyboardLayoutsStale);
     CHECK_FALSE(snapshot.workspaces[0].focused);
     CHECK(snapshot.workspaces[2].focused);
+    CHECK(snapshot.focusedOutput == "B");
     CHECK(snapshot.windows[0].id == WindowId{7, 19});
     CHECK(snapshot.windows[0].workspace == WorkspaceId{8, 19});
     CHECK_FALSE(snapshot.windows[0].focused);
@@ -85,9 +92,7 @@ TEST_CASE("niri event model applies baselines and focus changes", "[unit]") {
         R"({"WorkspaceActiveWindowChanged":{"workspace_id":3,"active_window_id":null}})",
         R"({"WindowFocusTimestampChanged":{"id":7,"focus_timestamp":{"secs":2,"nanos":0}}})",
         R"({"WindowLayoutsChanged":{"changes":[[7,{}]]}})",
-        R"({"OverviewOpenedOrClosed":{"is_open":false}})",
         R"({"ConfigLoaded":{"failed":false}})",
-        R"({"CastsChanged":{"casts":[]}})",
         R"({"FutureEvent":42})"}) {
         CHECK_FALSE(model.apply(event).value());
     }
@@ -97,6 +102,88 @@ TEST_CASE("niri event model applies baselines and focus changes", "[unit]") {
     CHECK_FALSE(snapshot.windows[0].focused);
     CHECK(snapshot.windows[0].urgent);
     CHECK(snapshot.activeKeyboardLayout == 1);
+    REQUIRE(model.apply(R"({"WorkspacesChanged":{"workspaces":[]}})").value());
+    CHECK_FALSE(model.snapshot().focusedOutput);
+}
+
+TEST_CASE("niri applies overview and cast events independently of the snapshot barrier", "[unit]") {
+    Model model(19);
+    REQUIRE(model.apply(R"({"OverviewOpenedOrClosed":{"is_open":true}})").value());
+    CHECK(model.snapshot().overviewOpen);
+    CHECK_FALSE(model.snapshot().overviewStale);
+    CHECK(model.capabilities().supports(CompositorActionKind::ToggleOverview));
+    REQUIRE(model.apply(R"({"OverviewOpenedOrClosed":{"is_open":false}})").value());
+    CHECK_FALSE(model.snapshot().overviewOpen);
+    CHECK_FALSE(model.snapshot().overviewStale);
+    REQUIRE(model.apply(R"({"CastsChanged":{"casts":[{
+        "stream_id":1,"session_id":9,"kind":"PipeWire","target":{"Output":{"name":"DP-1"}},
+        "is_dynamic_target":true,"is_active":true,"pid":"ignored","pw_node_id":{}}]}})").value());
+    auto snapshot = model.snapshot();
+    CHECK_FALSE(snapshot.castsStale);
+    CHECK(model.capabilities().casts);
+    REQUIRE(snapshot.casts.size() == 1);
+    CHECK(snapshot.casts[0].streamId == 1);
+    CHECK(snapshot.casts[0].sessionId == 9);
+    CHECK(snapshot.casts[0].kind == CastKind::PipeWire);
+    CHECK(snapshot.casts[0].target == CastTarget{std::string{"DP-1"}});
+    CHECK(snapshot.casts[0].dynamicTarget);
+    CHECK(snapshot.casts[0].active);
+
+    REQUIRE(model.apply(R"({"CastStartedOrChanged":{"cast":{
+        "stream_id":1,"session_id":9,"kind":"WlrScreencopy","target":{"Window":{"id":7}},
+        "is_dynamic_target":false,"is_active":false}}})").value());
+    REQUIRE(model.apply(R"({"CastStartedOrChanged":{"cast":{
+        "stream_id":2,"session_id":9,"kind":"FutureKind","target":{"Nothing":{}},
+        "is_dynamic_target":false,"is_active":true}}})").value());
+    snapshot = model.snapshot();
+    REQUIRE(snapshot.casts.size() == 2);
+    CHECK(snapshot.casts[0].kind == CastKind::WlrScreencopy);
+    CHECK(snapshot.casts[0].target == CastTarget{WindowId{7, 19}});
+    CHECK_FALSE(snapshot.casts[0].dynamicTarget);
+    CHECK_FALSE(snapshot.casts[0].active);
+    CHECK(snapshot.casts[1].kind == CastKind::Unknown);
+    CHECK(snapshot.casts[1].target == CastTarget{});
+    REQUIRE(model.apply(R"({"CastStopped":{"stream_id":1}})").value());
+    snapshot = model.snapshot();
+    REQUIRE(snapshot.casts.size() == 1);
+    CHECK(snapshot.casts[0].streamId == 2);
+    REQUIRE(model.apply(R"({"CastsChanged":{"casts":[]}})").value());
+    CHECK(model.snapshot().casts.empty());
+    CHECK_FALSE(model.snapshot().castsStale);
+    CHECK_FALSE(model.complete());
+}
+
+TEST_CASE("niri isolates malformed cast events from the other model domains", "[unit]") {
+    Model model(3);
+    REQUIRE(model.apply(R"({"OverviewOpenedOrClosed":{"is_open":true}})").value());
+    REQUIRE(model.apply(R"({"WorkspacesChanged":{"workspaces":[]}})").value());
+    REQUIRE(model.apply(R"({"WindowsChanged":{"windows":[]}})").value());
+    REQUIRE(model.apply(R"({"KeyboardLayoutsChanged":{"keyboard_layouts":{"names":["US"],"current_idx":0}}})").value());
+    constexpr auto initial = R"({"CastsChanged":{"casts":[{
+        "stream_id":1,"session_id":2,"kind":"PipeWire","target":{"Nothing":{}},
+        "is_dynamic_target":false,"is_active":true}]}})";
+    for (const auto event : {
+        R"({"CastsChanged":{"casts":[null]}})",
+        R"({"CastsChanged":{"casts":[
+            {"stream_id":1,"session_id":2,"kind":"PipeWire","target":{"Nothing":{}},"is_dynamic_target":false,"is_active":true},
+            {"stream_id":1,"session_id":2,"kind":"PipeWire","target":{"Nothing":{}},"is_dynamic_target":false,"is_active":true}]}})",
+        R"({"CastStartedOrChanged":{"cast":{
+            "stream_id":2,"session_id":2,"kind":"PipeWire","target":{"Window":{"id":-1}},
+            "is_dynamic_target":false,"is_active":true}}})",
+        R"({"CastStopped":{"stream_id":-1}})"}) {
+        CAPTURE(event);
+        REQUIRE(model.apply(initial).value());
+        const auto result = model.apply(event);
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == ErrorCode::NIRI_002);
+        const auto snapshot = model.snapshot();
+        CHECK(snapshot.casts.empty());
+        CHECK(snapshot.castsStale);
+        CHECK(snapshot.overviewOpen);
+        CHECK_FALSE(snapshot.overviewStale);
+        CHECK(model.complete());
+        CHECK_FALSE(model.capabilities().casts);
+    }
 }
 
 TEST_CASE("niri event model rejects malformed or inconsistent events", "[unit]") {
@@ -126,14 +213,45 @@ TEST_CASE("niri event model rejects malformed or inconsistent events", "[unit]")
 }
 
 TEST_CASE("niri encodes actions and checks both ID generations", "[unit]") {
-    CHECK(encodeAction(FocusWorkspace{{2, 1}}) == R"({"Action":{"FocusWorkspace":{"reference":{"Id":2}}}})" "\n");
-    CHECK(encodeAction(FocusWindow{{4, 1}}) == R"({"Action":{"FocusWindow":{"id":4}}})" "\n");
-    CHECK(encodeAction(CloseWindow{{4, 1}}) == R"({"Action":{"CloseWindow":{"id":4}}})" "\n");
-    CHECK(encodeAction(MoveWindowToWorkspace{{4, 1}, {2, 1}}) ==
+    CHECK(encodeAction(FocusWorkspace{{2, 1}}).value() == R"({"Action":{"FocusWorkspace":{"reference":{"Id":2}}}})" "\n");
+    CHECK(encodeAction(FocusWindow{{4, 1}}).value() == R"({"Action":{"FocusWindow":{"id":4}}})" "\n");
+    CHECK(encodeAction(CloseWindow{{4, 1}}).value() == R"({"Action":{"CloseWindow":{"id":4}}})" "\n");
+    CHECK(encodeAction(MoveWindowToWorkspace{{4, 1}, {2, 1}}).value() ==
           R"({"Action":{"MoveWindowToWorkspace":{"window_id":4,"reference":{"Id":2},"focus":false}}})" "\n");
     CHECK(currentGeneration(MoveWindowToWorkspace{{4, 1}, {2, 1}}, 1));
     CHECK_FALSE(currentGeneration(MoveWindowToWorkspace{{4, 1}, {2, 2}}, 1));
     CHECK_FALSE(currentGeneration(MoveWindowToWorkspace{{4, 2}, {2, 1}}, 1));
+}
+
+TEST_CASE("niri encodes the new action tags and validates focus output names", "[unit]") {
+    using Layout = SwitchKeyboardLayout;
+    using Direction = FocusWorkspaceRelative::Direction;
+    using Case = std::pair<CompositorAction, std::string_view>;
+    const Case cases[]{
+        {ToggleOverview{}, R"({"Action":{"ToggleOverview":{}}})" "\n"},
+        {Layout{Layout::Next{}}, R"({"Action":{"SwitchLayout":{"layout":"Next"}}})" "\n"},
+        {Layout{Layout::Prev{}}, R"({"Action":{"SwitchLayout":{"layout":"Prev"}}})" "\n"},
+        {Layout{Layout::Index{255}}, R"({"Action":{"SwitchLayout":{"layout":{"Index":255}}}})" "\n"},
+        {FocusWorkspaceRelative{Direction::Up}, R"({"Action":{"FocusWorkspaceUp":{}}})" "\n"},
+        {FocusWorkspaceRelative{Direction::Down}, R"({"Action":{"FocusWorkspaceDown":{}}})" "\n"},
+        {FocusOutput{"DP-1"}, R"({"Action":{"FocusMonitor":{"output":"DP-1"}}})" "\n"},
+        {FocusOutput{"DP-\""}, R"({"Action":{"FocusMonitor":{"output":"DP-\""}}})" "\n"},
+    };
+    for (const auto& [action, expected] : cases) {
+        CAPTURE(expected);
+        CHECK(encodeAction(action).value() == expected);
+        CHECK(currentGeneration(action, 19));
+    }
+    CHECK(encodeAction(FocusOutput{std::string(64, 'x')}));
+    CHECK(encodeAction(FocusOutput{"DP-ș"}));
+    for (const auto& name : {std::string{}, std::string(65, 'x'), std::string("DP\0-1", 5),
+                            std::string("DP\n"), std::string("DP\x7f"), std::string("DP\xc2\x85"),
+                            std::string("DP\xff")}) {
+        const auto result = encodeAction(FocusOutput{name});
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == ErrorCode::NIRI_007);
+        CHECK(result.error().outcome == ErrorOutcome::NotApplied);
+    }
 }
 
 TEST_CASE("niri parses replies without retaining rejection text or output serials", "[unit]") {

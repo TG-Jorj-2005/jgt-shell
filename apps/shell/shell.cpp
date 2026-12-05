@@ -615,7 +615,12 @@ ipc::Json Shell::status() const {
         {"wallpaper_buffers_awaiting_release", awaitingWallpaperRelease},
         {"memory_attribution", memoryAttribution()}, {"niri", {{"link", linkName(link)},
             {"workspaces", snapshot_ && !snapshot_->workspacesStale ? snapshot_->workspaces.size() : 0},
-            {"windows", snapshot_ && !snapshot_->windowsStale ? snapshot_->windows.size() : 0}}}};
+            {"windows", snapshot_ && !snapshot_->windowsStale ? snapshot_->windows.size() : 0},
+            {"overview_open", snapshot_ && !snapshot_->overviewStale ? Json(snapshot_->overviewOpen) : Json(nullptr)},
+            {"casts_active", snapshot_ && !snapshot_->castsStale ?
+                Json(std::ranges::count_if(snapshot_->casts, &platform::CastInfo::active)) : Json(nullptr)},
+            {"focused_output", snapshot_ && snapshot_->focusedOutput ?
+                Json(*snapshot_->focusedOutput) : Json(nullptr)}}}};
 }
 
 ipc::Json Shell::lastSwapDamage(const View& view) const {

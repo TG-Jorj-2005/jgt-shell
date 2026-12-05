@@ -255,7 +255,7 @@ public:
 
 `ModuleDescriptor` declares ID, configuration schema, dependencies, required and optional capabilities, and owned resource classes. Dependencies are injected. Lifecycle calls run on the main thread. Activation admits startup work, then health reports whether the module becomes Ready. Deactivation cancels requests and polling and releases feature resources. Deactivation and shutdown are idempotent after partial initialization. The registry tracks health through scoped subscriptions and includes operation, code, impact and recovery outcome.
 
-ADR-0011 logs `ts_mono`, `ts_wall`, `level`, `module`, `code`, `op`, `msg`, allowlisted `fields`, and `recovery{attempt,result}`. Levels run from TRACE to FATAL. Apply per-module verbosity and per-`(module, code)` rate limiting. Use journald with `JGT_MODULE`, `JGT_CODE` and `PRIORITY`, or rotate four 5 MiB files. Bound the in-memory ring to 512 KiB. Log calls use fixed message templates with allowlisted fields (ids, codes, counts, durations, `app_id`). Never logged at any level: window titles, clipboard content, notification summaries and bodies, credentials, and full paths under `$HOME` (shown as `~`). `jgtctl inspect` may show titles live on the terminal only. Error codes come from one machine-readable catalogue that generates the C++ enum, Doctor output and documentation (43 codes in 13 areas, [TROUBLESHOOTING.md](TROUBLESHOOTING.md)). Doctor and support bundles expose local, redacted reports.
+ADR-0011 logs `ts_mono`, `ts_wall`, `level`, `module`, `code`, `op`, `msg`, allowlisted `fields`, and `recovery{attempt,result}`. Levels run from TRACE to FATAL. Apply per-module verbosity and per-`(module, code)` rate limiting. Use journald with `JGT_MODULE`, `JGT_CODE` and `PRIORITY`, or rotate four 5 MiB files. Bound the in-memory ring to 512 KiB. Log calls use fixed message templates with allowlisted fields (ids, codes, counts, durations, `app_id`). Never logged at any level: window titles, clipboard content, notification summaries and bodies, credentials, and full paths under `$HOME` (shown as `~`). `jgtctl inspect` may show titles live on the terminal only. Error codes come from one machine-readable catalogue that generates the C++ enum, Doctor output and documentation. Doctor and support bundles expose local, redacted reports. [Error catalogue](TROUBLESHOOTING.md#error-catalogue)
 
 Under ADR-0012, the shell sends `READY=1` only after Wayland globals are bound, the bar and wallpaper surfaces have committed their first frame, and the IPC socket listens. A startup failure is an abnormal exit before READY or within 30 s after it; the counter lives in `$XDG_STATE_HOME/jgt-shell/startup.json` (atomic write) and resets after 120 s of healthy running. After 2 consecutive startup failures the next start is Safe Mode (built-in default config and theme, Lite, no extensions, no optional providers, solid-colour wallpaper); if Safe Mode fails too, the shell stops and leaves a recovery note. The optional systemd user unit follows `graphical-session.target`, restarts on failure after 2 s and allows 3 starts in 60 s (source-00 §15's initial policy, subject to testing); JGT's counter, not systemd, decides on Safe Mode. The optional 30-second watchdog heartbeat comes from the healthy main loop and is armed only when `WATCHDOG_USEC` is set. Crash handlers write an async-signal-safe marker and re-raise. Process-level crashes use supervisor recovery. TTY recovery works without systemd: `jgtctl doctor`, `jgtctl recovery restore --last-known-good`, `jgtctl recovery safe-mode --clear`.
 
@@ -264,24 +264,28 @@ Under ADR-0012, the shell sends `READY=1` only after Wayland globals are bound, 
 ```cpp
 class CompositorAdapter {
 public:
+    using Completion = std::move_only_function<void(Result<void>)>;
+
     virtual ~CompositorAdapter() = default;
-    virtual CompositorCapabilities capabilities() const = 0;
-    virtual const Observable<CompositorSnapshot>& state() const = 0;
-    virtual Result<RequestHandle> execute(CompositorAction,
-                                          Completion<ActionReceipt>) = 0;
+    virtual const core::Observable<CompositorCapabilities>& capabilities() const = 0;
+    virtual const core::Observable<CompositorSnapshot>& state() const = 0;
+    virtual const core::Observable<CompositorStatus>& status() const = 0;
+    virtual Result<void> execute(CompositorAction, Completion) = 0;
+    virtual void outputsChanged() = 0;
+    virtual void reconnectNow() = 0;
 };
 
-Result<std::unique_ptr<CompositorAdapter>> makeNiriAdapter(
-    EventLoop&, const Observable<OutputSnapshot>& waylandOutputs,
-    NiriOptions);
+Result<std::unique_ptr<platform::CompositorAdapter>> makeNiriAdapter(
+    core::EventLoop&, NiriOptions);
 ```
 
-The main-thread port exposes typed capabilities, output metadata, workspaces, windows, focus and casts. Actions use typed variants and generation-scoped IDs. Adapter JSON stays private. `NiriAdapter` independently implements the JSON protocol without linking or copying the GPL `niri-ipc` crate.
+The main-thread port exposes typed capabilities, output metadata, workspaces, windows, focus, overview and casts. The focused workspace supplies the focused output name. Actions use typed variants and generation-scoped IDs. Adapter JSON stays private. `NiriAdapter` independently implements the JSON protocol without linking or copying the GPL `niri-ipc` crate.
 
 - Keep one persistent non-blocking `EventStream`. Retain incomplete lines in a bounded buffer. Check the subscription reply and parse complete lines within a per-turn budget. Caps are 1 MiB per event line and 4 MiB per request reply.
-- **VERIFIED** The initial burst contains `CastsChanged`, `ConfigLoaded`, `KeyboardLayoutsChanged`, `OverviewOpenedOrClosed`, `WindowsChanged` and `WorkspacesChanged`. Outputs are absent from this stream. Stage initial baselines for the domains the adapter implements and publish each domain only after its baseline is present. In particular, publish windows and workspaces together after both full-state events arrive. Later events update the current revision. Wayland owns output membership, mode and scale. The `Outputs` request supplies niri-specific metadata and is refreshed on output changes. `DECISIONS.md` §1
-- Short-lived request sockets run non-blocking connect, send, receive and parse under a single one-second deadline. Check `Version`, handle partial I/O and bound concurrent admission. Gate actions by known capabilities and typed IDs. Ignore unknown fields and events, with deduplicated DEBUG diagnostics. Invalid framing, malformed events affecting consistency, or oversized input invalidate the relevant generation and trigger resync. Unknown version or incompatible schema is reported as `JGT-NIRI-003`.
-- Snapshot barrier: each connection builds a staging snapshot with generation N+1 and publishes it atomically once `WorkspacesChanged`, `WindowsChanged` and `KeyboardLayoutsChanged` have arrived. If they have not all arrived within 2 s, it publishes what it has with per-domain `stale` flags and `JGT-NIRI-005` (Degraded). Models never expose a half-applied burst. The event stream carries no outputs: Wayland is authoritative, and the niri `Outputs` request runs at connect and on every Wayland output change.
+- **VERIFIED** The niri 26.04 initial burst contains `CastsChanged`, `ConfigLoaded`, `KeyboardLayoutsChanged`, `OverviewOpenedOrClosed`, `WindowsChanged` and `WorkspacesChanged`. Outputs are absent from this stream. See `DECISIONS.md` §1.
+- Short-lived request sockets run non-blocking connect, send, receive and parse under a single one-second deadline. A successful `Version` handshake and observed event domains determine the advertised capabilities. `execute()` rejects unsupported actions locally with `JGT-NIRI-006` and checks generation-scoped IDs. The parser ignores unknown fields and events. Invalid framing, malformed events affecting consistency or oversized input trigger resync. Unknown version or incompatible schema is reported as `JGT-NIRI-003`.
+- Each connection stages generation N+1 and publishes it atomically once `WorkspacesChanged`, `WindowsChanged` and `KeyboardLayoutsChanged` have arrived. If the barrier expires after 2 s, the adapter publishes what it has with per-domain stale flags and `JGT-NIRI-005` (Degraded). Overview and casts become fresh on their first valid event and can arrive after Ready. A malformed cast event clears and marks casts stale before the reconnect.
+- The shell calls `outputsChanged()` when its Wayland output state changes. The adapter needs only the change signal to refresh niri's `Outputs` metadata and re-arm retries. This keeps Wayland authoritative for output membership, mode and scale and keeps the adapter independent of the Wayland output model. The adapter also requests `Outputs` on connect.
 - On loss, mark compositor data Unavailable immediately, invalidate in-flight objects/actions and fail affected requests. Health enters Recovering. Reconnect from 0.5 seconds up to 30 seconds with ±20% jitter; report Degraded after five consecutive failures. Timer retries stop after 10 minutes (source-00 §14: never retry indefinitely); a new bounded schedule starts only when the `$NIRI_SOCKET` path reappears (inotify on its directory), a Wayland output changes, or `jgtctl reload` runs. Cancel timers when disabled or shutting down. Rebuild from the next complete snapshot. An action whose connection failed after submission reports unknown outcome, with no automatic replay.
 - The shell can retain Wayland-driven surfaces and independent services during niri IPC loss. Niri-specific controls display their current availability.
 

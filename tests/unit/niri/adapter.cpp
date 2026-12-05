@@ -24,6 +24,7 @@ using namespace jgt::platform;
 namespace {
 
 constexpr auto handled = "{\"Ok\":\"Handled\"}\n";
+constexpr auto version = "{\"Ok\":{\"Version\":\"26.04\"}}\n";
 constexpr auto workspaces = "{\"WorkspacesChanged\":{\"workspaces\":[]}}\n";
 constexpr auto windows = "{\"WindowsChanged\":{\"windows\":[]}}\n";
 constexpr auto layouts = "{\"KeyboardLayoutsChanged\":{\"keyboard_layouts\":{\"names\":[\"US\",\"RO\"],\"current_idx\":0}}}\n";
@@ -115,6 +116,7 @@ public:
     int abandonedReplies = 0;
     std::vector<std::string> actions;
     std::move_only_function<void(int)> onStream;
+    std::move_only_function<void(int)> onVersion;
     std::move_only_function<void(int)> onOutputs;
     std::move_only_function<void(int)> onAction;
 
@@ -150,8 +152,12 @@ private:
                 initial(fd);
             }
         } else if (wire == "\"Version\"\n") {
-            send(fd, "{\"Ok\":{\"Version\":\"26.04\"}}\n");
-            clients_.erase(fd);
+            if (onVersion) {
+                onVersion(fd);
+            } else {
+                send(fd, version);
+                clients_.erase(fd);
+            }
         } else if (wire == "\"Outputs\"\n") {
             if (onOutputs) {
                 onOutputs(fd);
@@ -232,6 +238,9 @@ TEST_CASE("niri adapter waits for the full initial burst and reassembles event f
     Fixture f;
     f.requireBind();
     bool premature = false;
+    f.fake.onVersion = [&](int fd) {
+        f.fake.send(fd, R"({"Ok":{"Version":"25.11"}})" "\n");
+    };
     f.fake.onStream = [&](int fd) {
         f.fake.send(fd, std::string(handled) + workspaces + windows);
         f.after(10ms, [&, fd] {
@@ -259,6 +268,9 @@ TEST_CASE("niri adapter waits for the full initial burst and reassembles event f
     CHECK_FALSE(snapshot->workspacesStale);
     CHECK_FALSE(snapshot->windowsStale);
     CHECK_FALSE(snapshot->keyboardLayoutsStale);
+    CHECK(snapshot->overviewStale);
+    CHECK(snapshot->castsStale);
+    CHECK(f.adapter->status().snapshot().value->link == CompositorLink::Ready);
     CHECK(snapshot->keyboardLayouts == std::vector<std::string>{"US", "RO"});
 }
 
@@ -341,7 +353,8 @@ TEST_CASE("niri adapter round-trips actions and reports rejected or lost replies
         }
     };
     const auto subscription = f.adapter->status().subscribe([&](const auto& rev) {
-        if (rev.value->link != CompositorLink::Ready || !admissions.empty()) {
+        if (rev.value->link != CompositorLink::Ready || rev.value->compositorVersion.empty() ||
+            !admissions.empty()) {
             return;
         }
         const auto generation = rev.value->generation;
@@ -374,6 +387,116 @@ TEST_CASE("niri adapter round-trips actions and reports rejected or lost replies
         R"({"Action":{"FocusWindow":{"id":7}}})" "\n",
         R"({"Action":{"CloseWindow":{"id":7}}})" "\n",
         R"({"Action":{"FocusWorkspace":{"reference":{"Id":8}}}})" "\n"});
+}
+
+TEST_CASE("niri gates actions on Version and observed domains before opening a request", "[integration]") {
+    Fixture f;
+    f.requireBind();
+    int versionFd = -1;
+    std::optional<Result<void>> beforeHandshake, unsupported, invalid, admitted, completion;
+    std::vector<CompositorCapabilities> capabilities;
+    f.fake.onVersion = [&](int fd) {
+        versionFd = fd;
+        if (beforeHandshake) {
+            f.fake.send(fd, version);
+        }
+    };
+    f.start(f.options());
+    const auto statusSubscription = f.adapter->status().subscribe([&](const auto& rev) {
+        if (rev.value->link == CompositorLink::Ready && !beforeHandshake) {
+            beforeHandshake = f.adapter->execute(FocusOutput{"DP-1"}, {});
+            if (versionFd >= 0) {
+                f.fake.send(versionFd, version);
+            }
+        }
+    });
+    const auto capSubscription = f.adapter->capabilities().subscribe([&](const auto& rev) {
+        if (!rev.value) {
+            return;
+        }
+        capabilities.push_back(*rev.value);
+        if (capabilities.size() == 1) {
+            unsupported = f.adapter->execute(ToggleOverview{}, {});
+            invalid = f.adapter->execute(FocusOutput{""}, {});
+            f.fake.send(f.fake.stream, R"({"OverviewOpenedOrClosed":{"is_open":false}})" "\n");
+        } else {
+            admitted = f.adapter->execute(ToggleOverview{}, [&](auto result) {
+                completion = std::move(result);
+                f.loop->stop();
+            });
+        }
+    });
+    REQUIRE(statusSubscription);
+    REQUIRE(capSubscription);
+    f.run();
+    for (const auto* result : {&beforeHandshake, &unsupported, &invalid}) {
+        REQUIRE(*result);
+        REQUIRE_FALSE(**result);
+        CHECK((**result).error().outcome == ErrorOutcome::NotApplied);
+    }
+    CHECK(beforeHandshake->error().code == ErrorCode::NIRI_006);
+    CHECK(unsupported->error().code == ErrorCode::NIRI_006);
+    CHECK(invalid->error().code == ErrorCode::NIRI_007);
+    REQUIRE(capabilities.size() == 2);
+    CHECK_FALSE(capabilities[0].overview);
+    CHECK_FALSE(capabilities[0].casts);
+    CHECK(capabilities[0].keyboardLayoutSwitching);
+    CHECK(capabilities[0].supports(CompositorActionKind::FocusOutput));
+    CHECK_FALSE(capabilities[0].supports(CompositorActionKind::ToggleOverview));
+    CHECK(capabilities[1].overview);
+    CHECK(capabilities[1].supports(CompositorActionKind::ToggleOverview));
+    REQUIRE(admitted);
+    CHECK(*admitted);
+    REQUIRE(completion);
+    CHECK(*completion);
+    CHECK(f.fake.actions == std::vector<std::string>{R"({"Action":{"ToggleOverview":{}}})" "\n"});
+}
+
+TEST_CASE("niri clears casts on loss and keeps them stale until the next generation receives them", "[integration]") {
+    const auto malformed = GENERATE(false, true);
+    Fixture f;
+    f.requireBind();
+    f.fake.onStream = [&](int fd) {
+        f.fake.initial(fd);
+        if (f.fake.subscriptions == 1) {
+            // One event per line: the stream is newline-delimited JSON.
+            f.fake.send(fd, R"({"CastsChanged":{"casts":[{"stream_id":1,"session_id":2,)"
+                            R"("kind":"PipeWire","target":{"Nothing":{}},)"
+                            R"("is_dynamic_target":false,"is_active":true}]}})" "\n");
+        }
+    };
+    f.start(f.options());
+    bool sawCast = false, sawLoss = false, sawCastInvalidation = false;
+    const auto subscription = f.adapter->state().subscribe([&](const auto& rev) {
+        if (!rev.value) {
+            sawLoss |= sawCast && rev.availability == Availability::Unavailable;
+        } else if (rev.value->generation > 1) {
+            f.loop->stop();
+        } else if (!sawCast && !rev.value->casts.empty() && !rev.value->castsStale) {
+            sawCast = true;
+            if (malformed) {
+                f.fake.send(f.fake.stream, R"({"CastStopped":{"stream_id":"invalid"}})" "\n");
+            } else {
+                f.fake.closeStream();
+            }
+        } else if (sawCast && rev.value->castsStale) {
+            sawCastInvalidation = rev.value->casts.empty() && !rev.value->workspacesStale &&
+                !rev.value->windowsStale && !rev.value->keyboardLayoutsStale;
+        }
+    });
+    REQUIRE(subscription);
+    f.run();
+    CHECK(sawCast);
+    CHECK(sawLoss);
+    CHECK(sawCastInvalidation == malformed);
+    const auto snapshot = f.adapter->state().snapshot().value;
+    REQUIRE(snapshot);
+    CHECK(snapshot->generation == 2);
+    CHECK(snapshot->casts.empty());
+    CHECK(snapshot->castsStale);
+    CHECK(snapshot->overviewStale);
+    const auto expected = malformed ? ErrorCode::NIRI_002 : ErrorCode::NIRI_001;
+    CHECK(std::ranges::contains(f.reports, expected));
 }
 
 TEST_CASE("niri adapter re-arms a suspended retry schedule", "[integration]") {
