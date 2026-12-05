@@ -30,6 +30,11 @@ target_link_libraries(jgt_unit_tests PRIVATE
 target_include_directories(jgt_unit_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/libs/platform/wayland/src"
     "${PROJECT_SOURCE_DIR}/backends/rendering/opengles/src")
+get_target_property(jgt_logger_definitions jgt_diagnostics COMPILE_DEFINITIONS)
+if("JGT_HAVE_JOURNALD=1" IN_LIST jgt_logger_definitions)
+    target_compile_definitions(jgt_unit_tests PRIVATE JGT_TEST_JOURNALD=1)
+    target_link_options(jgt_unit_tests PRIVATE "LINKER:--wrap=sd_journal_send")
+endif()
 jgt_set_warnings(jgt_unit_tests)
 jgt_enable_sanitizers(jgt_unit_tests)
 catch_discover_tests(jgt_unit_tests PROPERTIES LABELS unit TIMEOUT 20)

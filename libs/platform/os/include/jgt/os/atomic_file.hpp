@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 
 #include <jgt/core/result.hpp>
 #include <jgt/os/unique_fd.hpp>
@@ -29,6 +30,9 @@ private:
 };
 
 Result<ContentHash> hashContent(std::string_view contents);
+Result<UniqueFd> openFileForRead(const std::filesystem::path& path);
+// Reads from offset zero without changing the descriptor's position.
+Result<std::string> readFileBounded(int fd, std::size_t maxBytes);
 Result<std::string> readFileBounded(const std::filesystem::path& path, std::size_t maxBytes);
 Result<std::string> readFileBoundedAt(int directory, std::string_view name, std::size_t maxBytes);
 
@@ -49,13 +53,13 @@ struct ArchivePolicy {
 
 enum class ArchiveOutcome { Archived, Duplicate };
 
-// Archives path as <name>.invalid-<stamp>, from contents already read or from the file itself,
+// Archives path as <name>.invalid-<stamp>, from contents already read or from a pinned file descriptor,
 // with bounded work: at most maxCopyBytes are read from the source and from the newest archive.
 // The copy is skipped (Duplicate) when the newest archive already holds the same bytes with the
 // same truncation. Afterwards the oldest of this file's own archives beyond policy.keep are
 // removed; only regular files owned by the caller are considered or removed.
 Result<ArchiveOutcome> archiveInvalid(const std::filesystem::path& path, std::string_view stamp,
-                                      std::optional<std::string_view> contents, ArchivePolicy policy);
+                                      std::variant<std::string_view, int> source, ArchivePolicy policy);
 
 // A null base expects a missing file. Holds directory/.lock during compare and write.
 Result<void> writeIfBaseHashMatches(const std::filesystem::path& path, std::string_view contents,

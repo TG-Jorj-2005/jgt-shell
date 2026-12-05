@@ -2,6 +2,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -109,6 +110,39 @@ public:
 void ignore(Result<int>) {}
 
 } // namespace
+
+TEST_CASE("Worker shutdown is bounded while an expired native decoder is still running", "[unit]") {
+    auto loop = EventLoop::create().value();
+    MemoryLedger ledger(64);
+    auto pool = WorkerPool::create(*loop, WorkerProfile::Lite, ledger).value();
+    auto slow = std::make_shared<Gate>();
+    bool expired = false;
+    const auto request = pool->submit<int>(
+        {{1, 1}, 1}, deadlineAfter(500ms), JobPriority::Background, 16,
+        [slow](CancellationToken token) { return slow->run(token); },
+        [&](Result<int> result) {
+            expired = !result;
+            loop->stop();
+        });
+    REQUIRE(request);
+    REQUIRE(slow->waitUntilStarted());
+    const auto watchdog = loop->after(2s, [&] { loop->stop(); });
+    REQUIRE(watchdog);
+    REQUIRE(loop->run());
+    REQUIRE(expired);
+
+    const auto start = jgt::core::monoNow();
+    pool.reset();
+    CHECK(jgt::core::monoNow() - start < 1s);
+    CHECK(ledger.used() == 16);
+    loop.reset();
+    slow->open();
+    const auto limit = deadlineAfter(2s);
+    while (ledger.used() != 0 && jgt::core::monoNow() < limit) {
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK(ledger.used() == 0);
+}
 
 TEST_CASE("Worker profiles start lazily and enforce their thread caps", "[unit]") {
     const auto profile = GENERATE(WorkerProfile::Lite, WorkerProfile::Balanced, WorkerProfile::Ultra);

@@ -116,8 +116,11 @@ void checkConfig(Report& report, const os::XdgPaths& paths) {
     } else if (!active->issues.empty()) {
         report.check("config", Warning, "Configuration contains unrecognized fields", ErrorCode::CONFIG_001);
     } else {
-        report.check("config", Ok, active->source == config::Source::Defaults ?
-            "Configuration is missing and safe defaults apply" : "Configuration validated");
+        const auto message = active->source == config::Source::Defaults ?
+            "Configuration is missing and safe defaults apply" :
+            active->source == config::Source::LastKnownGood ?
+                "Configuration is missing and the last-known-good copy applies" : "Configuration validated";
+        report.check("config", Ok, message);
     }
     checkTheme(report, active->snapshot.theme);
 }
@@ -149,8 +152,7 @@ void checkStartup(Report& report, const os::XdgPaths& paths) {
                  std::to_string(count) + " consecutive startup failures");
 }
 
-void checkIpc(Report& report, const os::XdgPaths& paths) {
-    const auto status = ipc::request(paths, "status");
+void checkIpc(Report& report, const Result<Json>& status) {
     report.reachable = status.has_value();
     if (status) {
         report.check("ipc", Ok, "Shell responded");
@@ -161,7 +163,50 @@ void checkIpc(Report& report, const os::XdgPaths& paths) {
     }
 }
 
-void checkGraphics(Report& report) {
+bool checkLiveGraphics(Report& report, const Result<Json>& status) {
+    if (!status || !status->is_object()) {
+        return false;
+    }
+    const auto graphics = status->find("graphics_health");
+    if (graphics == status->end() || !graphics->is_object()) {
+        return false;
+    }
+    const auto state = graphics->find("state");
+    if (state == graphics->end() || !state->is_string()) {
+        return false;
+    }
+    const auto& name = state->get_ref<const std::string&>();
+    if (name != "Starting" && name != "Ready" && name != "Degraded" && name != "Failed" &&
+        name != "Recovering" && name != "Unavailable" && name != "Disabled") {
+        return false;
+    }
+    const auto reason = graphics->find("code");
+    auto code = reason != graphics->end() && reason->is_string() ?
+        errorCodeFromId(reason->get_ref<const std::string&>()) : std::nullopt;
+    if (code && !codeId(*code).starts_with("JGT-GPU-")) {
+        code.reset();
+    }
+    report.check("graphics", name == "Failed" ? Errors : name == "Ready" ? Ok : Warning,
+        "Shell graphics health is " + name, code);
+    auto& check = report.checks.back();
+    check["health"] = name;
+    const auto recovery = graphics->find("recovery");
+    if (recovery != graphics->end() && recovery->is_object()) {
+        const auto attempt = recovery->find("attempt");
+        const auto outcome = recovery->find("result");
+        if (attempt != recovery->end() && attempt->is_number_unsigned() && *attempt <= 1 &&
+            outcome != recovery->end() && (*outcome == "not-attempted" || *outcome == "succeeded" ||
+                                           *outcome == "failed" || *outcome == "deferred")) {
+            check["recovery"] = {{"attempt", *attempt}, {"result", *outcome}};
+        }
+    }
+    return true;
+}
+
+void checkGraphics(Report& report, const Result<Json>& shellStatus) {
+    if (checkLiveGraphics(report, shellStatus)) {
+        return;
+    }
     const auto probe = ctl::runGpuProbe();
     using State = ctl::Probe::State;
     const auto status = probe.exitStatus ? "Probe exit status " + std::to_string(*probe.exitStatus) : "";
@@ -201,9 +246,10 @@ int doctor(const os::XdgPaths& paths, bool json) {
         report.check("environment", set ? Ok : Warning, std::string(name) + (set ? " is set" : " is absent"));
     }
     checkConfig(report, paths);
-    checkIpc(report, paths);
+    const auto status = ipc::request(paths, "status");
+    checkIpc(report, status);
     checkStartup(report, paths);
-    checkGraphics(report);
+    checkGraphics(report, status);
     return report.print(json);
 }
 

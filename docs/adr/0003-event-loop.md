@@ -27,6 +27,7 @@ Evidence: `peer-codex-noctalia-analysis.md`, `qml-shell-baseline-60s.txt`.
 - Reserve one completion slot per admitted job at admission, so the completion queue cannot overflow.
 - Bound each source's dispatch per loop iteration so one source cannot starve the others.
 - Use cancellation tokens and generation checks before applying asynchronous results.
+- On worker shutdown, cancel outstanding delivery and wait up to 100 ms for cooperative calls. A native call that remains blocked may run until it returns or the process exits, retaining its memory reservation. Its work must own its inputs and it cannot post results or access the event loop after shutdown. Raster decoding checks for cancellation between chunks or rows. The current SVG path checks before and after the synchronous backend call.
 
 ## Alternatives considered
 

@@ -1,6 +1,7 @@
 #include <jgt/os/worker_pool.hpp>
 
 #include <algorithm>
+#include <array>
 #include <condition_variable>
 #include <list>
 #include <mutex>
@@ -12,12 +13,13 @@ namespace jgt::os {
 namespace {
 
 constexpr Error timedOut{ErrorCode::CORE_003, "Worker request deadline elapsed"};
+constexpr std::size_t maxWorkers = 4;
 
 std::size_t capFor(WorkerProfile profile) noexcept {
     switch (profile) {
     case WorkerProfile::Lite: return 2;
     case WorkerProfile::Balanced: return 3;
-    case WorkerProfile::Ultra: return 4;
+    case WorkerProfile::Ultra: return maxWorkers;
     }
     return 0;
 }
@@ -56,11 +58,13 @@ struct WorkerPool::State {
     std::optional<EventLoop::ControlRegistration> control;
     mutable std::mutex mutex;
     std::condition_variable ready;
+    std::condition_variable exited;
     bool stopping = false;
+    std::size_t liveWorkers = 0;
     Jobs queued;
     Jobs running;
     Jobs completed;
-    std::vector<std::jthread> threads;
+    std::vector<std::thread> threads;
 
     template <class Match>
     void cancelMatching(Match match, Jobs& removed) noexcept {
@@ -108,6 +112,8 @@ struct WorkerPool::State {
             std::unique_lock lock(mutex);
             ready.wait(lock, [this] { return stopping || !queued.empty(); });
             if (stopping) {
+                --liveWorkers;
+                exited.notify_one();
                 return;
             }
             auto job = std::ranges::find_if(queued, [](const auto& candidate) {
@@ -126,9 +132,14 @@ struct WorkerPool::State {
             }
 
             lock.lock();
-            completed.splice(completed.end(), running, job);
-            lock.unlock();
-            control->signal.signal();
+            if (stopping) {
+                Jobs discarded;
+                discarded.splice(discarded.end(), running, job);
+                lock.unlock();
+            } else {
+                completed.splice(completed.end(), running, job);
+                control->signal.signal();
+            }
         }
     }
 
@@ -195,10 +206,15 @@ struct WorkerPool::State {
 
     void stop() noexcept {
         Jobs removed;
+        std::array<Finish, maxWorkers> discarded;
         {
             const std::scoped_lock lock(mutex);
             stopping = true;
             cancelMatching([](const Job&) { return true; }, removed);
+            std::ranges::transform(running, discarded.begin(), [](auto& job) {
+                return std::move(job->finish);
+            });
+            control.reset();
         }
         ready.notify_all();
     }
@@ -229,6 +245,18 @@ Result<std::unique_ptr<WorkerPool>> WorkerPool::create(EventLoop& loop, WorkerPr
 
 WorkerPool::~WorkerPool() {
     state_->stop();
+    std::unique_lock lock(state_->mutex);
+    const bool joined = state_->exited.wait_for(lock, shutdownGrace, [this] {
+        return state_->liveWorkers == 0;
+    });
+    lock.unlock();
+    for (auto& thread : state_->threads) {
+        if (joined) {
+            thread.join();
+        } else {
+            thread.detach();
+        }
+    }
     state_->threads.clear();
 }
 
@@ -295,7 +323,8 @@ Result<RequestHandle> WorkerPool::admit(JobStamp stamp, core::MonoTime deadline,
             if (state_->threads.size() < state_->cap &&
                 state_->threads.size() <= state_->queued.size() + state_->running.size()) {
                 try {
-                    state_->threads.emplace_back([state = state_.get()] { state->work(); });
+                    state_->threads.emplace_back([state = state_] { state->work(); });
+                    ++state_->liveWorkers;
                 } catch (const std::system_error& error) {
                     if (state_->threads.empty()) {
                         return fail(ErrorCode::CORE_003, "Could not start worker thread",

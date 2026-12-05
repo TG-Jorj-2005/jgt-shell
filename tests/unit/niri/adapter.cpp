@@ -533,3 +533,68 @@ TEST_CASE("niri adapter refreshes outputs and discards replies from old topology
     CHECK(sawNew);
     CHECK(sawVersion);
 }
+
+TEST_CASE("niri adapter retries failed Outputs and refreshes a mode and scale for the same output", "[integration]") {
+    Fixture f;
+    f.requireBind();
+    int outputRequests = 0;
+    f.fake.onOutputs = [&](int fd) {
+        ++outputRequests;
+        if (outputRequests == 1) {
+            f.fake.send(fd, "{\"Err\":\"metadata unavailable\"}\n");
+        } else if (outputRequests == 2) {
+            f.fake.send(fd, R"({"Ok":{"Outputs":{"HDMI-A-1":{"name":"HDMI-A-1","make":"A","model":"B","modes":[{"width":1280,"height":720,"refresh_rate":60000,"is_preferred":true}],"current_mode":0,"logical":{"x":0,"y":0,"width":1280,"height":720,"scale":1.0}}}}})" "\n");
+        } else {
+            f.fake.send(fd, R"({"Ok":{"Outputs":{"HDMI-A-1":{"name":"HDMI-A-1","make":"A","model":"B","modes":[{"width":1920,"height":1080,"refresh_rate":60000,"is_preferred":true}],"current_mode":0,"logical":{"x":0,"y":0,"width":1280,"height":720,"scale":1.5}}}}})" "\n");
+        }
+    };
+    f.start(f.options());
+    bool sawInitial = false;
+    bool sawUpdate = false;
+    const auto subscription = f.adapter->state().subscribe([&](const auto& rev) {
+        if (!rev.value || rev.value->outputs.empty()) {
+            return;
+        }
+        const auto& output = rev.value->outputs.front();
+        CHECK(output.name == "HDMI-A-1");
+        if (!std::exchange(sawInitial, true)) {
+            CHECK(output.pixelWidth == 1280);
+            CHECK(output.scale == 1.0);
+            f.adapter->outputsChanged();
+        } else if (output.pixelWidth == 1920 && output.scale == 1.5) {
+            sawUpdate = true;
+            f.loop->stop();
+        }
+    });
+    REQUIRE(subscription);
+    f.run();
+    CHECK(sawInitial);
+    CHECK(sawUpdate);
+    CHECK(outputRequests == 3);
+    CHECK(f.fake.subscriptions == 2);
+}
+
+TEST_CASE("A persistent niri Outputs failure exhausts the reconnect window", "[integration]") {
+    Fixture f;
+    f.requireBind();
+    auto options = f.options();
+    options.retryWindow = 75ms;
+    int outputRequests = 0;
+    f.fake.onOutputs = [&](int fd) {
+        ++outputRequests;
+        f.fake.send(fd, "{\"Err\":\"metadata unavailable\"}\n");
+    };
+    f.start(std::move(options));
+    bool suspended = false;
+    const auto subscription = f.adapter->status().subscribe([&](const auto& rev) {
+        if (rev.value->retriesSuspended) {
+            suspended = true;
+            f.loop->stop();
+        }
+    });
+    REQUIRE(subscription);
+    f.run();
+    CHECK(suspended);
+    CHECK(outputRequests > 1);
+    CHECK(outputRequests <= 8);
+}

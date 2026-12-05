@@ -37,6 +37,7 @@ struct LogFields {
     std::optional<int> systemError;
     std::optional<std::string_view> appId;
     std::optional<GraphicsFields> graphics{};
+    std::optional<std::string_view> shaderDiagnostic{};
 };
 
 struct LogRecord {
@@ -55,9 +56,12 @@ struct LoggerOptions {
     Level minimumLevel = Level::Info;
     std::uint32_t burst = 8;
     std::chrono::milliseconds refillInterval{1000};
+    bool stateFileFallback = false;
 };
 
 std::string redactHome(std::string_view text, std::string_view home);
+std::optional<ModuleId> moduleId(std::string_view name) noexcept;
+Level levelFor(Severity severity) noexcept;
 
 class Logger {
 public:

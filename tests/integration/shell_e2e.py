@@ -451,5 +451,109 @@ def main():
     return 0
 
 
+def test_config_contract(shell, jgtctl):
+    title = "private-window-title-marker - Editor"
+
+    class TitledNiri(FakeNiri):
+        def initial_events(self):
+            events = super().initial_events()
+            windows, = (event["WindowsChanged"]["windows"] for event in events if "WindowsChanged" in event)
+            windows[0]["title"] = title
+            return events
+
+    runtime, wayland = runtime_paths()
+    with private_socket(socket.SOCK_STREAM, runtime / "bind-probe"):
+        pass
+    if not shutil.which("swaymsg"):
+        raise Skip("swaymsg unavailable")
+    config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
+    config.parent.mkdir(mode=0o700)
+    promoted = (Path(os.environ["XDG_STATE_HOME"])
+                / "jgt-shell/backups/config.last-known-good.json")
+    log = runtime / "shell-e2e.log"
+    env = dict(os.environ, LIBGL_ALWAYS_SOFTWARE="1", GALLIUM_DRIVER="llvmpipe", LP_NUM_THREADS="2")
+    for name in ("NOTIFY_SOCKET", "WAYLAND_SOCKET", "__EGL_VENDOR_LIBRARY_FILENAMES"):
+        env.pop(name, None)
+    sway = Sway(wait_for(lambda _: sway_socket(runtime), "private Sway IPC socket", 5))
+    with ExitStack() as stack:
+        if not sway.has_pointer():
+            pointer = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+            enable_virtual_pointer(pointer, wayland, 5)
+            wait_for(lambda _: sway.has_pointer(), "virtual pointer", 5)
+        rect = sway.outputs()[OUTPUT]
+        for position in ("top", "bottom"):
+            document = {"schemaVersion": 1, "bar": {"position": position, "height": 48},
+                        "dock": {"enabled": False}, "graphics": {"softwareRendering": "allow"},
+                        "diagnostics": {"verbosity": {"graphics": "error", "desktop": "info"}}}
+            config.write_text(json.dumps(document))
+            with closing(TitledNiri(OUTPUT, 1280, 720, ("test-a", "test-b"))) as fake:
+                path = runtime / "fake-niri-config.sock"
+                fake.start(path)
+                env["NIRI_SOCKET"] = str(path)
+                with start_shell(shell, env, log) as process:
+                    status = wait_status(runtime, process, lambda item: (
+                        item["ready"] and item["niri"]["link"] == "ready"
+                        and outputs(item)[OUTPUT]["workspaces"] == 2), "configured bar", 8)
+                    assert outputs(status)[OUTPUT]["bar_height"] == 48, status
+                    assert status["graphics_health"]["state"] == "Ready", status
+                    y = rect["y"] + (24 if position == "top" else rect["height"] - 24)
+                    with sway.press(rect["x"] + 60, y):
+                        pass
+                    wait_for(lambda _: fake.received_actions(), f"workspace action on {position} bar", 5)
+                    assert fake.received_actions() == EXPECTED_ACTIONS, fake.received_actions()
+                    logged = log.read_text()
+                    assert '"module":"desktop"' in logged
+                    assert '"egl_vendor"' not in logged
+                    assert title not in logged
+                    if position == "top":
+                        assert not promoted.exists(), "configuration was promoted before the healthy interval"
+                        result = subprocess.run([jgtctl, "doctor", "--json"], env=env, text=True,
+                                                capture_output=True, timeout=5)
+                        doctor = json.loads(result.stdout)
+                        graphics, = (entry for entry in doctor["checks"] if entry["module"] == "graphics")
+                        assert graphics["health"] == "Ready" and graphics["recovery"]["attempt"] == 0, doctor
+                        wait_for(lambda _: promoted.exists(), "last-known-good promotion", 15, process)
+                        assert json.loads(promoted.read_text()) == document
+                    process.terminate()
+                    assert process.wait(timeout=5) == 0
+
+
+def test_graphics_recovery(shell, fault_library):
+    runtime, _ = runtime_paths()
+    with private_socket(socket.SOCK_STREAM, runtime / "bind-probe"):
+        pass
+    log = runtime / "shell-e2e.log"
+    env = dict(os.environ, LIBGL_ALWAYS_SOFTWARE="1", GALLIUM_DRIVER="llvmpipe", LP_NUM_THREADS="2",
+               LD_PRELOAD=fault_library)
+    for name in ("NIRI_SOCKET", "NOTIFY_SOCKET", "WAYLAND_SOCKET", "__EGL_VENDOR_LIBRARY_FILENAMES"):
+        env.pop(name, None)
+    for fault in ("context-once", "bad-surface-once"):
+        env["JGT_TEST_EGL_SWAP_FAULT"] = fault
+        with start_shell(shell, env, log) as process:
+            status = wait_status(runtime, process, lambda item: item["ready"], "recovered shell", 8)
+            assert status["graphics_health"]["recovery"] == {"attempt": 1, "result": "succeeded"}, status
+            process.terminate()
+            assert process.wait(timeout=5) == 0
+    for fault, code in (("context-twice", "JGT-GPU-003"), ("bad-surface", "JGT-GPU-007")):
+        env["JGT_TEST_EGL_SWAP_FAULT"] = fault
+        with start_shell(shell, env, log) as process:
+            assert process.wait(timeout=8) == 1, (fault, process.returncode)
+        assert any(line.startswith(code + " ") for line in log.read_text().splitlines()), fault
+        assert '"attempt":1,"result":"failed"' in log.read_text(), fault
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    extra_tests = {"config-contract": test_config_contract, "graphics-recovery": test_graphics_recovery}
+    if len(sys.argv) == 4 and sys.argv[2] in extra_tests:
+        try:
+            extra_tests[sys.argv[2]](sys.argv[1], sys.argv[3])
+        except Skip as error:
+            print(f"SKIP: {error}", file=sys.stderr)
+            sys.exit(77)
+    else:
+        if len(sys.argv) > 2 and sys.argv[2] == "lifecycle":
+            # The lifecycle test clicks the top bar at fixed screen coordinates.
+            config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
+            config.parent.mkdir(mode=0o700, exist_ok=True)
+            config.write_text('{"schemaVersion":1,"bar":{"position":"top"}}')
+        sys.exit(main())

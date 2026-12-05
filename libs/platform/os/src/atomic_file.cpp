@@ -86,13 +86,17 @@ Result<void> sync(int fd, std::string_view message, ErrorOutcome outcome) {
     return {};
 }
 
-Result<std::string> readAt(int dir, const char* name, std::size_t limit) {
+Result<UniqueFd> openAt(int dir, const char* name) {
     UniqueFd fd(::openat(dir, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if (!fd) {
         return storageError("Could not open storage file", errno);
     }
+    return fd;
+}
+
+Result<std::string> readBounded(int fd, std::size_t limit) {
     struct stat status {};
-    if (::fstat(fd.get(), &status) < 0) {
+    if (::fstat(fd, &status) < 0) {
         return storageError("Could not inspect storage file", errno);
     }
     if (!S_ISREG(status.st_mode)) {
@@ -105,8 +109,9 @@ Result<std::string> readAt(int dir, const char* name, std::size_t limit) {
     std::array<char, 8192> buffer;
     for (;;) {
         const auto remaining = limit - contents.size();
-        const auto count = ::read(fd.get(), buffer.data(),
-                                  remaining < buffer.size() ? remaining + 1 : buffer.size());
+        const auto count = ::pread(fd, buffer.data(),
+                                   remaining < buffer.size() ? remaining + 1 : buffer.size(),
+                                   static_cast<off_t>(contents.size()));
         if (count < 0 && errno == EINTR) {
             continue;
         }
@@ -121,6 +126,11 @@ Result<std::string> readAt(int dir, const char* name, std::size_t limit) {
         }
         contents.append(buffer.data(), static_cast<std::size_t>(count));
     }
+}
+
+Result<std::string> readAt(int dir, const char* name, std::size_t limit) {
+    const auto fd = openAt(dir, name);
+    return fd ? readBounded(fd->get(), limit) : Result<std::string>(std::unexpected(fd.error()));
 }
 
 class PendingFile {
@@ -310,12 +320,23 @@ Result<ContentHash> hashContent(std::string_view contents) {
     return hash;
 }
 
-Result<std::string> readFileBounded(const fs::path& path, std::size_t maxBytes) try {
+Result<UniqueFd> openFileForRead(const fs::path& path) try {
     const auto file = locate(path);
     if (!file) {
         return std::unexpected(file.error());
     }
-    return readAt(file->directory.get(), file->name.c_str(), maxBytes);
+    return openAt(file->directory.get(), file->name.c_str());
+} catch (const std::bad_alloc&) {
+    return storageError("Could not allocate storage path");
+}
+
+Result<std::string> readFileBounded(const fs::path& path, std::size_t maxBytes) {
+    const auto fd = openFileForRead(path);
+    return fd ? readFileBounded(fd->get(), maxBytes) : Result<std::string>(std::unexpected(fd.error()));
+}
+
+Result<std::string> readFileBounded(int fd, std::size_t maxBytes) try {
+    return readBounded(fd, maxBytes);
 } catch (const std::bad_alloc&) {
     return storageError("Could not allocate bounded storage read");
 } catch (const std::length_error&) {
@@ -396,7 +417,7 @@ Result<void> archiveFile(const fs::path& path, std::string_view archiveName,
 }
 
 Result<ArchiveOutcome> archiveInvalid(const fs::path& path, std::string_view stamp,
-                                      std::optional<std::string_view> contents, ArchivePolicy policy) try {
+                                      std::variant<std::string_view, int> source, ArchivePolicy policy) try {
     if (policy.keep == 0) {
         return storageError("Archive retention must keep at least one archive");
     }
@@ -416,14 +437,14 @@ Result<ArchiveOutcome> archiveInvalid(const fs::path& path, std::string_view sta
     // Read at most maxCopyBytes of the source: a huge or growing file costs bounded time and space.
     std::string bytes;
     bool truncated = false;
-    if (contents) {
+    if (const auto* contents = std::get_if<std::string_view>(&source)) {
         truncated = contents->size() > policy.maxCopyBytes;
         bytes.assign(contents->substr(0, policy.maxCopyBytes));
     } else {
-        UniqueFd source(::openat(dir, file->name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+        const auto fd = std::get<int>(source);
         struct stat status {};
-        if (!source || ::fstat(source.get(), &status) != 0) {
-            return storageError("Could not open archive source", errno);
+        if (::fstat(fd, &status) != 0) {
+            return storageError("Could not inspect archive source", errno);
         }
         if (!S_ISREG(status.st_mode) || status.st_uid != ::geteuid() || status.st_size < 0) {
             return storageError("Archive source is unsafe");
@@ -432,7 +453,8 @@ Result<ArchiveOutcome> archiveInvalid(const fs::path& path, std::string_view sta
         bytes.resize(std::min(static_cast<std::size_t>(status.st_size), policy.maxCopyBytes));
         std::size_t filled = 0;
         while (filled < bytes.size()) {
-            const auto count = ::read(source.get(), bytes.data() + filled, bytes.size() - filled);
+            const auto count = ::pread(fd, bytes.data() + filled, bytes.size() - filled,
+                                       static_cast<off_t>(filled));
             if (count < 0 && errno == EINTR) {
                 continue;
             }

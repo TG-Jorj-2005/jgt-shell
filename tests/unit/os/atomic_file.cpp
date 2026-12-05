@@ -166,14 +166,22 @@ TEST_CASE("Invalid archives are bounded, deduplicated and pruned", "[unit]") {
 
     // A source above the cap is archived as its first maxCopyBytes under a truncated name.
     REQUIRE(atomicWrite(source, "0123456789"));
-    auto first = archiveInvalid(source, "20260101T000000Z-1", std::nullopt, policy);
+    const auto opened = openFileForRead(source);
+    REQUIRE(opened);
+    const auto oversized = readFileBounded(opened->get(), policy.maxCopyBytes);
+    REQUIRE_FALSE(oversized);
+    REQUIRE(oversized.error().systemError == EFBIG);
+    // An editor can atomically replace the active file between reading and archiving.
+    REQUIRE(atomicWrite(source, "replacement"));
+    auto first = archiveInvalid(source, "20260101T000000Z-1", opened->get(), policy);
     REQUIRE(first);
     CHECK(*first == ArchiveOutcome::Archived);
     REQUIRE(archives() == std::vector<std::string>{"config.json.invalid-20260101T000000Z-1-truncated"});
     CHECK(readFileBounded(temp.path / archives().front(), 64) == "0123");
+    CHECK(readFileBounded(source, 64) == "replacement");
 
     // The same invalid bytes on the next launch are not archived again.
-    auto again = archiveInvalid(source, "20260101T000000Z-2", std::nullopt, policy);
+    auto again = archiveInvalid(source, "20260101T000000Z-2", opened->get(), policy);
     REQUIRE(again);
     CHECK(*again == ArchiveOutcome::Duplicate);
     CHECK(archives().size() == 1);
@@ -211,7 +219,7 @@ TEST_CASE("Invalid archives are bounded, deduplicated and pruned", "[unit]") {
     CHECK(readFileBounded(notes, 64) == "note");
     CHECK(readFileBounded(malformed, 64) == "v7");
 
-    CHECK_FALSE(archiveInvalid(source, "20260101T000000Z-8", std::nullopt, {.maxCopyBytes = 4, .keep = 0}));
+    CHECK_FALSE(archiveInvalid(source, "20260101T000000Z-8", opened->get(), {.maxCopyBytes = 4, .keep = 0}));
     CHECK_FALSE(archiveInvalid(source, "bad/name", std::string_view("other"), policy));
 }
 

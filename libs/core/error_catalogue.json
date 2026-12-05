@@ -111,6 +111,18 @@
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
     },
     {
+      "id": "JGT-GPU-007",
+      "area": "GPU",
+      "number": 7,
+      "severity": "error",
+      "subsystem": "EGL presentation",
+      "title": "EGL failed to present a Wayland frame",
+      "impact": "Rendering pauses or the shell exits.",
+      "action": "Check the recovery result and collect a redacted report if the failure recurs.",
+      "recovery": "Recreate the renderer and its EGL targets once. Exit if recreation fails or presentation fails again.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
       "id": "JGT-WAYLAND-001",
       "area": "WAYLAND",
       "number": 1,

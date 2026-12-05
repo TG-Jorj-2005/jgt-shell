@@ -160,6 +160,27 @@ TEST_CASE("Config recovery refuses a symlinked application state directory", "[u
     CHECK_FALSE(fs::exists(active));
 }
 
+TEST_CASE("A missing active config uses the validated last-known-good copy", "[unit][config]") {
+    Fixture fixture;
+    const auto paths = fixture.paths();
+    ConfigStore store(paths);
+    const auto revision = store.commit(topBar, {});
+    REQUIRE(revision);
+    REQUIRE(store.markLastKnownGood(*revision));
+    const auto active = paths.path(os::XdgDir::Config) / "config.json";
+    REQUIRE(fs::remove(active));
+
+    for (const auto& loaded : {store.inspect(), store.load()}) {
+        REQUIRE(loaded);
+        CHECK(loaded->valid());
+        CHECK(loaded->issues.empty());
+        CHECK_FALSE(loaded->revision);
+        CHECK(loaded->source == Source::LastKnownGood);
+        CHECK(loaded->snapshot.bar.position == Edge::Top);
+    }
+    CHECK_FALSE(fs::exists(active));
+}
+
 TEST_CASE("Config detects a stale base and keeps five backups", "[unit][config]") {
     Fixture fixture;
     const auto paths = fixture.paths();

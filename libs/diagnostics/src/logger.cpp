@@ -2,15 +2,23 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <limits>
 #include <mutex>
+#include <fcntl.h>
+#include <sys/stat.h>
 
 #include <jgt/core/time.hpp>
+#include <jgt/os/atomic_file.hpp>
+#include <jgt/os/xdg.hpp>
 
 #ifdef JGT_HAVE_JOURNALD
+// The default macro includes the absolute build-time source path.
+#define SD_JOURNAL_SUPPRESS_LOCATION
 #include <systemd/sd-journal.h>
 #endif
 
@@ -33,6 +41,66 @@ std::string_view checkedAppId(std::optional<std::string_view> input) noexcept {
         return {};
     }
     return *input;
+}
+
+os::UniqueFd openLogs() {
+    const auto paths = os::XdgPaths::fromEnvironment();
+    if (!paths || !paths->ensureDir(os::XdgDir::State)) {
+        return os::UniqueFd{};
+    }
+    constexpr int flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW;
+    const os::UniqueFd state(::open(paths->path(os::XdgDir::State).c_str(), flags));
+    struct stat status {};
+    if (!state || ::fstat(state.get(), &status) != 0 || status.st_uid != ::geteuid() ||
+        (status.st_mode & 0022) != 0 ||
+        (::mkdirat(state.get(), "logs", 0700) != 0 && errno != EEXIST)) {
+        return os::UniqueFd{};
+    }
+    os::UniqueFd logs(::openat(state.get(), "logs", flags));
+    if (!logs || ::fstat(logs.get(), &status) != 0 || status.st_uid != ::geteuid() ||
+        (status.st_mode & 0777) != 0700) {
+        return os::UniqueFd{};
+    }
+    return logs;
+}
+
+void appendFile(int directory, std::string_view line) {
+    constexpr off_t limit = 5 * 1024 * 1024;
+    constexpr std::array names{"shell.jsonl", "shell.jsonl.1", "shell.jsonl.2", "shell.jsonl.3"};
+    constexpr int flags = O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+    const auto lock = os::FileLock::acquireAt(directory, false);
+    if (!lock || line.size() > static_cast<std::size_t>(limit)) {
+        return;
+    }
+    os::UniqueFd file(::openat(directory, names.front(), flags, 0600));
+    struct stat status {};
+    if (!file || ::fstat(file.get(), &status) != 0 || !S_ISREG(status.st_mode) ||
+        status.st_uid != ::geteuid() || status.st_nlink != 1 || (status.st_mode & 0077) != 0) {
+        return;
+    }
+    if (status.st_size > limit - static_cast<off_t>(line.size())) {
+        file.reset();
+        for (auto next = names.size() - 1; next > 0; --next) {
+            if (::renameat(directory, names[next - 1], directory, names[next]) != 0 && errno != ENOENT) {
+                return;
+            }
+        }
+        file.reset(::openat(directory, names.front(), flags | O_EXCL, 0600));
+        if (!file) {
+            return;
+        }
+        status.st_size = 0;
+    }
+
+    while (!line.empty()) {
+        const auto written = ::write(file.get(), line.data(), line.size());
+        if (written > 0) {
+            line.remove_prefix(static_cast<std::size_t>(written));
+        } else if (written == 0 || errno != EINTR) {
+            ::ftruncate(file.get(), status.st_size);
+            return;
+        }
+    }
 }
 
 void appendQuoted(std::string& output, std::string_view text) {
@@ -144,6 +212,9 @@ struct Bucket {
 
 struct Logger::State {
     explicit State(LoggerOptions value) : options(value) {
+        if (const auto* path = std::getenv("HOME")) {
+            home = path;
+        }
         verbosity.fill(options.minimumLevel);
         options.burst = std::max(options.burst, 1U);
         const auto interval = std::clamp(options.refillInterval, std::chrono::milliseconds{1},
@@ -152,6 +223,8 @@ struct Logger::State {
     }
 
     LoggerOptions options;
+    std::string home;
+    std::optional<os::UniqueFd> logs;
     core::MonoDuration refill;
     mutable std::mutex mutex;
     Ring ring;
@@ -174,8 +247,7 @@ std::string redactHome(std::string_view text, std::string_view home) {
     std::size_t copied = 0;
     for (auto match = text.find(home); match != text.npos; match = text.find(home, match + home.size())) {
         const auto end = match + home.size();
-        if ((match == 0 || delimiter(text[match - 1])) &&
-            (end == text.size() || text[end] == '/' || delimiter(text[end]))) {
+        if (end == text.size() || text[end] == '/' || delimiter(text[end])) {
             output.append(text.substr(copied, match - copied));
             output += '~';
             copied = end;
@@ -187,6 +259,24 @@ std::string redactHome(std::string_view text, std::string_view home) {
 
 Logger::Logger(LoggerOptions options) : state_(std::make_unique<State>(options)) {}
 Logger::~Logger() = default;
+
+std::optional<ModuleId> moduleId(std::string_view name) noexcept {
+    const auto found = std::ranges::find(moduleNames, name);
+    if (found == moduleNames.end()) {
+        return std::nullopt;
+    }
+    return static_cast<ModuleId>(found - moduleNames.begin());
+}
+
+Level levelFor(Severity severity) noexcept {
+    switch (severity) {
+    case Severity::Info: return Level::Info;
+    case Severity::Warning: return Level::Warn;
+    case Severity::Error: return Level::Error;
+    case Severity::Fatal: return Level::Fatal;
+    }
+    return Level::Info;
+}
 
 void Logger::setVerbosity(ModuleId module, Level minimum) noexcept {
     const auto index = static_cast<std::size_t>(module);
@@ -226,7 +316,11 @@ void Logger::write(const LogRecord& record) noexcept {
         auto text = std::format(
             R"({{"ts_mono":{},"ts_wall":{},"level":"{}","module":"{}","code":"{}","op":"{}","msg":)",
             mono.count(), wall.count(), levelNames[level], moduleNames[module], id, op);
-        appendQuoted(text, code ? code->title : op);
+        const auto appendField = [&](std::string_view value, std::size_t limit = std::string_view::npos) {
+            const auto redacted = redactHome(value, state_->home);
+            appendQuoted(text, std::string_view(redacted).substr(0, limit));
+        };
+        appendField(code ? code->title : op);
         text += ",\"fields\":{";
         const auto appendNumber = [&](std::string_view name, auto value) {
             if (value) {
@@ -240,13 +334,13 @@ void Logger::write(const LogRecord& record) noexcept {
         appendNumber("errno", record.fields.systemError);
         if (auto app = checkedAppId(record.fields.appId); !app.empty()) {
             text += "\"app_id\":";
-            appendQuoted(text, app);
+            appendField(app);
             text += ',';
         }
         if (const auto& graphics = record.fields.graphics; graphics && record.module == ModuleId::Graphics) {
             const auto appendGraphics = [&](std::string_view name, std::string_view value) {
                 std::format_to(std::back_inserter(text), "\"{}\":", name);
-                appendQuoted(text, value.substr(0, 256));
+                appendField(value, 256);
                 text += ',';
             };
             appendGraphics("egl_vendor", graphics->eglVendor);
@@ -255,6 +349,11 @@ void Logger::write(const LogRecord& record) noexcept {
             appendGraphics("gl_renderer", graphics->glRenderer);
             appendGraphics("gl_version", graphics->glVersion);
             text += graphics->software ? "\"software\":true," : "\"software\":false,";
+        }
+        if (record.module == ModuleId::Graphics && record.fields.shaderDiagnostic) {
+            text += "\"shader_diagnostic\":";
+            appendField(*record.fields.shaderDiagnostic, 1024);
+            text += ',';
         }
         if (bucket.suppressed != 0) {
             appendNumber("suppressed", std::optional{bucket.suppressed});
@@ -270,14 +369,25 @@ void Logger::write(const LogRecord& record) noexcept {
         if (state_->options.stderrSink) {
             std::fprintf(stderr, "%s\n", text.c_str());
         }
+        bool journalDelivered = false;
 #ifdef JGT_HAVE_JOURNALD
         if (state_->options.journalSink) {
             constexpr std::array priorities{7, 7, 6, 4, 3, 2};
-            sd_journal_send("MESSAGE=%s", text.c_str(), "JGT_MODULE=%s", moduleNames[module].data(),
-                            "JGT_CODE=%s", id.data(), "JGT_OP=%s", op.data(),
-                            "PRIORITY=%d", priorities[level], nullptr);
+            const auto sent = sd_journal_send("MESSAGE=%s", text.c_str(), "JGT_MODULE=%s", moduleNames[module].data(),
+                "JGT_CODE=%s", id.data(), "JGT_OP=%s", op.data(), "PRIORITY=%d", priorities[level], nullptr);
+            // libsystemd also returns success when the journal socket is absent.
+            journalDelivered = sent >= 0 && ::access("/run/systemd/journal/socket", F_OK) == 0;
         }
 #endif
+        if (!journalDelivered && state_->options.stateFileFallback) {
+            if (!state_->logs) {
+                state_->logs.emplace(openLogs());
+            }
+            if (*state_->logs) {
+                text += '\n';
+                appendFile(state_->logs->get(), text);
+            }
+        }
     } catch (...) {
         // Logging is best-effort if an ordinary thread is out of memory.
     }

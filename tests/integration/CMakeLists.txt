@@ -74,5 +74,18 @@ if(NOT JGT_SANITIZERS OR (JGT_SANITIZERS STREQUAL "address,undefined" AND JGT_EN
         add_shell_e2e(shell_e2e_corrupt_config corrupt-config 60)
         add_shell_e2e(shell_e2e_gpu_failure gpu-failure 60)
         add_shell_e2e(shell_e2e_unicode unicode 60)
+        add_test(NAME shell_e2e_config_contract COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+            "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/shell_e2e.py"
+            $<TARGET_FILE:jgt-shell> config-contract $<TARGET_FILE:jgtctl>)
+        set_tests_properties(shell_e2e_config_contract PROPERTIES LABELS "integration;wayland"
+            SKIP_RETURN_CODE 77 TIMEOUT 60)
+        add_library(jgt_egl_swap_fault SHARED egl_swap_fault.cpp)
+        target_link_libraries(jgt_egl_swap_fault PRIVATE PkgConfig::JGT_TEST_GLES ${CMAKE_DL_LIBS})
+        jgt_set_warnings(jgt_egl_swap_fault)
+        add_test(NAME shell_e2e_graphics_recovery COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+            "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/shell_e2e.py"
+            $<TARGET_FILE:jgt-shell> graphics-recovery $<TARGET_FILE:jgt_egl_swap_fault>)
+        set_tests_properties(shell_e2e_graphics_recovery PROPERTIES LABELS "integration;wayland;gpu"
+            SKIP_RETURN_CODE 77 TIMEOUT 60)
     endif()
 endif()

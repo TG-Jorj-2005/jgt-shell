@@ -3,6 +3,7 @@ option(JGT_ENABLE_JOURNALD "Build the optional journald sink when libsystemd is 
 add_library(jgt_diagnostics STATIC src/logger.cpp src/health.cpp)
 target_include_directories(jgt_diagnostics PUBLIC include)
 target_link_libraries(jgt_diagnostics PUBLIC jgt_core)
+target_link_libraries(jgt_diagnostics PRIVATE jgt_platform_os)
 
 if(JGT_ENABLE_JOURNALD)
     find_package(PkgConfig QUIET)

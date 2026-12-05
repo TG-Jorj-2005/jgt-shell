@@ -48,8 +48,12 @@ class WorkerPool {
 public:
     static constexpr std::size_t queueCapacity = 256;
     static constexpr std::size_t interactiveReserve = 32;
+    static constexpr std::chrono::milliseconds shutdownGrace{100};
 
     // The loop must outlive the pool. Submit, cancellation and completion are main-thread only.
+    // Shutdown cancels delivery and waits up to shutdownGrace for workers. A native call
+    // that ignores cancellation keeps only its worker state until it returns or the process
+    // exits. Work callbacks must own anything they use during that call.
     static Result<std::unique_ptr<WorkerPool>> create(EventLoop& loop, WorkerProfile profile,
                                                        MemoryLedger ledger);
     ~WorkerPool();

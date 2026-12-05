@@ -2,6 +2,7 @@
 #include "wallpaper.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -20,6 +21,7 @@
 
 #include <jgt/config/config.hpp>
 #include <jgt/desktop/views.hpp>
+#include <jgt/diagnostics/health.hpp>
 #include <jgt/diagnostics/logger.hpp>
 #include <jgt/gles/renderer.hpp>
 #include <jgt/ipc/ipc.hpp>
@@ -30,6 +32,8 @@ namespace {
 
 using namespace std::chrono;
 using diagnostics::ModuleId;
+using diagnostics::HealthState;
+using diagnostics::RecoveryResult;
 using namespace engine;
 using platform::CompositorLink;
 using WallClock = system_clock;
@@ -46,6 +50,19 @@ std::string_view linkName(CompositorLink link) {
     case CompositorLink::Disabled: return "disabled";
     }
     return "unavailable";
+}
+
+std::string_view healthName(HealthState state) {
+    switch (state) {
+    case HealthState::Starting: return "Starting";
+    case HealthState::Ready: return "Ready";
+    case HealthState::Degraded: return "Degraded";
+    case HealthState::Unavailable: return "Unavailable";
+    case HealthState::Recovering: return "Recovering";
+    case HealthState::Disabled: return "Disabled";
+    case HealthState::Failed: return "Failed";
+    }
+    return "Unavailable";
 }
 
 class FrameSamples {
@@ -118,6 +135,7 @@ struct Background {
 
 struct Output {
     wayland::Output identity;
+    std::uint32_t barScale120 = 0;
     Background background;
     View bar;
     View dock;
@@ -169,9 +187,9 @@ struct Stats {
 class Shell {
 public:
     Shell(const Options& options, const os::XdgPaths& paths, config::ConfigSnapshot config,
-          const theme::Theme& theme, diagnostics::Logger& logger, os::EventLoop& loop,
+          config::Revision revision, const theme::Theme& theme, diagnostics::Logger& logger, os::EventLoop& loop,
           std::unique_ptr<wayland::Display> display)
-        : options_(options), paths_(paths), config_(std::move(config)), style_(theme),
+        : options_(options), paths_(paths), config_(std::move(config)), configRevision_(revision), style_(theme),
           logger_(logger), loop_(loop), display_(std::move(display)),
           lite_(options.safeMode || config_.profile == config::Profile::Lite) {}
 
@@ -197,6 +215,11 @@ private:
     void togglePopup(Output&);
     Result<void> render(View&);
     Result<void> ensureRenderer(View&);
+    void handleRenderFailure(View&, Error);
+    Result<void> rebuildGraphics(View&, ErrorCode);
+    void graphicsRecoveryLog(ErrorCode, RecoveryResult, diagnostics::Level);
+    void createAtlas();
+    void graphicsPresented();
     Result<void> wallpaper(Output&);
     void retryBlankWallpapers();
     void requestImage(Output&, std::uint64_t generation, wayland::Size, Color);
@@ -205,12 +228,16 @@ private:
     Result<void> startIpc();
     ipc::Json status() const;
     ipc::Json graphicsStack() const;
+    ipc::Json graphicsHealth() const;
     ipc::Json memoryAttribution() const;
     void ready();
+    bool configHealthy() const;
+    void scheduleConfigPromotion();
 
     const Options& options_;
     const os::XdgPaths& paths_;
     config::ConfigSnapshot config_;
+    config::Revision configRevision_;
     desktop::Style style_;
     diagnostics::Logger& logger_;
     os::EventLoop& loop_;
@@ -228,26 +255,28 @@ private:
     std::vector<desktop::DockApp> dockApps_;
     std::shared_ptr<const platform::CompositorSnapshot> snapshot_;
     core::Subscription outputsChanged_, capabilitiesChanged_, compositorState_, compositorStatus_;
-    core::TimerHandle clock_, frameExit_, textureTick_;
+    core::TimerHandle clock_, frameExit_, textureTick_, configHealthyTimer_;
+    os::RequestHandle configPromotion_;
     std::optional<Error> failure_;
+    diagnostics::HealthReport graphics_;
     Stats stats_;
     const wayland::InputEvent* press_ = nullptr; // Borrows the current dispatched press.
     bool lite_;
     bool queued_ = false;
     bool topologyChanged_ = true;
+    bool metadataChanged_ = false;
     bool desktopChanged_ = true;
     bool ready_ = false;
 };
 
 void Shell::log(ModuleId module, ErrorCode code) {
-    logger_.write({.level = diagnostics::Level::Info, .module = module, .code = code,
-                   .operation = diagnostics::Operation::Run, .fields = {}});
+    if (const auto* info = errorInfo(code)) {
+        logger_.write({.level = diagnostics::levelFor(info->severity), .module = module, .code = code,
+                       .operation = diagnostics::Operation::Run, .fields = {}});
+    }
 }
 
 void Shell::stop(Error error) {
-    if (textures_ && error.code == ErrorCode::GPU_003) {
-        textures_->invalidate();
-    }
     if (!failure_) {
         failure_ = error;
     }
@@ -328,6 +357,7 @@ ipc::Json Shell::status() const {
     return {{"ready", ready_}, {"outputs", outputs_.size()}, {"output_details", std::move(details)},
         {"compositor_available", static_cast<bool>(snapshot_)}, {"safe_mode", options_.safeMode},
         {"lite", lite_}, {"render", stats_.json()}, {"graphics_stack", graphicsStack()},
+        {"graphics_health", graphicsHealth()},
         {"memory_attribution", memoryAttribution()}, {"niri", {{"link", linkName(link)},
             {"workspaces", snapshot_ && !snapshot_->workspacesStale ? snapshot_->workspaces.size() : 0},
             {"windows", snapshot_ && !snapshot_->windowsStale ? snapshot_->windows.size() : 0}}}};
@@ -338,9 +368,29 @@ ipc::Json Shell::graphicsStack() const {
         return nullptr;
     }
     const auto info = renderer_->info();
-    return {{"egl_vendor", info.eglVendor}, {"egl_version", info.eglVersion},
-            {"gl_vendor", info.glVendor}, {"gl_renderer", info.renderer},
-            {"gl_version", info.glVersion}, {"software", info.software}};
+    const auto* home = std::getenv("HOME");
+    const auto redacted = [home](std::string_view value) {
+        return diagnostics::redactHome(value, home ? home : "");
+    };
+    return {{"egl_vendor", redacted(info.eglVendor)}, {"egl_version", redacted(info.eglVersion)},
+            {"gl_vendor", redacted(info.glVendor)}, {"gl_renderer", redacted(info.renderer)},
+            {"gl_version", redacted(info.glVersion)}, {"software", info.software}};
+}
+
+ipc::Json Shell::graphicsHealth() const {
+    const auto recovery = [this] {
+        switch (graphics_.recoveryResult) {
+        case RecoveryResult::NotAttempted: return "not-attempted";
+        case RecoveryResult::Succeeded: return "succeeded";
+        case RecoveryResult::Failed: return "failed";
+        case RecoveryResult::Deferred: return "deferred";
+        }
+        return "not-attempted";
+    };
+    using ipc::Json;
+    return {{"state", healthName(graphics_.state)},
+        {"code", graphics_.reason ? Json(errorInfo(*graphics_.reason)->id) : Json(nullptr)},
+        {"recovery", {{"attempt", graphics_.recoveryAttempt}, {"result", recovery()}}}};
 }
 
 ipc::Json Shell::memoryAttribution() const {
@@ -450,6 +500,8 @@ void Shell::shutdown() {
     ipc_.reset();
     clock_.cancel();
     frameExit_.cancel();
+    configHealthyTimer_.cancel();
+    configPromotion_.cancel();
     outputsChanged_.cancel();
     capabilitiesChanged_.cancel();
     compositorState_.cancel();
@@ -495,9 +547,10 @@ Result<void> Shell::addOutput(const wayland::Output& identity) {
         return watched;
     }
 
+    const auto edge = config_.bar.position == config::Edge::Bottom ? Edge::Bottom : Edge::Top;
     auto bar = display_->createLayer({
         .output = identity.id, .layer = wayland::Layer::Top,
-        .anchors = Edge::Top | Edge::Left | Edge::Right, .requestedSize = {0, height},
+        .anchors = edge | Edge::Left | Edge::Right, .requestedSize = {0, height},
         .exclusiveZone = height, .exclusiveEdge = {}, .roleNamespace = "jgt-bar",
     });
     if (!bar) {
@@ -563,6 +616,10 @@ Result<void> Shell::syncOutputs() {
             removed = true;
         } else {
             desktopChanged_ |= it->identity.name != match->name;
+            const auto& previous = it->identity;
+            changed |= previous.name != match->name || previous.modePixels != match->modePixels ||
+                previous.refreshMilliHz != match->refreshMilliHz || previous.scale != match->scale ||
+                previous.transform != match->transform || previous.x != match->x || previous.y != match->y;
             it->identity = *match;
             ++it;
         }
@@ -579,9 +636,7 @@ Result<void> Shell::syncOutputs() {
         retryBlankWallpapers();
     }
     if (changed) {
-        if (compositor_) {
-            compositor_->outputsChanged();
-        }
+        metadataChanged_ = true;
         desktopChanged_ = true;
         diagnostics::LogFields fields;
         fields.count = outputs_.size();
@@ -751,7 +806,13 @@ Result<void> Shell::ensureRenderer(View& view) {
             // The Wayland backend does not expose a main device to authorize pinning.
             log(ModuleId::Graphics, ErrorCode::GPU_006);
         }
-        auto created = gles::Renderer::create(*view.surface);
+        auto created = gles::Renderer::create(*view.surface, {
+            .shaderDiagnostic = [this](const Error& error, std::string_view detail) {
+                diagnostics::LogFields fields;
+                fields.shaderDiagnostic = detail;
+                logger_.write({.level = diagnostics::Level::Error, .module = ModuleId::Graphics,
+                    .code = error.code, .operation = diagnostics::Operation::Initialize, .fields = fields});
+            }});
         if (!created) {
             return std::unexpected(created.error());
         }
@@ -776,9 +837,7 @@ Result<void> Shell::ensureRenderer(View& view) {
                 break;
             }
         }
-        const auto profile = lite_ ? AtlasProfile::Lite :
-            config_.profile == config::Profile::Ultra ? AtlasProfile::Ultra : AtlasProfile::Balanced;
-        atlas_ = std::make_unique<GlyphAtlas>(*renderer_, profile);
+        createAtlas();
         if (auto workers = ensureWorkers(); workers) {
             textures_ = std::make_unique<TextureCache>(*renderer_, *workers_, *decodeLedger_,
                 TextureCache::profileBudget(workerProfile()), [this] { schedule(); });
@@ -794,6 +853,91 @@ Result<void> Shell::ensureRenderer(View& view) {
         view.target = *attached;
     }
     return {};
+}
+
+void Shell::createAtlas() {
+    const auto profile = lite_ ? AtlasProfile::Lite :
+        config_.profile == config::Profile::Ultra ? AtlasProfile::Ultra : AtlasProfile::Balanced;
+    atlas_ = std::make_unique<GlyphAtlas>(*renderer_, profile);
+}
+
+void Shell::graphicsRecoveryLog(ErrorCode code, RecoveryResult result, diagnostics::Level level) {
+    graphics_.recoveryResult = result;
+    logger_.write({.level = level, .module = ModuleId::Graphics, .code = code,
+        .operation = diagnostics::Operation::Recover, .fields = {},
+        .recoveryAttempt = graphics_.recoveryAttempt, .recoveryResult = result});
+}
+
+Result<void> Shell::rebuildGraphics(View& failed, ErrorCode cause) {
+    atlas_.reset();
+    if (cause == ErrorCode::GPU_003) {
+        if (textures_) {
+            textures_->invalidate();
+        }
+        auto rebuilt = renderer_->rebuild();
+        if (rebuilt) {
+            createAtlas();
+        }
+        return rebuilt;
+    }
+
+    // A swap can fail without losing the context. Recreate the renderer and its
+    // EGL targets through the normal attach path while preserving Wayland surfaces.
+    textureTick_.cancel();
+    textures_.reset();
+    for (auto& output : outputs_) {
+        for (auto* view : {&output.bar, &output.dock, &output.popup}) {
+            view->target.reset();
+        }
+    }
+    renderer_.reset();
+    return ensureRenderer(failed);
+}
+
+void Shell::handleRenderFailure(View& failed, Error error) {
+    if (error.code != ErrorCode::GPU_003 && error.code != ErrorCode::GPU_007) {
+        stop(error);
+        return;
+    }
+
+    graphics_.reason = error.code;
+    configHealthyTimer_.cancel();
+    if (renderer_ && graphics_.recoveryAttempt == 0) {
+        graphics_.state = HealthState::Recovering;
+        ++graphics_.recoveryAttempt;
+        graphicsRecoveryLog(error.code, RecoveryResult::NotAttempted, diagnostics::Level::Error);
+        if (auto rebuilt = rebuildGraphics(failed, error.code); rebuilt) {
+            for (auto& output : outputs_) {
+                for (auto* view : {&output.bar, &output.dock, &output.popup}) {
+                    if (view->scene) {
+                        view->scene->redraw();
+                        view->surface->requestRedraw();
+                    }
+                }
+            }
+            schedule();
+            return;
+        }
+    }
+    graphics_.state = HealthState::Failed;
+    graphicsRecoveryLog(error.code, RecoveryResult::Failed, diagnostics::Level::Error);
+    stop(error);
+}
+
+void Shell::graphicsPresented() {
+    if (graphics_.state == HealthState::Recovering) {
+        graphicsRecoveryLog(*graphics_.reason, RecoveryResult::Succeeded, diagnostics::Level::Info);
+    } else if (graphics_.state != HealthState::Starting) {
+        return;
+    }
+    const bool software = renderer_->info().software &&
+        config_.graphics.softwareRendering == config::SoftwareRendering::Notify;
+    graphics_.state = software ? HealthState::Degraded : HealthState::Ready;
+    if (software) {
+        graphics_.reason = ErrorCode::GPU_005;
+    } else if (graphics_.recoveryAttempt == 0) {
+        graphics_.reason.reset();
+    }
 }
 
 Result<void> Shell::render(View& view) {
@@ -873,7 +1017,14 @@ Result<void> Shell::render(View& view) {
         textures_->endFrame();
     }
     if (!shown) {
-        return std::unexpected(shown.error());
+        auto error = shown.error();
+        if (error.code == ErrorCode::GPU_001 || error.code == ErrorCode::GPU_003) {
+            surface.cancelPresentation();
+            if (error.code == ErrorCode::GPU_001) {
+                error.code = ErrorCode::GPU_007;
+            }
+        }
+        return std::unexpected(error);
     }
     if (cpuStart && cpuEnd) {
         stats_.frameCpu.add(duration<double, std::micro>(*cpuEnd - *cpuStart).count());
@@ -883,6 +1034,7 @@ Result<void> Shell::render(View& view) {
     stats_.textureBytes = counters.textureBytes;
     ++stats_.framesRendered;
     view.submitted = true;
+    graphicsPresented();
     return {};
 }
 
@@ -1044,6 +1196,58 @@ void Shell::ready() {
     }
 }
 
+bool Shell::configHealthy() const {
+    return ready_ && !failure_ && !outputs_.empty() &&
+        (graphics_.state == HealthState::Ready || graphics_.state == HealthState::Degraded) &&
+        std::ranges::all_of(outputs_, [](const auto& output) {
+            return output.bar.mapped() && output.background.buffer &&
+                   !output.background.surface->current().closed;
+        });
+}
+
+void Shell::scheduleConfigPromotion() {
+    if (!configHealthy()) {
+        configHealthyTimer_.cancel();
+        return;
+    }
+    if (!configRevision_ || configHealthyTimer_) {
+        return;
+    }
+    auto timer = loop_.after(seconds(10), [this] {
+        configHealthyTimer_.cancel();
+        if (!configHealthy()) {
+            return;
+        }
+        const auto revision = std::exchange(configRevision_, {});
+        if (auto workers = ensureWorkers(); !workers) {
+            log(ModuleId::Config, workers.error().code);
+            return;
+        }
+        auto promoted = workers_->submit<void>({{0, 0}, 1}, core::deadlineAfter(seconds(3)),
+            os::JobPriority::Interactive, 0, [paths = paths_, revision](os::CancellationToken token) -> Result<void> {
+                if (token.stopRequested()) {
+                    return fail(ErrorCode::CONFIG_002, "Configuration promotion was cancelled");
+                }
+                return config::ConfigStore(paths).markLastKnownGood(revision);
+            }, [this](Result<void> result) {
+                if (!result) {
+                    log(ModuleId::Config, result.error().code);
+                }
+            });
+        if (promoted) {
+            configPromotion_ = std::move(*promoted);
+        } else {
+            log(ModuleId::Config, promoted.error().code);
+        }
+    });
+    if (timer) {
+        configHealthyTimer_ = std::move(*timer);
+    } else {
+        configRevision_.reset();
+        log(ModuleId::Config, timer.error().code);
+    }
+}
+
 void Shell::pump() {
     if (textures_ && !textureTick_ && textures_->hasPendingUploads()) {
         textures_->uploadFrame(mib);
@@ -1066,6 +1270,14 @@ void Shell::pump() {
             return;
         }
     }
+    for (auto& output : outputs_) {
+        const auto scale = output.bar.surface->current().scale120;
+        const auto previous = std::exchange(output.barScale120, scale);
+        metadataChanged_ |= previous != 0 && scale != previous;
+    }
+    if (std::exchange(metadataChanged_, false) && compositor_) {
+        compositor_->outputsChanged();
+    }
     if (std::exchange(desktopChanged_, false)) {
         updateDesktop();
     }
@@ -1080,7 +1292,7 @@ void Shell::pump() {
             continue;
         }
         if (auto bar = render(output.bar); !bar) {
-            stop(bar.error());
+            handleRenderFailure(output.bar, bar.error());
             return;
         }
         if (auto background = wallpaper(output); !background) {
@@ -1089,12 +1301,13 @@ void Shell::pump() {
         }
         for (auto* view : {&output.dock, &output.popup}) {
             if (auto result = render(*view); !result) {
-                stop(result.error());
+                handleRenderFailure(*view, result.error());
                 return;
             }
         }
     }
     ready();
+    scheduleConfigPromotion();
     if (options_.frameLimit && stats_.framesRendered >= *options_.frameLimit && !frameExit_) {
         auto timer = loop_.after(milliseconds(1), [this] { loop_.stop(); });
         if (!timer) {
@@ -1112,8 +1325,9 @@ Result<void> run(const Options& options) {
     if (!paths) {
         return std::unexpected(paths.error());
     }
-    diagnostics::Logger logger;
+    diagnostics::Logger logger({.journalSink = true, .stateFileFallback = true});
     config::ConfigSnapshot config;
+    config::Revision revision;
     if (!options.safeMode) {
         auto loaded = options.config ? config::validateFile(*options.config) : config::ConfigStore(*paths).load();
         if (!loaded) {
@@ -1123,13 +1337,25 @@ Result<void> run(const Options& options) {
             return fail(ErrorCode::CONFIG_001, "Explicit shell config failed validation");
         }
         config = std::move(loaded->snapshot);
+        if (!options.config && loaded->source == config::Source::Active) {
+            revision = loaded->revision;
+        }
+        constexpr std::array levels{diagnostics::Level::Trace, diagnostics::Level::Debug,
+            diagnostics::Level::Info, diagnostics::Level::Warn, diagnostics::Level::Error};
+        for (const auto& [name, level] : config.diagnostics.verbosity) {
+            if (const auto module = diagnostics::moduleId(name)) {
+                logger.setVerbosity(*module, levels[static_cast<std::size_t>(level)]);
+            }
+        }
         for (const auto& issue : loaded->issues) {
-            logger.write({.level = diagnostics::Level::Info, .module = ModuleId::Config, .code = issue.code,
+            logger.write({.level = issue.warning ? diagnostics::Level::Warn : diagnostics::Level::Error,
+                          .module = ModuleId::Config, .code = issue.code,
                           .operation = diagnostics::Operation::Read, .fields = {}});
         }
     }
     theme::ThemeEngine themes(paths->path(os::XdgDir::Config) / "themes");
     if (auto themed = themes.switchTheme(config.theme); !themed) {
+        revision.reset();
         logger.write({.level = diagnostics::Level::Info, .module = ModuleId::Theme, .code = themed.error().code,
                       .operation = diagnostics::Operation::Read, .fields = {}});
     }
@@ -1141,7 +1367,7 @@ Result<void> run(const Options& options) {
     if (!display) {
         return std::unexpected(display.error());
     }
-    Shell shell(options, *paths, std::move(config), themes.active(), logger, **loop, std::move(*display));
+    Shell shell(options, *paths, std::move(config), revision, themes.active(), logger, **loop, std::move(*display));
     return shell.run();
 }
 

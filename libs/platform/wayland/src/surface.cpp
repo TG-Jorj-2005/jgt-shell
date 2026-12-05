@@ -334,6 +334,14 @@ Result<void> Surface::armPresentation(std::uint64_t generation) {
     return impl_->arm(generation, false);
 }
 
+void Surface::cancelPresentation() noexcept {
+    if (impl_->frame) {
+        impl_->frame.reset();
+        impl_->feedback.clear();
+    }
+    requestRedraw();
+}
+
 Result<void> Surface::commitShm(ShmBuffer& buffer, std::uint64_t generation) try {
     auto& surface = *impl_;
     auto& storage = *buffer.impl_;

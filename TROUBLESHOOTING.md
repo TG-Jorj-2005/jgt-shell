@@ -4,7 +4,7 @@ Run Doctor from the affected user's session or a TTY. Doctor is a separate CLI w
 
 ## Error catalogue
 
-These are the 43 initial stable codes in 13 areas from Decisions §5 (`DECISIONS.md` version 2.1). The machine-readable catalogue generates the C++ enum, Doctor output and this table. A **confirmed** observation describes what the check saw. Causes listed as **suspected** require independent evidence. Recovery results below describe the intended reporting behavior. A record must reflect the actual outcome, including a skipped or failed recovery.
+The machine-readable catalogue defines the stable codes used by the C++ enum, Doctor output and this table. A **confirmed** observation describes what the check saw. Causes listed as **suspected** require independent evidence. Recovery results below describe the intended reporting behavior. A record must reflect the actual outcome, including a skipped or failed recovery.
 
 | Code | Subsystem | Meaning and confirmed or suspected cause | Impact | Recommended action | Automatic recovery | Result reported |
 |---|---|---|---|---|---|---|
@@ -17,6 +17,7 @@ These are the 43 initial stable codes in 13 areas from Decisions §5 (`DECISIONS
 | `JGT-GPU-004` | GPU selection | The queried EGL device differs from the compositor's dmabuf main device. Cause is unconfirmed. | The shell may render on an unintended GPU. | Compare both device reports and inspect session graphics configuration. | Report the mismatch. No automatic GPU override. | Mismatch warning and sanitized device comparison. |
 | `JGT-GPU-005` | Renderer profile | A software renderer (llvmpipe, softpipe or swrast) was detected. Its selection cause may be unknown. | Higher CPU load and lower responsiveness. | Check the session graphics configuration and the Doctor explanation. | Per `graphics.softwareRendering`: `notify` (default) runs in forced Lite with health Degraded, a persistent bar indicator and one notification; `refuse` exits with an actionable report; `allow` (tests and CI only) runs without an indicator. Never silent by default. | Renderer warning or error, selected mode and profile. |
 | `JGT-GPU-006` | GPU selection | `graphics.eglVendor = mesa` was refused because the main device's kernel driver is `nvidia`, not Mesa-served. | The system vendor order stays in use. | Set `graphics.eglVendor` back to `system`, or use the pin only on Mesa-driven machines. | Continue with the system vendor order; never force a GPU. | Refusal, driver name and active vendor mode. |
+| `JGT-GPU-007` | EGL presentation | EGL could not present a Wayland frame. The underlying driver or surface failure may be unknown. | Rendering pauses or the shell exits. | Check the recovery result and collect a redacted report if the failure recurs. | Recreate the renderer and its EGL targets once. Exit if recreation fails or presentation fails again. | Presentation failure, recovery result and exit if applicable. |
 | `JGT-WAYLAND-001` | Wayland connection | Display connection failed or was lost. Missing session context or compositor exit are possible causes. | Shell surfaces are unavailable. | Check the actual graphical session and compositor journal. TTY results apply to the environment from which Doctor ran. | Report the failure. A fresh start can connect when the display is available. | Connect or disconnect phase and health or startup failure. |
 | `JGT-WAYLAND-002` | Wayland capabilities | Required layer-shell capability was missing. | Shell surfaces cannot be created. | Verify that the session uses a supported compositor with layer-shell. | Exit the graphical path with an actionable diagnostic. | Required capability and startup failure. |
 | `JGT-WAYLAND-003` | Wayland capabilities | An optional protocol was missing. | Its feature may be disabled or use a fallback. | Check which capability and feature Doctor identifies. | Use a supported fallback or disable the affected feature. | Missing capability and fallback or degraded health. |
@@ -53,6 +54,8 @@ These are the 43 initial stable codes in 13 areas from Decisions §5 (`DECISIONS
 | `JGT-RES-002` | Memory ledger | A reservation in the aggregate memory ledger was refused: the profile budget for textures, atlas or in-flight decode is used up. | The work waits, or is dropped if optional. | Close heavy surfaces, or use a higher profile if the machine allows. | Queue interactive work in its reserved slots; drop optional work. | Budget name, requested and available bytes. |
 
 Events use the stable code, module, operation and `recovery{attempt,result}` where applicable. Check Doctor for current health and the local journal or diagnostic history for transitions. A crash or watchdog termination may leave the supervisor as the only source of the final result.
+
+When journald is unavailable, the shell writes redacted records to `shell.jsonl` under `$XDG_STATE_HOME/jgt-shell/logs`. It keeps up to three rotated files alongside the active file, with a 5 MiB limit per file.
 
 ## Doctor and recovery commands
 

@@ -148,6 +148,8 @@ public:
     bool canSubmit() const noexcept;
     // EGL callers arm immediately before a swap. The swap commits the surface.
     Result<void> armPresentation(std::uint64_t generation);
+    // Discard the frame tracking armed for an unsuccessful EGL presentation.
+    void cancelPresentation() noexcept;
     Result<void> commitShm(ShmBuffer& buffer, std::uint64_t generation);
 
 protected:

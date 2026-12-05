@@ -277,7 +277,7 @@ private:
                 return;
             }
             pumpMetadata();
-            if (!alive_) {
+            if (!alive_ || !stream_) {
                 return;
             }
         }
@@ -315,9 +315,7 @@ private:
         if (model_->complete()) {
             stream_->timer.cancel();
             const bool recovered = status_.link != CompositorLink::Ready;
-            status_.consecutiveFailures = 0;
-            retrySince_.reset();
-            backoff_ = {};
+            resetRetryBudget();
             status_.link = CompositorLink::Ready;
             if (recovered) {
                 status_.lastError = compatibilityWarning_ ? std::optional{ErrorCode::NIRI_003} : std::nullopt;
@@ -347,6 +345,14 @@ private:
     void publishSnapshot() {
         published_ = true;
         checkPublication(snapshots.publish(model_->snapshot()));
+    }
+
+    void resetRetryBudget() {
+        if (model_->complete() && sentTopology_ == topology_) {
+            status_.consecutiveFailures = 0;
+            retrySince_.reset();
+            backoff_ = {};
+        }
     }
 
     void barrierExpired() {
@@ -510,7 +516,10 @@ private:
         if (requests_.size() >= options_.maxRequestsInFlight) {
             return fail(ErrorCode::NIRI_001, "niri request limit reached");
         }
-        const auto deadline = core::deadlineAfter(options_.requestTimeout);
+        auto deadline = core::deadlineAfter(options_.requestTimeout);
+        if (kind == RequestKind::Outputs && retrySince_) {
+            deadline = std::min(deadline, core::deadlineAfter(options_.retryWindow, *retrySince_));
+        }
         Request pending(options_.maxReply, std::move(bytes), kind, topology_, deadline, std::move(completion));
         if (auto result = connectSocket(pending.channel, address_, addressLength_); !result) {
             return result;
@@ -534,7 +543,7 @@ private:
     }
 
     void pumpMetadata() {
-        if (!alive_ || !model_ || !stream_->submitted()) {
+        if (!alive_ || !model_ || !stream_ || !stream_->submitted()) {
             return;
         }
         if (versionPending_ && requests_.size() < options_.maxRequestsInFlight) {
@@ -545,11 +554,10 @@ private:
         }
         if (alive_ && !outputsInFlight_ && sentTopology_ != topology_ &&
             requests_.size() < options_.maxRequestsInFlight) {
-            sentTopology_ = topology_;
             auto result = request(RequestKind::Outputs, "\"Outputs\"\n");
             outputsInFlight_ = result.has_value();
             if (!result) {
-                notify(result.error().code);
+                disconnect(result.error());
             }
         }
     }
@@ -599,6 +607,10 @@ private:
         pending.channel.fd.reset();
         if (pending.kind == RequestKind::Outputs) {
             outputsInFlight_ = false;
+            if (pending.topology != topology_) {
+                pumpMetadata();
+                return;
+            }
         }
 
         Result<void> result;
@@ -622,18 +634,28 @@ private:
             if (compatibilityWarning_) {
                 notify(ErrorCode::NIRI_003);
             }
-        } else if (pending.topology == topology_) {
+        } else {
             auto outputs = protocol::parseOutputs(*reply);
             if (!outputs) {
                 result = std::unexpected(outputs.error());
             } else {
+                sentTopology_ = pending.topology;
+                const bool recovering = status_.consecutiveFailures != 0;
+                resetRetryBudget();
                 model_->setOutputs(std::move(*outputs));
                 if (published_) {
                     publishSnapshot();
                 }
+                if (recovering && status_.consecutiveFailures == 0) {
+                    statusChanged();
+                }
             }
         }
         if (!result) {
+            if (pending.kind == RequestKind::Outputs) {
+                disconnect(result.error());
+                return;
+            }
             if (!pending.channel.submitted()) {
                 result.error().outcome = ErrorOutcome::NotApplied;
             }

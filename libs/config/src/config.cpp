@@ -206,7 +206,7 @@ void fields(const Json& json, ConfigSnapshot& out, Validator& v) {
     });
 }
 
-Result<void> preserveInvalid(const fs::path& path, const Result<std::string>& bytes) {
+Result<void> preserveInvalid(const fs::path& path, std::variant<std::string_view, int> source) {
     using namespace std::chrono;
     const auto now = system_clock::now();
     const auto utc = system_clock::to_time_t(floor<seconds>(now));
@@ -219,8 +219,7 @@ Result<void> preserveInvalid(const fs::path& path, const Result<std::string>& by
         std::to_string(duration_cast<nanoseconds>(now.time_since_epoch()).count());
     // Bounded on every launch: an oversized original is kept as its first archiveCopyBytes,
     // an unchanged invalid file is not archived again, and at most archiveKeep copies remain.
-    const auto archived = os::archiveInvalid(path, suffix,
-        bytes ? std::optional<std::string_view>(*bytes) : std::nullopt,
+    const auto archived = os::archiveInvalid(path, suffix, source,
         {.maxCopyBytes = archiveCopyBytes, .keep = archiveKeep});
     if (!archived) {
         return std::unexpected(archived.error());
@@ -314,11 +313,11 @@ Result<LoadedConfig> ConfigStore::read(bool preserve) const {
         return fail(ErrorCode::CONFIG_002, "Config directory is unavailable");
     }
     const auto path = activePath();
-    auto bytes = os::readFileBounded(path, maxBytes);
-    if (!bytes && bytes.error().systemError == ENOENT) {
-        return LoadedConfig{};
-    }
-    auto result = bytes ? validate(*bytes) : invalidDocument();
+    const auto source = os::openFileForRead(path);
+    auto bytes = source ? os::readFileBounded(source->get(), maxBytes) :
+        Result<std::string>(std::unexpected(source.error()));
+    const bool missing = !source && source.error().systemError == ENOENT;
+    auto result = bytes ? validate(*bytes) : missing ? LoadedConfig{} : invalidDocument();
     if (bytes) {
         auto hash = os::hashContent(*bytes);
         if (!hash) {
@@ -326,15 +325,14 @@ Result<LoadedConfig> ConfigStore::read(bool preserve) const {
         }
         result.revision = *hash;
     }
-    if (result.valid()) {
+    if (result.source == Source::Active) {
         return result;
     }
-    if (preserve) {
-        if (bytes || bytes.error().systemError == EFBIG) {
-            if (!preserveInvalid(path, bytes)) {
-                result.issues.push_back({"", ErrorCode::CONFIG_002});
-            }
-        } else {
+    if (preserve && !missing) {
+        const auto saved = bytes ? preserveInvalid(path, std::string_view(*bytes)) :
+            source && bytes.error().systemError == EFBIG ? preserveInvalid(path, source->get()) :
+            Result<void>(std::unexpected(bytes.error()));
+        if (!saved) {
             result.issues.push_back({"", ErrorCode::CONFIG_002});
         }
     }
@@ -367,7 +365,9 @@ Result<Revision> ConfigStore::commit(std::string_view edit, Revision base) const
 
 Result<Revision> ConfigStore::commitLocked(std::string_view edit, Revision base, bool restore) const {
     const auto path = activePath();
-    const auto old = os::readFileBounded(path, maxBytes);
+    const auto source = os::openFileForRead(path);
+    const auto old = source ? os::readFileBounded(source->get(), maxBytes) :
+        Result<std::string>(std::unexpected(source.error()));
     Revision current;
     if (old) {
         auto hash = os::hashContent(*old);
@@ -376,7 +376,7 @@ Result<Revision> ConfigStore::commitLocked(std::string_view edit, Revision base,
         }
         current = *hash;
     } else if (old.error().systemError != ENOENT &&
-               !(restore && old.error().systemError == EFBIG)) {
+               !(restore && source && old.error().systemError == EFBIG)) {
         return std::unexpected(old.error());
     }
     if (!restore && current != base) {
@@ -390,7 +390,8 @@ Result<Revision> ConfigStore::commitLocked(std::string_view edit, Revision base,
         return current;
     }
     if ((old && !validate(*old).valid()) || (!old && old.error().systemError == EFBIG)) {
-        if (auto saved = preserveInvalid(path, old); !saved) {
+        if (auto saved = old ? preserveInvalid(path, std::string_view(*old)) :
+            preserveInvalid(path, source->get()); !saved) {
             return std::unexpected(saved.error());
         }
     }
@@ -415,7 +416,7 @@ Result<void> ConfigStore::markLastKnownGood(Revision appliedRevision) const {
     if (!appliedRevision) {
         return fail(ErrorCode::CONFIG_004, "No applied configuration revision");
     }
-    auto lock = os::FileLock::acquire(paths_.path(os::XdgDir::Config));
+    auto lock = os::FileLock::acquire(paths_.path(os::XdgDir::Config), false);
     if (!lock) {
         return std::unexpected(lock.error());
     }
