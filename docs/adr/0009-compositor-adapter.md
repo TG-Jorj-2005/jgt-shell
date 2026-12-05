@@ -21,6 +21,7 @@ Evidence: `DECISIONS.md` §1, `niri-outputs.json`, `peer-codex-qml-audit.md`, `p
 - Bound the timer retries (source-00 §14: "Never retry indefinitely"). After 10 minutes without success (about 25 attempts) they stop and health stays Degraded with `JGT-NIRI-001`. A new bounded schedule starts only on an event: the `$NIRI_SOCKET` path reappearing (inotify on its directory), a Wayland output change, or `jgtctl reload`.
 - Cancel reconnects when the adapter is disabled or shutting down.
 - Treat Wayland outputs as authoritative. The event stream carries no outputs, so request Niri `Outputs` at connect and on every Wayland output change, and discard replies for stale topology generations.
+- Map the bar with layer-shell keyboard interactivity set to `None`. In Niri 26.04, mapping a bar with `OnDemand` transfers keyboard focus from the active window to the bar. The explicit `bar.focus` action temporarily commits `Exclusive` on the selected bar.
 - Verify the required snapshot set and the 2 s deadline against each supported Niri version.
 
 ## Alternatives considered

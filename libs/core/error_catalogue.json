@@ -291,6 +291,18 @@
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
     },
     {
+      "id": "JGT-IPC-006",
+      "area": "IPC",
+      "number": 6,
+      "severity": "warning",
+      "subsystem": "Bar navigation",
+      "title": "The requested output has no mapped bar",
+      "impact": "Bar keyboard navigation did not start.",
+      "action": "Use jgtctl status to find an output with a mapped bar and retry.",
+      "recovery": "Keep the current keyboard mode.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
       "id": "JGT-AUDIO-001",
       "area": "AUDIO",
       "number": 1,

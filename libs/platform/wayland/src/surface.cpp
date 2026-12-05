@@ -489,6 +489,29 @@ Result<std::unique_ptr<LayerSurface>> Display::createLayer(const LayerSurfaceSpe
     return detail::invalid("Could not allocate the Wayland layer surface");
 }
 
+Result<void> LayerSurface::setKeyboardMode(KeyboardMode mode) {
+    auto& surface = *impl_;
+    auto* role = surface.layer.get();
+    if (surface.connection.failure || surface.state.closed || !role || mode > KeyboardMode::OnDemand) {
+        return detail::invalid("Invalid keyboard mode or unavailable layer surface");
+    }
+    if (mode == KeyboardMode::OnDemand &&
+        zwlr_layer_surface_v1_get_version(role) < ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND_SINCE_VERSION) {
+        return fail(ErrorCode::WAYLAND_003, "On-demand keyboard mode requires layer-shell v4");
+    }
+    zwlr_layer_surface_v1_set_keyboard_interactivity(role, static_cast<std::uint32_t>(mode));
+    return {};
+}
+
+Result<void> LayerSurface::commitPendingState() {
+    auto& surface = *impl_;
+    if (surface.connection.failure || surface.state.closed || !surface.submitted) {
+        return detail::invalid("Cannot commit state without a mapped layer surface");
+    }
+    wl_surface_commit(surface.native.get());
+    return {};
+}
+
 Result<std::unique_ptr<XdgPopup>> LayerSurface::createPopup(const PopupSpec& spec) try {
     auto& parent = *impl_;
     auto& connection = parent.connection;

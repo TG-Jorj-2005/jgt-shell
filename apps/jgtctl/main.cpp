@@ -305,8 +305,18 @@ int validate(const os::XdgPaths& paths, const char* path) {
 
 int usage() {
     std::cerr << "Usage: jgtctl version | doctor [--json] | config validate [path] | status |\n"
-                 "       recovery restore --last-known-good | recovery safe-mode --clear\n";
+                 "       bar focus [OUTPUT] | recovery restore --last-known-good | recovery safe-mode --clear\n";
     return Usage;
+}
+
+int request(const os::XdgPaths& paths, std::string_view method, const Json& params = Json::object()) {
+    const auto reply = ipc::request(paths, method, params);
+    if (!reply) {
+        return printError(reply.error(), unavailable(reply.error()) ? Offline :
+                          reply.error().code == ErrorCode::IPC_002 ? Rejected : IpcFailure);
+    }
+    std::cout << reply->dump(-1, ' ', true) << '\n';
+    return Ok;
 }
 
 int run(int argc, char** argv) {
@@ -330,13 +340,10 @@ int run(int argc, char** argv) {
         return validate(*paths, argc == 4 ? argv[3] : nullptr);
     }
     if (command == "status" && argc == 2) {
-        const auto status = ipc::request(*paths, "status");
-        if (!status) {
-            return printError(status.error(), unavailable(status.error()) ? Offline :
-                              status.error().code == ErrorCode::IPC_002 ? Rejected : IpcFailure);
-        }
-        std::cout << status->dump(-1, ' ', true) << '\n';
-        return Ok;
+        return request(*paths, "status");
+    }
+    if (command == "bar" && (argc == 3 || argc == 4) && std::string_view(argv[2]) == "focus") {
+        return request(*paths, "bar.focus", argc == 4 ? Json{{"output", argv[3]}} : Json::object());
     }
     if (command == "recovery" && argc == 4) {
         const std::string_view operation(argv[2]);

@@ -153,7 +153,7 @@ def main():
     config = config / "jgt-shell"
     config.mkdir(mode=0o700)
     (config / "config.json").write_text(json.dumps({"schemaVersion": 1,
-        "bar": {"height": BAR_HEIGHT, "showSeconds": False}, "wallpaper": {"path": None}}))
+        "bar": {"position": "top", "height": BAR_HEIGHT, "showSeconds": False}, "wallpaper": {"path": None}}))
     with socket.socket(socket.AF_UNIX) as pointer, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
         enable_virtual_pointer(pointer, parent, TIMEOUT)
         wait_for(lambda _: sway.has_pointer(), "private virtual pointer", TIMEOUT)
@@ -163,6 +163,8 @@ def main():
         process = subprocess.Popen([str(args.binary.resolve()), "--stats-on-exit"], env=env)
         try:
             wait_ready(notify, process, TIMEOUT)
+            focused = niri_query("focused-window")
+            assert focused is not None and focused["app_id"] == APP_IDS[0], focused
             run_checks(runtime, process, sway, rect)
         finally:
             if process.poll() is None:

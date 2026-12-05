@@ -25,6 +25,12 @@ class ParityNiri(FakeNiri):
         windows.append(dict(windows[0], id=3, is_focused=False))
         return windows
 
+    def reply(self, request):
+        if request == "FocusedWindow":
+            focused = next((window for window in self.windows() if window["is_focused"]), None)
+            return {"Ok": {"FocusedWindow": focused}}, None
+        return super().reply(request)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

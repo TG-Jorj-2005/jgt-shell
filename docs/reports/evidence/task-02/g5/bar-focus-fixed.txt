@@ -1,0 +1,9 @@
+# benchmarks/probes/barfocus_probe.py, debug build of the keyboard-focus fix, private nested niri 26.04 (niri-real fixture).
+before shell: phase3-a
+after map: phase3-a ['none']
+bar focus rc: 0 {"output":"winit"}
+in keyboard mode: None ['exclusive']
+unknown output rc: 5 JGT-IPC-006 IPC server returned an error
+after 10 s idle: phase3-a ['none']
+# Parity checks with the fix: fake-niri PASS and niri-real PASS (all seven rows, including the new
+# assertion that niri's focused window is unchanged right after READY).

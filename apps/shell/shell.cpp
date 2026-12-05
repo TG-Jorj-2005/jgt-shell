@@ -40,6 +40,8 @@ using platform::CompositorLink;
 using WallClock = system_clock;
 
 constexpr std::size_t mib = 1024 * 1024;
+constexpr std::size_t maxOutputNameBytes = 255;
+constexpr auto barKeyboardIdle = seconds(10);
 
 std::string_view linkName(CompositorLink link) {
     switch (link) {
@@ -174,6 +176,15 @@ struct Output {
     View dock;
     View popup;
     bool closePopup = false;
+
+    Result<void> setBarKeyboardMode(wayland::KeyboardMode mode) {
+        auto& surface = static_cast<wayland::LayerSurface&>(*bar.surface);
+        if (auto changed = surface.setKeyboardMode(mode); !changed) {
+            return changed;
+        }
+        // Release or acquire focus even if a redraw is waiting for a frame callback.
+        return surface.commitPendingState();
+    }
 };
 
 struct Stats {
@@ -259,6 +270,10 @@ private:
     void tick();
     void handleInputs(std::span<const wayland::InputEvent>);
     void dispatch(View&, const wayland::InputEvent&, desktop::Bar*);
+    void handleBarKey(SceneRoot&, const wayland::InputEvent&);
+    Result<ipc::Json> focusBar(const ipc::Json&);
+    Result<void> armBarKeyboardTimeout();
+    void leaveBarKeyboard();
     void intent(Output&, desktop::Intent);
     void togglePopup(Output&);
     Result<void> render(View&);
@@ -311,6 +326,8 @@ private:
     std::shared_ptr<const platform::CompositorSnapshot> snapshot_;
     core::Subscription outputsChanged_, capabilitiesChanged_, compositorState_, compositorStatus_;
     core::TimerHandle clock_, frameExit_, textureTick_, configHealthyTimer_;
+    core::TimerHandle barKeyboardTimer_;
+    Output* keyboardBar_ = nullptr; // Borrows the active entry in outputs_.
     os::RequestHandle configPromotion_;
     std::optional<Error> failure_;
     diagnostics::HealthReport graphics_;
@@ -383,14 +400,84 @@ Result<void> Shell::startIpc() {
             }
             return Json{{"quitting", true}};
         }}},
+        {"bar.focus", {ipc::MethodClass::Action, [this](const Json& params) { return focusBar(params); }}},
     }, [](std::string_view method, ipc::MethodClass classification, const Json& params) {
-        return method == "quit" && classification == ipc::MethodClass::Action && params.empty();
+        if (classification != ipc::MethodClass::Action || !params.is_object()) {
+            return false;
+        }
+        if (method == "quit") {
+            return params.empty();
+        }
+        if (method != "bar.focus") {
+            return false;
+        }
+        if (params.empty()) {
+            return true;
+        }
+        const auto output = params.find("output");
+        if (params.size() != 1 || output == params.end() || !output->is_string()) {
+            return false;
+        }
+        const auto& name = output->get_ref<const std::string&>();
+        return !name.empty() && name.size() <= maxOutputNameBytes && !name.contains('\0');
     }, [this](ErrorCode code) { log(ModuleId::Ipc, code); });
     if (!server) {
         return std::unexpected(server.error());
     }
     ipc_ = std::move(*server);
     return {};
+}
+
+Result<ipc::Json> Shell::focusBar(const ipc::Json& params) {
+    const auto name = params.empty() ? std::string_view{} : params["output"].get_ref<const std::string&>();
+    auto output = std::ranges::find_if(outputs_, [&](const Output& candidate) {
+        return candidate.bar.mapped() && (name.empty() || candidate.identity.name == name);
+    });
+    if (output == outputs_.end()) {
+        return fail(ErrorCode::IPC_006, "No mapped bar on the requested output");
+    }
+    if (keyboardBar_ && keyboardBar_ != &*output) {
+        leaveBarKeyboard();
+        if (failure_) {
+            return std::unexpected(*failure_);
+        }
+    }
+    if (auto armed = armBarKeyboardTimeout(); !armed) {
+        return std::unexpected(armed.error());
+    }
+    if (!keyboardBar_) {
+        if (auto changed = output->setBarKeyboardMode(wayland::KeyboardMode::Exclusive); !changed) {
+            barKeyboardTimer_.cancel();
+            return std::unexpected(changed.error());
+        }
+        keyboardBar_ = &*output;
+    }
+    return ipc::Json{{"output", output->identity.name}};
+}
+
+Result<void> Shell::armBarKeyboardTimeout() {
+    auto timer = loop_.after(barKeyboardIdle, [this] { leaveBarKeyboard(); });
+    if (!timer) {
+        return std::unexpected(timer.error());
+    }
+    barKeyboardTimer_ = std::move(*timer);
+    return {};
+}
+
+void Shell::leaveBarKeyboard() {
+    auto* output = std::exchange(keyboardBar_, nullptr);
+    if (!output) {
+        return;
+    }
+    barKeyboardTimer_.cancel();
+    if (output->bar.mapped()) {
+        if (auto changed = output->setBarKeyboardMode(wayland::KeyboardMode::None); !changed) {
+            stop(changed.error());
+            return;
+        }
+    }
+    output->bar.scene->focus({});
+    schedule();
 }
 
 ipc::Json Shell::status() const {
@@ -410,6 +497,7 @@ ipc::Json Shell::status() const {
             output.dock.mapped() + output.popup.mapped();
         const auto* wallpaper = output.background.buffer.get();
         details.push_back({{"name", output.identity.name}, {"surfaces", surfaces},
+            {"bar_keyboard", keyboardBar_ == &output ? "exclusive" : "none"},
             {"wallpaper_state", wallpaperState(output.background)},
             {"wallpaper_size", wallpaper ? Json{wallpaper->size().width, wallpaper->size().height} : Json(nullptr)},
             {"popup_open", output.popup.mapped()}, {"workspaces", bar.workspaceCount()},
@@ -590,6 +678,8 @@ Result<void> Shell::run() {
 
 void Shell::shutdown() {
     ipc_.reset();
+    barKeyboardTimer_.cancel();
+    keyboardBar_ = nullptr;
     clock_.cancel();
     frameExit_.cancel();
     configHealthyTimer_.cancel();
@@ -643,12 +733,11 @@ Result<void> Shell::addOutput(const wayland::Output& identity) {
     }
 
     const auto edge = config_.bar.position == config::Edge::Bottom ? Edge::Bottom : Edge::Top;
-    const auto caps = display_->capabilities().snapshot().value;
     auto bar = display_->createLayer({
         .output = identity.id, .layer = wayland::Layer::Top,
         .anchors = edge | Edge::Left | Edge::Right, .requestedSize = {0, height},
         .exclusiveZone = height, .exclusiveEdge = {},
-        .keyboard = caps && caps->layerShell >= 4 ? wayland::KeyboardMode::OnDemand : wayland::KeyboardMode::None,
+        .keyboard = wayland::KeyboardMode::None,
         .roleNamespace = "jgt-bar",
     });
     if (!bar) {
@@ -691,6 +780,9 @@ void Shell::detach(View& view) {
 }
 
 void Shell::removeOutput(Output& output) {
+    if (keyboardBar_ == &output) {
+        leaveBarKeyboard();
+    }
     output.background.decode.cancel();
     detach(output.popup);
     detach(output.dock);
@@ -784,6 +876,7 @@ void Shell::dispatch(View& view, const wayland::InputEvent& event, desktop::Bar*
     using Kind = wayland::InputEvent::Kind;
     const LogicalPoint position{static_cast<float>(event.x), static_cast<float>(event.y)};
     auto& scene = *view.scene;
+    const bool activeBar = keyboardBar_ && &keyboardBar_->bar == &view;
     switch (event.kind) {
     case Kind::PointerEnter:
         scene.dispatch(PointerEnter{position});
@@ -808,13 +901,23 @@ void Shell::dispatch(View& view, const wayland::InputEvent& event, desktop::Bar*
         scene.dispatch(PointerAxis{{static_cast<float>(event.value), 0}});
         break;
     case Kind::KeyboardEnter:
-        scene.focus(scene.node().id());
+        if (!bar || activeBar) {
+            scene.focus(scene.node().id());
+        }
         break;
     case Kind::KeyboardLeave:
-        scene.focus({});
+        if (activeBar) {
+            leaveBarKeyboard();
+        } else if (!bar) {
+            scene.focus({});
+        }
         break;
     case Kind::Key:
-        scene.dispatch(KeyEvent{event.keysym, event.text, {}, event.pressed, event.repeated});
+        if (activeBar) {
+            handleBarKey(scene, event);
+        } else if (!bar) {
+            scene.dispatch(KeyEvent{event.keysym, event.text, {}, event.pressed, event.repeated});
+        }
         break;
     default:
         break;
@@ -824,8 +927,36 @@ void Shell::dispatch(View& view, const wayland::InputEvent& event, desktop::Bar*
     }
 }
 
+void Shell::handleBarKey(SceneRoot& scene, const wayland::InputEvent& event) {
+    constexpr std::uint32_t escape = 0xff1b;
+    if (event.pressed && (event.keysym == escape || (event.keysym == 0 && event.code == KEY_ESC))) {
+        leaveBarKeyboard();
+        return;
+    }
+    const auto symbol = static_cast<KeySymbol>(event.keysym);
+    const bool activationKey = event.pressed && !event.repeated &&
+        (symbol == KeySymbol::Enter || symbol == KeySymbol::KeypadEnter || symbol == KeySymbol::Space);
+    const bool handled = scene.dispatch(KeyEvent{event.keysym, event.text, {}, event.pressed, event.repeated});
+    if (activationKey && handled) {
+        leaveBarKeyboard();
+    } else if (!event.repeated) {
+        if (auto armed = armBarKeyboardTimeout(); !armed) {
+            leaveBarKeyboard();
+            log(ModuleId::Platform, armed.error().code);
+        }
+    }
+}
+
 void Shell::handleInputs(std::span<const wayland::InputEvent> events) {
     for (const auto& event : events) {
+        if (keyboardBar_ && event.kind == wayland::InputEvent::Kind::Button && event.pressed) {
+            const auto& surface = *keyboardBar_->bar.surface;
+            const auto size = surface.current().logical;
+            if (event.surface != surface.id() || event.x < 0 || event.y < 0 ||
+                event.x >= size.width || event.y >= size.height) {
+                leaveBarKeyboard();
+            }
+        }
         for (auto& output : outputs_) {
             if (output.bar.surface->id() == event.surface) {
                 dispatch(output.bar, event, &static_cast<desktop::Bar&>(output.bar.scene->node()));
@@ -1474,6 +1605,9 @@ void Shell::pump() {
     }
 
     for (auto& output : outputs_) {
+        if (keyboardBar_ == &output && output.bar.surface->current().closed) {
+            leaveBarKeyboard();
+        }
         if (output.closePopup || (output.popup.surface && output.popup.surface->current().closed)) {
             detach(output.popup);
             output.closePopup = false;

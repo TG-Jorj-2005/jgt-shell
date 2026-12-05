@@ -73,4 +73,8 @@ if(NOT output MATCHES "error JGT-CONFIG-001")
     fail_test("Corrupt config did not report JGT-CONFIG-001.\n${output}")
 endif()
 
+run_cli(4 bar focus)
+run_cli(4 bar focus HEADLESS-1)
+run_cli(64 bar focus HEADLESS-1 extra)
+
 file(REMOVE_RECURSE "${root}")

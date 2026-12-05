@@ -175,6 +175,10 @@ class XdgPopup final : public Surface {
 
 class LayerSurface final : public Surface {
 public:
+    // Stage keyboard interactivity for the next surface commit.
+    Result<void> setKeyboardMode(KeyboardMode mode);
+    // Commit staged state on a mapped layer without submitting a new buffer.
+    Result<void> commitPendingState();
     Result<std::unique_ptr<XdgPopup>> createPopup(const PopupSpec& spec);
 
 private:

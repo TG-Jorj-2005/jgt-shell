@@ -162,10 +162,10 @@ class VirtualKeyboard:
                      wayland_message(manager, 0, struct.pack("=II", seat, self.object_id)))
         # XKB keycodes are evdev keycodes plus eight.
         keymap = b"""xkb_keymap {
-            xkb_keycodes { minimum = 8; maximum = 36; <TAB> = 23; <RTRN> = 36; };
+            xkb_keycodes { minimum = 8; maximum = 36; <ESC> = 9; <TAB> = 23; <RTRN> = 36; };
             xkb_types { type "ONE_LEVEL" { modifiers = None; map[None] = Level1; }; };
             xkb_compatibility {};
-            xkb_symbols { key <TAB> { [ Tab ] }; key <RTRN> { [ Return ] }; };
+            xkb_symbols { key <ESC> { [ Escape ] }; key <TAB> { [ Tab ] }; key <RTRN> { [ Return ] }; };
         };\0"""
         with os.fdopen(os.memfd_create("jgt-e2e-keymap", os.MFD_CLOEXEC), "wb") as file:
             file.write(keymap)
@@ -181,13 +181,13 @@ class VirtualKeyboard:
                                   for state in (1, 0)))
 
 
-def shell_status(runtime, timeout):
+def shell_request(runtime, timeout, method, params, *, expected_error=None):
     deadline = time.monotonic() + timeout
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
         peer.settimeout(timeout)
         peer.connect(str(runtime / "jgt-shell/ipc.sock"))
-        for request_id, method, params in ((1, "hello", {"min": 1, "max": 1}), (2, "status", {})):
-            data = json.dumps({"id": request_id, "method": method, "params": params}).encode()
+        for request_id, name, arguments in ((1, "hello", {"min": 1, "max": 1}), (2, method, params)):
+            data = json.dumps({"id": request_id, "method": name, "params": arguments}).encode()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("shell IPC deadline exceeded")
@@ -196,8 +196,16 @@ def shell_status(runtime, timeout):
             size = int.from_bytes(read_exact(peer, 4, deadline), "little")
             assert 0 < size <= 1024 * 1024, f"invalid shell IPC frame length: {size}"
             reply = json.loads(read_exact(peer, size, deadline))
-            assert reply["id"] == request_id and "result" in reply, reply
+            assert reply["id"] == request_id, reply
+            if request_id == 2 and expected_error:
+                assert reply.get("error", {}).get("code") == expected_error, reply
+                return
+            assert "result" in reply, reply
     return reply["result"]
+
+
+def shell_status(runtime, timeout):
+    return shell_request(runtime, timeout, "status", {})
 
 
 def running(process):
@@ -386,7 +394,7 @@ def add_scaled_output(sway, timeout):
     return output
 
 
-def interact_scaled(sway, output, pointer, keyboard, fake, expect, timeout):
+def interact_scaled(sway, output, pointer, keyboard, fake, runtime, expect, timeout):
     rects = sway.outputs()
     sizes = {OUTPUT: ([1280, 40], [1280, 40]), output: ([800, 40], [1200, 60])}
 
@@ -409,10 +417,40 @@ def interact_scaled(sway, output, pointer, keyboard, fake, expect, timeout):
     first_action = {"Action": {"FocusWorkspace": {"reference": {"Id": 1}}}}
     wait_for(lambda _: fake.received_actions(), "workspace click on the scaled bar", timeout)
     assert fake.received_actions() == [first_action], fake.received_actions()
+    status = shell_status(runtime, timeout)
+    assert all(item["bar_keyboard"] == "none" for item in outputs(status).values()), status
+    default_output = status["output_details"][0]["name"]
+
+    def wait_keyboard(name, mode, limit=timeout):
+        expect(lambda item: outputs(item)[name]["bar_keyboard"] == mode, f"{name} bar keyboard {mode}", limit)
+
+    for params in ({"output": 1}, {"output": ""}, {"output": "x" * 256},
+                   {"output": "\0"}, {"output": output, "extra": True}):
+        shell_request(runtime, timeout, "bar.focus", params, expected_error="JGT-IPC-002")
+    shell_request(runtime, timeout, "bar.focus", {"output": "missing-output"}, expected_error="JGT-IPC-006")
+    assert shell_request(runtime, timeout, "bar.focus", {"output": output}) == {"output": output}
+    wait_keyboard(output, "exclusive")
     keyboard.tap(15)  # KEY_TAB: the next workspace pill should receive focus.
     keyboard.tap(28)  # KEY_ENTER: activate the focused pill.
     wait_for(lambda _: len(fake.received_actions()) >= 2, "keyboard activation on the scaled bar", timeout)
     assert fake.received_actions() == [first_action, *EXPECTED_ACTIONS], fake.received_actions()
+    wait_keyboard(output, "none")
+
+    assert shell_request(runtime, timeout, "bar.focus", {}) == {"output": default_output}
+    wait_keyboard(default_output, "exclusive")
+    keyboard.tap(1)  # KEY_ESC
+    wait_keyboard(default_output, "none", 3)
+
+    shell_request(runtime, timeout, "bar.focus", {"output": OUTPUT})
+    wait_keyboard(OUTPUT, "exclusive")
+    pointer.click(rect["width"] // 2, 20, rect["width"], rect["height"])
+    wait_keyboard(OUTPUT, "none", 3)
+
+    start = time.monotonic()
+    shell_request(runtime, timeout, "bar.focus", {"output": output})
+    wait_keyboard(output, "exclusive")
+    wait_keyboard(output, "none", 12)
+    assert time.monotonic() - start >= 9.5, "bar keyboard timeout fired early"
 
 
 def resources(pid):
@@ -680,7 +718,7 @@ def run(args, runtime, wayland, log):
             replacement = stack.enter_context(closing(FakeNiri(OUTPUT, 1280, 720, ("test-reconnected",))))
             niri_loss_and_recovery(fake, replacement, path, expect)
         elif args.mode == "fractional":
-            interact_scaled(sway, workspace_output, pointer, keyboard, fake, expect, timeout)
+            interact_scaled(sway, workspace_output, pointer, keyboard, fake, runtime, expect, timeout)
             assert_settled_idle(expect)
         elif args.mode == "ledger-pressure":
             ledger_pressure(sway, large, log, expect)

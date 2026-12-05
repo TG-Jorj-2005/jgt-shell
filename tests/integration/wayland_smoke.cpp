@@ -65,6 +65,15 @@ int main() {
             return;
         }
         layer = std::move(*created);
+        const auto invalid = layer->setKeyboardMode(static_cast<KeyboardMode>(3));
+        const auto onDemand = layer->setKeyboardMode(KeyboardMode::OnDemand);
+        if (layer->commitPendingState() || invalid || invalid.error().code != ErrorCode::WAYLAND_004 ||
+            (caps.value->layerShell >= 4 ? !onDemand :
+                (onDemand || onDemand.error().code != ErrorCode::WAYLAND_003)) ||
+            !layer->setKeyboardMode(KeyboardMode::Exclusive)) {
+            stop("Layer keyboard mode validation failed");
+            return;
+        }
         auto sub = layer->state().subscribe([&](const auto& rev) {
             if (!rev.value || rev.value->closed) {
                 stop("Layer closed before the first frame");
@@ -91,6 +100,10 @@ int main() {
                 if (!layer->commitShm(*buffer, layer->current().generation) ||
                     !buffer->busy() || !buffer->writablePixels().empty()) {
                     stop("Could not submit the shm buffer or protect it while busy");
+                    return;
+                }
+                if (!layer->setKeyboardMode(KeyboardMode::None) || !layer->commitPendingState()) {
+                    stop("Could not release layer keyboard interactivity with the buffer retained");
                 }
             }
             if (rev.value->frames == 1) {
