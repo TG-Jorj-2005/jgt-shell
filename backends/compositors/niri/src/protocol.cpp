@@ -5,7 +5,7 @@
 #include <limits>
 #include <tuple>
 
-#include <nlohmann/json.hpp>
+#include <jgt/core/detail/bounded_json.hpp>
 
 namespace jgt::niri::protocol {
 namespace {
@@ -87,43 +87,8 @@ bool read(const Json& value, std::string_view key, T& out) {
 }
 
 Json parse(std::string_view line) {
-    // Limit structural nesting before building a JSON tree.
-    unsigned depth = 0;
-    bool quoted = false;
-    bool escaped = false;
-    for (const char c : line) {
-        if (c == '\0') {
-            return Json::value_t::discarded;
-        }
-        if (quoted) {
-            if (!escaped && c == '"') {
-                quoted = false;
-            }
-            escaped = !escaped && c == '\\';
-        } else if (c == '"') {
-            quoted = true;
-        } else if (c == '[' || c == '{') {
-            if (++depth > 64) {
-                return Json::value_t::discarded;
-            }
-        } else if (c == ']' || c == '}') {
-            if (depth == 0) {
-                return Json::value_t::discarded;
-            }
-            --depth;
-        }
-    }
-    bool seenRootKey = false;
-    bool repeatedRootKey = false;
-    const auto countRootKeys = [&](int level, Json::parse_event_t event, Json&) {
-        if (level == 1 && event == Json::parse_event_t::key) {
-            repeatedRootKey = seenRootKey;
-            seenRootKey = true;
-        }
-        return true;
-    };
-    auto value = Json::parse(line, countRootKeys, false);
-    return repeatedRootKey ? Json(Json::value_t::discarded) : std::move(value);
+    auto value = core::detail::BoundedJson::parse(line, 64);
+    return value ? std::move(*value) : Json(Json::value_t::discarded);
 }
 
 bool workspace(const Json& value, WorkspaceInfo& item) {

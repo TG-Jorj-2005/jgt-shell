@@ -270,8 +270,18 @@ def hotplug_cycles(sway, process, expect, sanitized):
     baseline = resources(process.pid)
     for _ in range(20):
         hotplug(sway, expect)
-    time.sleep(0.25)
-    final = resources(process.pid)
+    # A removed output's buffers can still be resident for a moment after unplug: a 200-cycle
+    # probe showed RSS alternating between baseline and about +10 MiB and always returning to
+    # baseline. Sample until the process settles (up to 3 s), so a single sample taken during
+    # that release cannot fail the test. Persistent growth (a leak) still fails.
+    deadline = time.monotonic() + 3
+    while True:
+        time.sleep(0.25)
+        final = resources(process.pid)
+        settled = abs(final[0] - baseline[0]) <= 1 and abs(final[1] - baseline[1]) <= 1 and (
+            sanitized or final[2] - baseline[2] < 2048)
+        if settled or time.monotonic() >= deadline:
+            break
     print(f"20 hotplug cycles, baseline -> final (FDs, threads, RSS KiB): {baseline} -> {final}")
     assert abs(final[0] - baseline[0]) <= 1, "file descriptor count did not return to baseline"
     assert abs(final[1] - baseline[1]) <= 1, "thread count did not return to baseline"
@@ -341,6 +351,14 @@ def run(args, runtime, wayland, log):
                __EGL_VENDOR_LIBRARY_FILENAMES=vendor)
     for name in ("NIRI_SOCKET", "NOTIFY_SOCKET", "WAYLAND_SOCKET"):
         env.pop(name, None)
+    if not args.sanitized:
+        # glibc's dynamic mmap threshold moves the ~3.5 MiB llvmpipe buffers of a hot-plugged
+        # output between mmap and the brk heap, so RSS alternated between baseline and +10 MiB
+        # across cycles (probe of 200 cycles, 2026-12-05). A fixed threshold removes that
+        # allocator noise; 800 cycles then plateaued at +2.4 MiB with no linear growth. The leak
+        # assertion below is unchanged.
+        env["GLIBC_TUNABLES"] = ":".join(filter(None, (env.get("GLIBC_TUNABLES"),
+                                                         "glibc.malloc.mmap_threshold=1048576")))
     if args.sanitized:
         for name in ("ASAN_OPTIONS", "UBSAN_OPTIONS"):
             env[name] = ":".join(filter(None, (env.get(name), "halt_on_error=1")))

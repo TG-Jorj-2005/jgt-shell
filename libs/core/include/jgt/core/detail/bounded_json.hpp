@@ -14,6 +14,10 @@ class BoundedJson final : public nlohmann::json_sax<nlohmann::json> {
     using Json = nlohmann::json;
 public:
     static std::optional<Json> parse(std::string_view input, std::size_t depth) {
+        // The JSON lexer treats a raw NUL as end-of-input, even in a sized buffer.
+        if (input.find('\0') != input.npos) {
+            return std::nullopt;
+        }
         BoundedJson reader(depth);
         if (!Json::sax_parse(input.begin(), input.end(), &reader)) {
             return std::nullopt;

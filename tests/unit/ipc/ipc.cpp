@@ -4,12 +4,14 @@
 #include <cstring>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include <sys/socket.h>
 #include <sys/un.h>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <jgt/ipc/ipc.hpp>
 #include <jgt/os/event_loop.hpp>
 #include <jgt/os/unique_fd.hpp>
@@ -22,6 +24,9 @@ using namespace std::chrono_literals;
 using jgt::ErrorCode;
 using jgt::ipc::Json;
 using jgt::os::UniqueFd;
+
+static_assert(!std::is_copy_constructible_v<jgt::ipc::Server>);
+static_assert(!std::is_copy_assignable_v<jgt::ipc::Server>);
 
 constexpr std::string_view hello = R"({"id":1,"method":"hello","params":{"min":1,"max":1}})";
 
@@ -42,7 +47,7 @@ void sendBytes(int fd, std::string_view bytes) {
 }
 
 struct Fixture {
-    explicit Fixture(jgt::ipc::Timeouts timeouts = {}) {
+    explicit Fixture(jgt::ipc::Timeouts timeouts = {}, bool startServer = true) {
         runtime.set(temp.path);
         auto resolved = jgt::os::XdgPaths::fromEnvironment();
         REQUIRE(resolved);
@@ -50,24 +55,36 @@ struct Fixture {
         auto created = jgt::os::EventLoop::create();
         REQUIRE(created);
         loop = std::move(*created);
-        auto started = jgt::ipc::Server::start(*loop, paths,
-            {{"status", {jgt::ipc::MethodClass::Query, [](const Json&) -> jgt::Result<Json> {
+        if (startServer) {
+            start({{"status", {jgt::ipc::MethodClass::Query, [](const Json&) -> jgt::Result<Json> {
                 return Json{{"ready", true}};
-            }}}}, {}, [this](ErrorCode code) { rejections.push_back(code); }, timeouts);
+            }}}}, timeouts);
+        }
+    }
+
+    void start(jgt::ipc::Methods methods, jgt::ipc::Timeouts timeouts = {},
+               jgt::ipc::ActionPolicy policy = {}) {
+        auto started = jgt::ipc::Server::start(*loop, paths, std::move(methods),
+            std::move(policy), [this](ErrorCode code) { rejections.push_back(code); }, timeouts);
         if (!started) {
             FAIL(started.error().message << " (errno " << started.error().systemError.value_or(0) << ')');
         }
         server = std::move(*started);
     }
 
+    sockaddr_un address() const {
+        const auto path = (paths.path(jgt::os::XdgDir::Runtime) / "ipc.sock").native();
+        sockaddr_un socket{};
+        socket.sun_family = AF_UNIX;
+        REQUIRE(path.size() < sizeof(socket.sun_path));
+        std::memcpy(socket.sun_path, path.c_str(), path.size() + 1);
+        return socket;
+    }
+
     UniqueFd connect() const {
         UniqueFd fd(::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
         REQUIRE(fd);
-        const auto path = (paths.path(jgt::os::XdgDir::Runtime) / "ipc.sock").native();
-        sockaddr_un address{};
-        address.sun_family = AF_UNIX;
-        REQUIRE(path.size() < sizeof(address.sun_path));
-        std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+        const auto address = this->address();
         REQUIRE(::connect(fd.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
         return fd;
     }
@@ -159,6 +176,113 @@ TEST_CASE("IPC rejects incompatible hello versions", "[unit][ipc]") {
     checkClosed(client.get());
 }
 
+TEST_CASE("IPC negotiates hello against the full unsigned version range", "[unit][ipc]") {
+    Fixture fixture;
+    const auto client = fixture.connect();
+    sendBytes(client.get(), frame(R"({"id":1,"method":"hello","params":{"min":1,"max":18446744073709551615}})"));
+    fixture.runUntilReadable(client.get());
+    CHECK(readReply(client.get()).at("result").at("version") == 1);
+}
+
+TEST_CASE("IPC shutdown leaves a replacement runtime directory untouched", "[unit][ipc]") {
+    Fixture fixture;
+    namespace fs = std::filesystem;
+    const auto directory = fixture.paths.path(jgt::os::XdgDir::Runtime);
+    CHECK(fs::status(directory / "ipc.sock").permissions() ==
+          (fs::perms::owner_read | fs::perms::owner_write));
+    const auto moved = fixture.temp.path / "moved";
+    fs::rename(directory, moved);
+    REQUIRE(fs::create_directory(directory));
+    fs::create_symlink(moved / "ipc.sock", directory / "ipc.sock");
+
+    fixture.server.reset();
+    CHECK_FALSE(fs::exists(moved / "ipc.sock"));
+    CHECK(fs::is_symlink(directory / "ipc.sock"));
+}
+
+TEST_CASE("IPC startup refuses a preexisting symlink at the socket path", "[unit][ipc]") {
+    Fixture fixture({}, false);
+    namespace fs = std::filesystem;
+    REQUIRE(fixture.paths.ensureDir(jgt::os::XdgDir::Runtime));
+    const auto endpoint = fixture.paths.path(jgt::os::XdgDir::Runtime) / "ipc.sock";
+    fs::create_symlink(fixture.temp.path, endpoint);
+    const auto permissions = fs::status(fixture.temp.path).permissions();
+    const auto started = jgt::ipc::Server::start(*fixture.loop, fixture.paths, {});
+    REQUIRE_FALSE(started);
+    CHECK(started.error().code == ErrorCode::SEC_001);
+    CHECK(fs::is_symlink(endpoint));
+    CHECK(fs::status(fixture.temp.path).permissions() == permissions);
+}
+
+TEST_CASE("IPC client rejects ambiguous reply envelopes", "[unit][ipc]") {
+    const auto reply = GENERATE(
+        R"({"id":1.0,"result":{"version":1,"protocol":"jgt.ipc.v1"}})",
+        R"({"id":1,"error":{"code":"JGT-IPC-002"},"result":{}})");
+    Fixture fixture({}, false);
+    REQUIRE(fixture.paths.ensureDir(jgt::os::XdgDir::Runtime));
+    const auto address = fixture.address();
+    UniqueFd listener(::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+    REQUIRE(listener);
+    const auto bound = ::bind(listener.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+    const auto bindError = errno;
+    INFO("Unix socket bind errno " << bindError);
+    REQUIRE(bound == 0);
+    REQUIRE(::listen(listener.get(), 1) == 0);
+    UniqueFd peer;
+    const auto accepted = fixture.loop->watch(listener.get(), jgt::core::ReadyMask::Read, [&](auto) {
+        peer.reset(::accept4(listener.get(), nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK));
+        REQUIRE(peer);
+        sendBytes(peer.get(), frame(reply));
+    });
+    REQUIRE(accepted);
+    jgt::Result<Json> result;
+    std::jthread client([&] {
+        result = jgt::ipc::request(fixture.paths, "status", Json::object(), 250ms);
+        fixture.loop->stop();
+    });
+    REQUIRE(fixture.loop->run());
+    client.join();
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code == ErrorCode::IPC_004);
+}
+
+TEST_CASE("IPC handler can stop the server during dispatch", "[unit][ipc]") {
+    Fixture fixture({}, false);
+    unsigned calls = 0;
+    fixture.start({{"status", {jgt::ipc::MethodClass::Query, [&](const Json&) -> jgt::Result<Json> {
+        ++calls;
+        fixture.server.reset();
+        return Json::object();
+    }}}});
+    const auto client = fixture.connect();
+    sendBytes(client.get(), frame(hello) + frame(R"({"id":2,"method":"status","params":{}})"));
+    fixture.runUntilReadable(client.get());
+    CHECK(calls == 1);
+    CHECK_FALSE(fixture.server);
+    checkClosed(client.get());
+}
+
+TEST_CASE("IPC policy can stop the server without a late rejection callback", "[unit][ipc]") {
+    Fixture fixture({}, false);
+    unsigned policyCalls = 0;
+    unsigned handlerCalls = 0;
+    fixture.start({{"action", {jgt::ipc::MethodClass::Action, [&](const Json&) -> jgt::Result<Json> {
+        ++handlerCalls;
+        return Json::object();
+    }}}}, {}, [&](auto, auto, const auto&) {
+        ++policyCalls;
+        fixture.server.reset();
+        return false;
+    });
+    const auto client = fixture.connect();
+    sendBytes(client.get(), frame(hello) + frame(R"({"id":2,"method":"action","params":{}})"));
+    fixture.runUntilReadable(client.get());
+    CHECK(policyCalls == 1);
+    CHECK(handlerCalls == 0);
+    CHECK(fixture.rejections.empty());
+    checkClosed(client.get());
+}
+
 TEST_CASE("IPC accepts a same-UID client and dispatches its query", "[unit][ipc]") {
     Fixture fixture;
     jgt::Result<Json> result;
@@ -208,4 +332,15 @@ TEST_CASE("IPC rejects malformed JSON", "[unit][ipc]") {
     CHECK(readReply(client.get()).at("error").at("code") == "JGT-IPC-004");
     CHECK(fixture.rejections == std::vector{ErrorCode::IPC_004});
     checkClosed(client.get());
+}
+
+TEST_CASE("IPC rejects a JSON frame with a raw NUL", "[unit][ipc]") {
+    Fixture fixture;
+    const auto client = fixture.connect();
+    std::string payload(hello);
+    payload.append("\0tail", 5);
+    sendBytes(client.get(), frame(payload));
+    fixture.runUntilReadable(client.get());
+    CHECK(readReply(client.get()).at("error").at("code") == "JGT-IPC-004");
+    CHECK(fixture.rejections == std::vector{ErrorCode::IPC_004});
 }

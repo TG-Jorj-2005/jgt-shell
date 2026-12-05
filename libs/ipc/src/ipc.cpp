@@ -3,10 +3,11 @@
 #include <array>
 #include <cerrno>
 #include <climits>
-#include <span>
 #include <cstring>
 #include <deque>
+#include <fcntl.h>
 #include <poll.h>
+#include <span>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -24,6 +25,7 @@ constexpr std::size_t maxConnections = 16;
 constexpr std::size_t maxPending = 8;
 constexpr std::size_t headerBytes = 4;
 constexpr auto malformed = ErrorCode::IPC_004;
+constexpr auto socketName = "ipc.sock";
 
 Result<sockaddr_un> address(const os::XdgPaths& paths) {
     const auto& runtime = paths.path(os::XdgDir::Runtime);
@@ -32,12 +34,26 @@ Result<sockaddr_un> address(const os::XdgPaths& paths) {
     if (runtime.empty()) {
         return fail(ErrorCode::IPC_001, "Runtime directory is unavailable", ENOENT);
     }
-    const auto path = (runtime / "ipc.sock").native();
+    const auto path = (runtime / socketName).native();
     if (path.size() >= sizeof(addr.sun_path)) {
         return fail(ErrorCode::IPC_001, "IPC socket path is too long", ENAMETOOLONG);
     }
     std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
     return addr;
+}
+
+bool privateDirectory(int fd) {
+    struct stat status {};
+    return ::fstat(fd, &status) == 0 && status.st_uid == ::getuid() &&
+        (status.st_mode & 07777) == 0700;
+}
+
+bool sameFile(const struct stat& a, const struct stat& b) {
+    return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
+std::string descriptorPath(int fd) {
+    return "/proc/self/fd/" + std::to_string(fd);
 }
 
 bool sameUid(int fd) {
@@ -143,9 +159,11 @@ Result<Json> exchange(int fd, const Json& envelope, core::MonoTime deadline) {
     if (!parsed || !parsed->is_object()) {
         return fail(malformed, "IPC reply is malformed");
     }
-    if (auto error = parsed->find("error"); error != parsed->end() && error->is_object() &&
-        parsed->contains("id") && ((*parsed)["id"] == envelope["id"] ||
-                                  ((*parsed)["id"].is_null() && envelope["method"] == "hello"))) {
+    const auto id = parsed->find("id");
+    const bool matchingId = id != parsed->end() && unsignedInteger(*id) && *id == envelope["id"];
+    if (auto error = parsed->find("error"); error != parsed->end() && parsed->size() == 2 &&
+        error->is_object() && (matchingId ||
+            (id != parsed->end() && id->is_null() && envelope["method"] == "hello"))) {
         const auto code = error->find("code");
         if (code != error->end() && code->is_string()) {
             if (const auto event = errorCodeFromId(code->get_ref<const std::string&>())) {
@@ -158,8 +176,7 @@ Result<Json> exchange(int fd, const Json& envelope, core::MonoTime deadline) {
         }
         return fail(malformed, "IPC error reply is malformed");
     }
-    if (!parsed->contains("id") || (*parsed)["id"] != envelope["id"] ||
-        !parsed->contains("result") || parsed->size() != 2) {
+    if (!matchingId || !parsed->contains("result") || parsed->size() != 2) {
         return fail(malformed, "IPC reply does not match the request");
     }
     return std::move((*parsed)["result"]);
@@ -167,7 +184,7 @@ Result<Json> exchange(int fd, const Json& envelope, core::MonoTime deadline) {
 
 } // namespace
 
-struct Server::State {
+struct Server::State : std::enable_shared_from_this<State> {
     struct Peer {
         UniqueFd fd;
         core::WatchHandle watch;
@@ -193,9 +210,9 @@ struct Server::State {
         listenerWatch.cancel();
         peers.clear();
         struct stat status {};
-        if (bound && ::lstat(addr.sun_path, &status) == 0 &&
-            status.st_dev == device && status.st_ino == inode) {
-            ::unlink(addr.sun_path);
+        if (bound && ::fstatat(directory.get(), socketName, &status, AT_SYMLINK_NOFOLLOW) == 0 &&
+            sameFile(status, socketIdentity)) {
+            ::unlinkat(directory.get(), socketName, 0);
         }
     }
 
@@ -218,14 +235,18 @@ struct Server::State {
         if (peer.frameDeadline) {
             deadline = std::min(deadline, *peer.frameDeadline);
         }
-        auto timer = loop.at(deadline, [this, fd] {
-            auto& current = peers.at(fd);
+        auto timer = loop.at(deadline, [weak = weak_from_this(), fd] {
+            const auto self = weak.lock();
+            if (!self || self->stopping) {
+                return;
+            }
+            auto& current = self->peers.at(fd);
             const auto now = core::MonoClock::now();
             if (current.frameDeadline && now >= *current.frameDeadline) {
-                report(malformed);
-                peers.erase(fd);
-            } else if (now >= current.last + timeouts.idle || !arm(fd, current)) {
-                peers.erase(fd);
+                self->report(malformed);
+                self->peers.erase(fd);
+            } else if (now >= current.last + self->timeouts.idle || !self->arm(fd, current)) {
+                self->peers.erase(fd);
             }
         });
         if (!timer) {
@@ -236,7 +257,7 @@ struct Server::State {
     }
 
     void acceptPeers() {
-        for (std::size_t i = 0; i < maxConnections; ++i) {
+        for (std::size_t i = 0; i < maxConnections && !stopping; ++i) {
             UniqueFd accepted(::accept4(listener.get(), nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK));
             if (!accepted) {
                 return;
@@ -252,10 +273,14 @@ struct Server::State {
             const auto fd = accepted.get();
             auto& peer = peers.try_emplace(fd).first->second;
             peer.fd = std::move(accepted);
-            auto watch = loop.watch(fd, ReadyMask::Read, [this, fd](ReadyMask ready) {
-                auto found = peers.find(fd);
-                if (found != peers.end() && !service(fd, found->second, ready)) {
-                    peers.erase(found);
+            auto watch = loop.watch(fd, ReadyMask::Read, [weak = weak_from_this(), fd](ReadyMask ready) {
+                const auto self = weak.lock();
+                if (!self || self->stopping) {
+                    return;
+                }
+                auto found = self->peers.find(fd);
+                if (found != self->peers.end() && !self->service(fd, found->second, ready)) {
+                    self->peers.erase(found);
                 }
             });
             if (!watch || !arm(fd, peer)) {
@@ -304,11 +329,15 @@ struct Server::State {
                 return reject(peer, id, ErrorCode::IPC_003);
             }
             if (params.size() != 2 || !params.contains("min") || !params.contains("max") ||
-                !unsignedInteger(params["min"]) || !unsignedInteger(params["max"]) ||
-                params["min"] > params["max"]) {
+                !unsignedInteger(params["min"]) || !unsignedInteger(params["max"])) {
                 return reject(peer, id, malformed);
             }
-            if (params["min"] > 1 || params["max"] < 1) {
+            const auto min = params["min"].get<std::uint64_t>();
+            const auto max = params["max"].get<std::uint64_t>();
+            if (min > max) {
+                return reject(peer, id, malformed);
+            }
+            if (min > 1 || max < 1) {
                 return reject(peer, id, ErrorCode::IPC_003);
             }
             peer.negotiated = true;
@@ -319,11 +348,19 @@ struct Server::State {
             return reject(peer, id, malformed);
         }
         const auto classification = found->second.classification;
-        if (classification != MethodClass::Query && (!policy || !policy(method, classification, params))) {
+        const bool allowed = classification == MethodClass::Query ||
+            (policy && policy(method, classification, params));
+        if (stopping) {
+            return false;
+        }
+        if (!allowed) {
             report(ErrorCode::IPC_002);
             return enqueue(peer, wireError(id, ErrorCode::IPC_002));
         }
         auto result = found->second.handle(params);
+        if (stopping) {
+            return false;
+        }
         if (!result) {
             report(result.error().code);
             return enqueue(peer, wireError(id, result.error().code));
@@ -333,7 +370,7 @@ struct Server::State {
 
     bool readFrames(Peer& peer) {
         // Bound each callback to at most one pipeline of requests.
-        for (std::size_t frames = 0; frames <= maxPending && !peer.closing;) {
+        for (std::size_t frames = 0; frames <= maxPending && !peer.closing && !stopping;) {
             const bool readingHeader = peer.headerUsed < headerBytes;
             auto remaining = readingHeader ? std::span<char>(peer.header).subspan(peer.headerUsed)
                                            : std::span<char>(peer.body).subspan(peer.bodyUsed);
@@ -378,7 +415,7 @@ struct Server::State {
                 }
             }
         }
-        return true;
+        return !stopping;
     }
 
     bool flush(Peer& peer) {
@@ -434,18 +471,18 @@ struct Server::State {
     ActionPolicy policy;
     RejectionSink rejected;
     Timeouts timeouts;
-    sockaddr_un addr{};
+    UniqueFd directory;
     std::optional<os::FileLock> lock;
     UniqueFd listener;
     core::WatchHandle listenerWatch;
     std::map<int, Peer> peers;
-    dev_t device = 0;
-    ino_t inode = 0;
+    struct stat socketIdentity {};
     bool bound = false;
+    bool stopping = false;
 };
 
-Server::Server(std::unique_ptr<State> state) : state_(std::move(state)) {}
-Server::~Server() = default;
+Server::Server(std::shared_ptr<State> state) : state_(std::move(state)) {}
+Server::~Server() { state_->stopping = true; }
 
 Result<std::unique_ptr<Server>> Server::start(core::EventLoop& loop, const os::XdgPaths& paths,
                                              Methods methods, ActionPolicy policy,
@@ -457,44 +494,73 @@ Result<std::unique_ptr<Server>> Server::start(core::EventLoop& loop, const os::X
     if (!addr) {
         return std::unexpected(addr.error());
     }
-    auto state = std::make_unique<State>(loop, std::move(methods), std::move(policy),
+    auto state = std::make_shared<State>(loop, std::move(methods), std::move(policy),
                                          std::move(rejected), timeouts);
-    state->addr = *addr;
-    auto lock = os::FileLock::acquire(paths.path(os::XdgDir::Runtime), false);
+    // Pin both directories before locking or touching the endpoint.
+    constexpr int dirFlags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW;
+    const auto& runtime = paths.path(os::XdgDir::Runtime);
+    UniqueFd root(::open(runtime.parent_path().c_str(), dirFlags));
+    if (!root || !privateDirectory(root.get())) {
+        return fail(ErrorCode::SEC_001, "IPC runtime root is unsafe");
+    }
+    state->directory.reset(::openat(root.get(), runtime.filename().c_str(), dirFlags));
+    const auto dir = state->directory.get();
+    if (!state->directory || !privateDirectory(dir)) {
+        return fail(ErrorCode::SEC_001, "IPC runtime directory is unsafe");
+    }
+    auto lock = os::FileLock::acquireAt(dir, false);
     if (!lock) {
         return std::unexpected(lock.error());
     }
     state->lock.emplace(std::move(*lock));
-    const auto* socketAddress = reinterpret_cast<const sockaddr*>(&state->addr);
+    const auto anchoredPath = descriptorPath(dir) + "/" + socketName;
+    std::memset(addr->sun_path, 0, sizeof(addr->sun_path));
+    std::memcpy(addr->sun_path, anchoredPath.c_str(), anchoredPath.size() + 1);
+    const auto* socketAddress = reinterpret_cast<const sockaddr*>(&*addr);
     struct stat status {};
-    if (::lstat(addr->sun_path, &status) == 0) {
+    if (::fstatat(dir, socketName, &status, AT_SYMLINK_NOFOLLOW) == 0) {
         if (!S_ISSOCK(status.st_mode) || status.st_uid != ::getuid() ||
-            (status.st_mode & 0777) != 0600) {
+            (status.st_mode & 07777) != 0600) {
             return fail(ErrorCode::SEC_001, "IPC socket path is unsafe");
         }
         UniqueFd probe(::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
         if (!probe || ::connect(probe.get(), socketAddress, sizeof(*addr)) == 0 ||
-            errno != ECONNREFUSED || ::unlink(addr->sun_path) < 0) {
+            errno != ECONNREFUSED) {
             return fail(ErrorCode::IPC_001, "IPC socket is already in use");
+        }
+        struct stat stale {};
+        if (::fstatat(dir, socketName, &stale, AT_SYMLINK_NOFOLLOW) != 0 ||
+            !sameFile(stale, status) || ::unlinkat(dir, socketName, 0) != 0) {
+            return fail(ErrorCode::IPC_001, "Could not remove stale IPC socket");
         }
     } else if (errno != ENOENT) {
         return fail(ErrorCode::IPC_001, "Could not inspect IPC socket path", errno);
     }
     state->listener.reset(::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
-    if (!state->listener || ::bind(state->listener.get(), socketAddress, sizeof(*addr)) != 0 ||
-        ::lstat(addr->sun_path, &status) != 0) {
+    if (!state->listener || ::bind(state->listener.get(), socketAddress, sizeof(*addr)) != 0) {
         return fail(ErrorCode::IPC_001, "Could not bind IPC socket", errno);
     }
-    state->device = status.st_dev;
-    state->inode = status.st_ino;
+    // O_PATH pins the socket inode. Changing its mode must never follow a
+    // symlink substituted for the socket name.
+    UniqueFd endpoint(::openat(dir, socketName, O_PATH | O_NOFOLLOW | O_CLOEXEC));
+    if (!endpoint || ::fstat(endpoint.get(), &state->socketIdentity) != 0 ||
+        !S_ISSOCK(state->socketIdentity.st_mode) || state->socketIdentity.st_uid != ::getuid()) {
+        return fail(ErrorCode::SEC_001, "New IPC socket path is unsafe");
+    }
     state->bound = true;
-    if (::chmod(addr->sun_path, 0600) != 0 || ::listen(state->listener.get(), 32) != 0) {
+    if (::chmod(descriptorPath(endpoint.get()).c_str(), 0600) != 0 ||
+        ::listen(state->listener.get(), 32) != 0) {
         return fail(ErrorCode::IPC_001, "Could not secure or listen on IPC socket", errno);
     }
+    if (::fstatat(dir, socketName, &status, AT_SYMLINK_NOFOLLOW) != 0 ||
+        !sameFile(status, state->socketIdentity)) {
+        return fail(ErrorCode::SEC_001, "New IPC socket path changed");
+    }
     auto watch = loop.watch(state->listener.get(), ReadyMask::Read,
-                            [ptr = state.get()](ReadyMask ready) {
-                                if (core::hasReady(ready, ReadyMask::Read)) {
-                                    ptr->acceptPeers();
+                            [weak = std::weak_ptr<State>(state)](ReadyMask ready) {
+                                if (auto self = weak.lock(); self && !self->stopping &&
+                                    core::hasReady(ready, ReadyMask::Read)) {
+                                    self->acceptPeers();
                                 }
                             });
     if (!watch) {

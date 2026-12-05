@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <thread>
 #include <sys/socket.h>
 #include <sys/un.h>
 
@@ -416,6 +417,80 @@ TEST_CASE("niri adapter re-arms a suspended retry schedule", "[integration]") {
     CHECK(manualAttempt == manual);
     CHECK(f.fake.subscriptions == (manual ? 0 : 1));
     CHECK_FALSE(f.adapter->status().snapshot().value->retriesSuspended);
+}
+
+TEST_CASE("niri adapter recovers when the socket directory is replaced after retries stop", "[integration]") {
+    Fixture f;
+    f.requireBind();
+    f.fake.closeSocket();
+    auto options = f.options();
+    options.retryWindow = 30ms;
+    f.start(std::move(options));
+    bool replaced = false;
+    int bindError = 0;
+    const auto subscription = f.adapter->status().subscribe([&](const auto& rev) {
+        if (rev.value->retriesSuspended && !replaced) {
+            replaced = true;
+            f.after(10ms, [&] {
+                namespace fs = std::filesystem;
+                const auto directory = f.fake.path.parent_path();
+                auto moved = directory;
+                moved += "-moved";
+                fs::rename(directory, moved);
+                REQUIRE(fs::remove(moved));
+                REQUIRE(fs::create_directory(directory));
+                bindError = f.fake.bindSocket();
+            });
+        } else if (rev.value->link == CompositorLink::Ready) {
+            f.loop->stop();
+        }
+    });
+    REQUIRE(subscription);
+    f.run();
+    CHECK(replaced);
+    CHECK(bindError == 0);
+    CHECK(f.fake.subscriptions == 1);
+}
+
+TEST_CASE("niri adapter rejects a subscription reply dispatched after its deadline", "[integration]") {
+    Fixture f;
+    f.requireBind();
+    bool replyQueued = false;
+    bool delayed = false;
+    bool expired = false;
+    auto options = f.options();
+    f.fake.onStream = [&](int fd) {
+        f.fake.initial(fd);
+        replyQueued = true;
+    };
+    const auto timeout = options.requestTimeout;
+    f.start(std::move(options));
+    const auto subscription = f.adapter->status().subscribe([&](const auto& rev) {
+        if (rev.value->lastError == ErrorCode::NIRI_001 ||
+            rev.value->link == CompositorLink::Ready) {
+            expired = rev.value->lastError == ErrorCode::NIRI_001;
+            f.loop->stop();
+        }
+    });
+    REQUIRE(subscription);
+    auto unused = f.loop->reserveControl([] {});
+    REQUIRE(unused);
+    f.after(3s, [&] { f.loop->stop(); });
+    REQUIRE(f.loop->run({
+        unused->watch, []() -> Result<void> { return {}; },
+        [&](ReadyMask) -> Result<void> {
+            if (replyQueued && !delayed) {
+                delayed = true;
+                // The socket is already ready in this epoll batch. Its timer
+                // becomes ready before the loop dispatches the batch.
+                std::this_thread::sleep_for(timeout);
+            }
+            return {};
+        }
+    }));
+    CHECK(delayed);
+    CHECK(expired);
+    CHECK(f.adapter->state().snapshot().availability == Availability::Unavailable);
 }
 
 TEST_CASE("niri adapter refreshes outputs and discards replies from old topology", "[integration]") {

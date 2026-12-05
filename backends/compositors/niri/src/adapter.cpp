@@ -117,7 +117,12 @@ class Session final : public std::enable_shared_from_this<Session> {
 public:
     Session(core::EventLoop& loop, NiriOptions options, sockaddr_un address, socklen_t addressLength)
         : loop_(loop), options_(std::move(options)), address_(address), addressLength_(addressLength),
-          socketName_(options_.socketPath.filename().native()) {}
+          socketDirectory_(options_.socketPath.parent_path()),
+          socketName_(options_.socketPath.filename().native()) {
+        if (socketDirectory_.empty()) {
+            socketDirectory_ = ".";
+        }
+    }
 
     core::Publisher<CompositorSnapshot> snapshots;
     core::Publisher<CompositorStatus> statuses;
@@ -215,6 +220,11 @@ private:
 
     void connectStream() {
         retryTimer_.cancel();
+        subscriptionDeadline_ = core::deadlineAfter(options_.requestTimeout);
+        if (retrySince_) {
+            subscriptionDeadline_ = std::min(subscriptionDeadline_,
+                core::deadlineAfter(options_.retryWindow, *retrySince_));
+        }
         armDirectory();
         status_.link = status_.consecutiveFailures == 0 ? CompositorLink::Connecting : status_.link;
         stream_.emplace(options_.maxEventLine, "\"EventStream\"\n");
@@ -233,11 +243,7 @@ private:
             return;
         }
         stream_->watch = std::move(*watch);
-        auto deadline = core::deadlineAfter(options_.requestTimeout);
-        if (retrySince_) {
-            deadline = std::min(deadline, core::deadlineAfter(options_.retryWindow, *retrySince_));
-        }
-        auto timer = loop_.at(deadline, weakCallback([](Session& self) {
+        auto timer = loop_.at(subscriptionDeadline_, weakCallback([](Session& self) {
             self.disconnect(transport("niri subscription deadline elapsed"));
         }));
         if (!timer) {
@@ -248,6 +254,10 @@ private:
     }
 
     void onStream(ReadyMask ready) {
+        if (!subscribed_ && core::monoNow() >= subscriptionDeadline_) {
+            disconnect(transport("niri subscription deadline elapsed"));
+            return;
+        }
         if (!stream_->submitted()) {
             auto result = sendRequest(loop_, *stream_);
             if (result && !stream_->connecting && !model_) {
@@ -275,8 +285,14 @@ private:
         bool changed = false;
         const auto result = readChannel(*stream_, ready, [&](std::string_view line) -> Result<void> {
             if (!subscribed_) {
+                if (core::monoNow() >= subscriptionDeadline_) {
+                    return std::unexpected(transport("niri subscription deadline elapsed"));
+                }
                 auto reply = protocol::parseHandled(line);
                 if (reply) {
+                    if (core::monoNow() >= subscriptionDeadline_) {
+                        return std::unexpected(transport("niri subscription deadline elapsed"));
+                    }
                     subscribed_ = true;
                     stream_->timer.cancel();
                 }
@@ -428,12 +444,24 @@ private:
         if (directoryWatch_) {
             return;
         }
-        auto parent = options_.socketPath.parent_path();
-        if (parent.empty()) {
-            parent = ".";
-        }
         os::UniqueFd fd(::inotify_init1(IN_NONBLOCK | IN_CLOEXEC));
-        if (!fd || ::inotify_add_watch(fd.get(), parent.c_str(), IN_CREATE | IN_MOVED_TO | IN_ONLYDIR) < 0) {
+        if (!fd) {
+            return;
+        }
+        constexpr auto appearance = IN_CREATE | IN_MOVED_TO | IN_ONLYDIR;
+        // Watch the parent first so a replacement directory cannot appear
+        // between a failed child watch and the parent registration.
+        parentWatchId_ = -1;
+        if (socketDirectory_.has_filename() && socketDirectory_ != ".") {
+            auto parent = socketDirectory_.parent_path();
+            if (parent.empty()) {
+                parent = ".";
+            }
+            parentWatchId_ = ::inotify_add_watch(fd.get(), parent.c_str(), appearance);
+        }
+        socketWatchId_ = ::inotify_add_watch(fd.get(), socketDirectory_.c_str(),
+                                            appearance | IN_MOVE_SELF | IN_DELETE_SELF | IN_MASK_ADD);
+        if (socketWatchId_ < 0 && parentWatchId_ < 0) {
             return;
         }
         auto watch = loop_.watch(fd.get(), ReadyMask::Read,
@@ -455,16 +483,24 @@ private:
             if (event.len > end - i) {
                 break;
             }
-            if ((event.mask & IN_IGNORED) != 0) {
+            const auto* name = bytes.data() + i;
+            const std::string_view filename(name, ::strnlen(name, event.len));
+            const bool appeared = (event.mask & (IN_CREATE | IN_MOVED_TO)) != 0;
+            if ((event.mask & IN_Q_OVERFLOW) != 0 ||
+                (event.wd == socketWatchId_ &&
+                 (event.mask & (IN_IGNORED | IN_MOVE_SELF | IN_DELETE_SELF)) != 0) ||
+                (event.wd == parentWatchId_ && appeared && filename == socketDirectory_.filename().native())) {
                 directoryWatch_.cancel();
                 directoryFd_.reset();
-                break;
-            }
-            if ((event.mask & (IN_CREATE | IN_MOVED_TO)) != 0 && event.len != 0) {
-                const auto* name = bytes.data() + i;
-                if (std::string_view(name, ::strnlen(name, event.len)) == socketName_) {
+                armDirectory();
+                std::error_code error;
+                if (std::filesystem::is_socket(options_.socketPath, error)) {
                     rearm();
                 }
+                return;
+            }
+            if (event.wd == socketWatchId_ && appeared && filename == socketName_) {
+                rearm();
             }
             i += event.len;
         }
@@ -613,7 +649,9 @@ private:
     NiriOptions options_;
     sockaddr_un address_;
     socklen_t addressLength_;
+    std::filesystem::path socketDirectory_;
     std::string socketName_;
+    core::MonoTime subscriptionDeadline_;
     std::optional<Channel> stream_;
     std::optional<protocol::Model> model_;
     std::map<std::uint64_t, Request> requests_;
@@ -623,6 +661,8 @@ private:
     CompositorStatus status_;
     os::UniqueFd directoryFd_;
     core::WatchHandle directoryWatch_;
+    int socketWatchId_ = -1;
+    int parentWatchId_ = -1;
     core::TimerHandle retryTimer_;
     std::optional<core::MonoTime> retrySince_;
     core::MonoDuration backoff_{};

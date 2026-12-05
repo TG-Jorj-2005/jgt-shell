@@ -99,6 +99,52 @@ TEST_CASE("Backup rotation retains the five newest committed snapshots", "[unit]
     CHECK(readFileBounded(temp.path / "last-known-good", 64) == "preserve");
 }
 
+TEST_CASE("A failed config publish preserves the existing backup history", "[unit]") {
+    TempDirectory temp;
+    for (int revision = 1; revision <= 5; ++revision) {
+        REQUIRE(rotateBackups(temp.path, std::to_string(revision)));
+    }
+    const auto blocked = temp.path / "directory";
+    REQUIRE(fs::create_directory(blocked));
+    const auto result = rotateBackups(temp.path, "uncommitted",
+                                      [&] { return atomicWrite(blocked, "replacement"); });
+    REQUIRE_FALSE(result);
+    CHECK(result.error().outcome == ErrorOutcome::NotApplied);
+    for (int revision = 1; revision <= 5; ++revision) {
+        CHECK(readFileBounded(temp.path / ("backup-" + std::to_string(revision)), 64) ==
+              std::to_string(revision));
+    }
+    CHECK_FALSE(fs::exists(temp.path / "backup-6"));
+}
+
+TEST_CASE("Storage mutations reject a directory writable by other users", "[unit]") {
+    TempDirectory temp;
+    REQUIRE(::chmod(temp.path.c_str(), 0777) == 0);
+    CHECK_FALSE(FileLock::acquire(temp.path, false));
+    CHECK_FALSE(atomicWrite(temp.path / "new", "contents"));
+    CHECK(fs::is_empty(temp.path));
+}
+
+TEST_CASE("Invalid archives preserve existing files and symlinks", "[unit]") {
+    TempDirectory temp;
+    const auto source = temp.path / "config.json";
+    const auto existing = temp.path / "config.json.invalid-existing";
+    const auto symlink = temp.path / "config.json.invalid-symlink";
+    REQUIRE(atomicWrite(source, "source"));
+    REQUIRE(archiveFile(source, existing.filename().native(), "first archive"));
+    fs::create_symlink(existing, symlink);
+    for (const auto& destination : {existing, symlink}) {
+        const auto copied = archiveFile(source, destination.filename().native());
+        REQUIRE_FALSE(copied);
+        CHECK(copied.error().systemError == EEXIST);
+        const auto saved = archiveFile(source, destination.filename().native(), "second archive");
+        REQUIRE_FALSE(saved);
+        CHECK(saved.error().systemError == EEXIST);
+    }
+    CHECK(fs::is_symlink(symlink));
+    CHECK(readFileBounded(existing, 64) == "first archive");
+}
+
 TEST_CASE("Bounded reads preserve binary data and reject oversized or special files", "[unit]") {
     TempDirectory temp;
     const auto path = temp.path / "data";

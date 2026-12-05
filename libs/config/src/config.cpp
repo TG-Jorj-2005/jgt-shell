@@ -219,22 +219,22 @@ Result<void> preserveInvalid(const fs::path& path, const Result<std::string>& by
     archived += ".invalid-" + std::string(stamp) + "-" +
         std::to_string(duration_cast<nanoseconds>(now.time_since_epoch()).count());
     if (bytes) {
-        return os::atomicWrite(archived, *bytes);
+        return os::archiveFile(path, archived.filename().native(), *bytes);
     }
-    // Preserve oversized regular files without reading them into memory.
-    struct stat status {};
-    if (::lstat(path.c_str(), &status) != 0 || !S_ISREG(status.st_mode) ||
-        status.st_uid != ::geteuid()) {
-        return fail(ErrorCode::CONFIG_002, "Could not safely preserve invalid configuration");
+    return os::archiveFile(path, archived.filename().native());
+}
+
+Result<std::string> readLastKnownGood(const fs::path& state) {
+    constexpr int flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW;
+    os::UniqueFd directory(::open(state.c_str(), flags));
+    if (!directory) {
+        return fail(ErrorCode::CONFIG_002, "Could not open application state directory", errno);
     }
-    if (::link(path.c_str(), archived.c_str()) != 0) {
-        return fail(ErrorCode::CONFIG_002, "Could not preserve invalid configuration", errno);
+    os::UniqueFd backups(::openat(directory.get(), "backups", flags));
+    if (!backups) {
+        return fail(ErrorCode::CONFIG_002, "Could not open backup directory", errno);
     }
-    os::UniqueFd dir(::open(path.parent_path().c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW));
-    if (!dir || ::fsync(dir.get()) != 0) {
-        return fail(ErrorCode::CONFIG_002, "Could not sync invalid configuration archive", errno);
-    }
-    return {};
+    return os::readFileBoundedAt(backups.get(), lkgName, maxBytes);
 }
 
 } // namespace
@@ -336,10 +336,12 @@ Result<LoadedConfig> ConfigStore::read(bool preserve) const {
     }
     result.snapshot = {};
     if (!paths_.path(os::XdgDir::State).empty()) {
-        const auto fallback = validateFile(backupsPath() / lkgName);
-        if (fallback && fallback->valid()) {
-            result.snapshot = fallback->snapshot;
-            result.source = Source::LastKnownGood;
+        if (const auto fallback = readLastKnownGood(paths_.path(os::XdgDir::State)); fallback) {
+            auto validated = validate(*fallback);
+            if (validated.valid()) {
+                result.snapshot = std::move(validated.snapshot);
+                result.source = Source::LastKnownGood;
+            }
         }
     }
     return result;
@@ -395,11 +397,11 @@ Result<Revision> ConfigStore::commitLocked(std::string_view edit, Revision base,
         if (::mkdir(backupsPath().c_str(), 0700) != 0 && errno != EEXIST) {
             return fail(ErrorCode::CONFIG_002, "Could not create backup directory", errno);
         }
-        if (auto saved = os::rotateBackups(backupsPath(), *old); !saved) {
+        if (auto saved = os::rotateBackups(backupsPath(), *old,
+                [&] { return os::atomicWrite(path, edit); }); !saved) {
             return std::unexpected(saved.error());
         }
-    }
-    if (auto written = os::atomicWrite(path, edit); !written) {
+    } else if (auto written = os::atomicWrite(path, edit); !written) {
         return std::unexpected(written.error());
     }
     return Revision{*updated};
@@ -444,7 +446,7 @@ Result<void> ConfigStore::restoreLastKnownGood() const {
     if (!lock) {
         return std::unexpected(lock.error());
     }
-    const auto contents = os::readFileBounded(backupsPath() / lkgName, maxBytes);
+    const auto contents = readLastKnownGood(paths_.path(os::XdgDir::State));
     if (!contents) {
         return std::unexpected(contents.error());
     }

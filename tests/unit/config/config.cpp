@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 
 #include <catch2/catch_test_macros.hpp>
 #include <jgt/config/config.hpp>
@@ -77,6 +78,7 @@ TEST_CASE("Config defaults and typed settings", "[unit][config]") {
 TEST_CASE("Config rejects corrupt, oversized, deeply nested and unsupported inputs", "[unit][config]") {
     CHECK_FALSE(validate("{").valid());
     CHECK_FALSE(validate(R"({"schemaVersion":1,"schemaVersion":1})").valid());
+    CHECK_FALSE(validate(std::string(defaultJson).append("\0tail", 5)).valid());
     CHECK_FALSE(validate(std::string(maxBytes + 1, ' ')).valid());
     const std::string depth63 = R"({"schemaVersion":1,"nested":)" +
         std::string(63, '[') + "0" + std::string(63, ']') + "}";
@@ -134,6 +136,28 @@ TEST_CASE("Config preserves invalid originals and restores last-known-good", "[u
     CHECK(os::readFileBounded(active, maxBytes) == topBar);
 }
 
+TEST_CASE("Config recovery refuses a symlinked application state directory", "[unit][config]") {
+    Fixture fixture;
+    const auto paths = fixture.paths();
+    ConfigStore store(paths);
+    const auto revision = store.commit(topBar, {});
+    REQUIRE(revision);
+    REQUIRE(store.markLastKnownGood(*revision));
+    const auto directory = paths.path(os::XdgDir::State);
+    const auto redirected = fixture.temp.path / "redirected";
+    fs::rename(directory, redirected);
+    fs::create_directory_symlink(redirected, directory);
+
+    const auto active = paths.path(os::XdgDir::Config) / "config.json";
+    REQUIRE(os::atomicWrite(active, "invalid"));
+    const auto inspected = store.inspect();
+    REQUIRE(inspected);
+    CHECK(inspected->source == Source::Defaults);
+    REQUIRE(fs::remove(active));
+    CHECK_FALSE(store.restoreLastKnownGood());
+    CHECK_FALSE(fs::exists(active));
+}
+
 TEST_CASE("Config detects a stale base and keeps five backups", "[unit][config]") {
     Fixture fixture;
     const auto paths = fixture.paths();
@@ -176,6 +200,32 @@ TEST_CASE("Config preserves an oversized file through explicit recovery", "[unit
     for (const auto& entry : fs::directory_iterator(directory)) {
         if (entry.path().filename().string().starts_with("config.json.invalid-")) {
             REQUIRE(os::readFileBounded(entry.path(), maxBytes + 1) == bad);
+            return;
+        }
+    }
+    FAIL("No oversized original was preserved");
+}
+
+TEST_CASE("Config archives an oversized invalid original independently of subsequent edits", "[unit][config]") {
+    Fixture fixture;
+    const auto paths = fixture.paths();
+    const auto directory = paths.path(os::XdgDir::Config);
+    const auto active = directory / "config.json";
+    REQUIRE(paths.ensureDir(os::XdgDir::Config));
+    const auto original = std::string(maxBytes + 1, 'x');
+    REQUIRE(os::atomicWrite(active, original));
+    const auto loaded = ConfigStore(paths).load();
+    REQUIRE(loaded);
+    REQUIRE_FALSE(loaded->valid());
+    REQUIRE(loaded->issues.size() == 1);
+    {
+        std::ofstream editor(active, std::ios::trunc);
+        editor << defaultJson;
+        REQUIRE(editor.good());
+    }
+    for (const auto& entry : fs::directory_iterator(directory)) {
+        if (entry.path().filename().string().starts_with("config.json.invalid-")) {
+            CHECK(os::readFileBounded(entry.path(), maxBytes + 1) == original);
             return;
         }
     }

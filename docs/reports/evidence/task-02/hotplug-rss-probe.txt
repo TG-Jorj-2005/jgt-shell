@@ -1,0 +1,23 @@
+Hotplug RSS probe, 2026-12-05. Headless sway, llvmpipe, 1280x720 outputs.
+Driver: tests/integration/shell_e2e.py lifecycle mode, patched to run N cycles and print
+resources every 25 or 100 cycles (fds, threads, VmRSS KiB, delta vs. baseline after one warm-up cycle).
+
+Default glibc malloc, debug build, 200 cycles:
+  cycle 25 rss 158092 delta -1536 | 50: 168332 +8704 | 75: 158092 -1536 | 100: 168332 +8704
+  125: 158092 -1536 | 150: 168332 +8704 | 175: 158092 -1536 | 200: 158092 -1536
+Default glibc malloc, release build, 200 cycles:
+  25: +0 | 50: +0 | 75: +0 | 100: +10240 | 125: +0 | 150: +0 | 175: +10240 | 200: +0
+  -> RSS alternates between baseline and about +10 MiB (3 x 1280x720 RGBA llvmpipe buffers);
+     fds and threads stay constant. The single-sample 20-cycle assertion failed intermittently
+     (4 of 24 runs).
+
+GLIBC_TUNABLES=glibc.malloc.mmap_threshold=1048576, debug, 200 cycles:
+  25: +0 | 50: +204 | 75: +0 | 100: +1028 | 125: +1436 | 150: +1028 | 175: +1232 | 200: +2056
+GLIBC_TUNABLES=glibc.malloc.mmap_threshold=1048576, release, 800 cycles:
+  100: +1028 | 200: +2260 | 300: +2056 | 400: +2056 | 500: +2468 | 600: +2468 | 700: +2468 | 800: +2468
+  -> the oscillation disappears, and growth plateaus at +2.4 MiB with no linear trend.
+     fds 17 and threads 7 throughout.
+
+Conclusion: allocator behaviour (glibc's dynamic mmap threshold), not a leak. The lifecycle test now
+pins the threshold for the shell process and keeps its 2 MiB assertion. After the change it passed
+30 of 30 runs (15 GCC, 15 Clang).

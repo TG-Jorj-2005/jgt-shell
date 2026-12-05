@@ -104,6 +104,7 @@ TEST_CASE("niri event model rejects malformed or inconsistent events", "[unit]")
     for (const auto event : {
         "{", "{}", "[]", R"({"Unknown":0,"Other":0})", R"({"Unknown":0,"Unknown":1})",
         R"({"WorkspacesChanged":{"workspaces":"bad"}})",
+        R"({"WorkspacesChanged":{"workspaces":"bad","workspaces":[]}})",
         R"({"WindowsChanged":{"windows":[null]}})",
         R"({"WorkspaceActivated":{"id":1,"focused":true}})",
         R"({"WindowClosed":{"id":-1}})",
@@ -146,6 +147,7 @@ TEST_CASE("niri parses replies without retaining rejection text or output serial
     CHECK_FALSE(parseHandled(R"({"Ok":"wrong"})"));
     CHECK(parseVersion(R"({"Ok":{"Version":"26.04"}})").value() == "26.04");
     CHECK_FALSE(parseVersion(R"({"Ok":{"Version":26}})"));
+    CHECK_FALSE(parseVersion(R"({"Ok":{"Version":26,"Version":"26.04"}})"));
     const auto outputs = parseOutputs(R"({"Ok":{"Outputs":{"DP-1":{
         "name":"DP-1","make":"A","model":"B","serial":"private-marker",
         "modes":[{"width":3840,"height":2160,"refresh_rate":59999,"is_preferred":true}],

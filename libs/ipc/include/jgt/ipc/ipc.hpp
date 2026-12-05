@@ -39,11 +39,13 @@ public:
                                                Methods methods, ActionPolicy policy = {},
                                                RejectionSink rejected = {}, Timeouts timeouts = {});
     ~Server();
+    Server(const Server&) = delete;
+    Server& operator=(const Server&) = delete;
 
 private:
     struct State;
-    explicit Server(std::unique_ptr<State> state);
-    std::unique_ptr<State> state_;
+    explicit Server(std::shared_ptr<State> state);
+    std::shared_ptr<State> state_;
 };
 
 // One timed connection, handshake and request. Socket absence/refusal is

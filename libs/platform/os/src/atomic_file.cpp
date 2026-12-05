@@ -4,12 +4,14 @@
 #include <cerrno>
 #include <charconv>
 #include <cstdint>
+#include <cstdio>
 #include <dirent.h>
 #include <fcntl.h>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <sys/file.h>
+#include <sys/sendfile.h>
 #include <sys/stat.h>
 
 #include <openssl/evp.h>
@@ -38,15 +40,30 @@ Result<UniqueFd> openDirectory(const fs::path& directory) {
     return fd;
 }
 
+Result<void> checkWritableDirectory(int fd) {
+    struct stat status {};
+    if (::fstat(fd, &status) != 0) {
+        return storageError("Could not inspect storage directory", errno);
+    }
+    if (!S_ISDIR(status.st_mode) || status.st_uid != ::geteuid() || (status.st_mode & 0022) != 0) {
+        return storageError("Storage directory ownership or permissions are unsafe");
+    }
+    return {};
+}
+
 struct FileLocation {
     UniqueFd directory;
     std::string name;
 };
 
+bool validStorageName(std::string_view name) {
+    return !name.empty() && name != "." && name != ".." && name != ".lock" &&
+        !name.starts_with(".jgt-tmp-") && name.find_first_of(std::string_view("/\0", 2)) == name.npos;
+}
+
 Result<FileLocation> locate(const fs::path& path) {
     auto name = path.filename().native();
-    if (name.empty() || name == "." || name == ".." || name == ".lock" ||
-        name.starts_with(".jgt-tmp-") || name.find('\0') != std::string::npos) {
+    if (!validStorageName(name)) {
         return storageError("Invalid storage filename");
     }
     auto directory = openDirectory(path.parent_path());
@@ -139,8 +156,8 @@ public:
         return storageError("Could not find an unused temporary filename", EEXIST);
     }
 
-    Result<void> replace(const char* target) {
-        if (::renameat(directory_, name_.data(), directory_, target) < 0) {
+    Result<void> replace(const char* target, unsigned flags = 0) {
+        if (::renameat2(directory_, name_.data(), directory_, target, flags) < 0) {
             return storageError("Could not replace storage file", errno);
         }
         pending_ = false;
@@ -153,7 +170,18 @@ private:
     bool pending_ = false;
 };
 
-Result<void> writeAt(int directory, const char* name, std::string_view contents) {
+Result<void> publish(PendingFile& pending, UniqueFd& file, const char* name, unsigned flags = 0) {
+    if (auto synced = sync(file.get(), "Could not sync temporary storage file", NotApplied);
+        !synced) {
+        return synced;
+    }
+    if (::close(file.release()) < 0) {
+        return storageError("Could not close temporary storage file", errno);
+    }
+    return pending.replace(name, flags);
+}
+
+Result<void> writeAt(int directory, const char* name, std::string_view contents, unsigned flags = 0) {
     PendingFile pending(directory);
     auto file = pending.create();
     if (!file) {
@@ -170,14 +198,7 @@ Result<void> writeAt(int directory, const char* name, std::string_view contents)
         }
         contents.remove_prefix(static_cast<std::size_t>(count));
     }
-    if (auto synced = sync(file->get(), "Could not sync temporary storage file", NotApplied);
-        !synced) {
-        return synced;
-    }
-    if (::close(file->release()) < 0) {
-        return storageError("Could not close temporary storage file", errno);
-    }
-    return pending.replace(name);
+    return publish(pending, *file, name, flags);
 }
 
 constexpr std::string_view backupPrefix = "backup-";
@@ -215,6 +236,9 @@ Result<FileLock> FileLock::acquire(const fs::path& directory, bool wait) {
 }
 
 Result<FileLock> FileLock::acquireAt(int directory, bool wait) {
+    if (auto checked = checkWritableDirectory(directory); !checked) {
+        return std::unexpected(checked.error());
+    }
     UniqueFd fd(::openat(directory, ".lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
                          0600));
     if (!fd) {
@@ -258,14 +282,77 @@ Result<std::string> readFileBounded(const fs::path& path, std::size_t maxBytes) 
     return storageError("Storage file exceeds string capacity", EFBIG);
 }
 
+Result<std::string> readFileBoundedAt(int directory, std::string_view name, std::size_t maxBytes) try {
+    if (!validStorageName(name)) {
+        return storageError("Invalid storage filename");
+    }
+    return readAt(directory, std::string(name).c_str(), maxBytes);
+} catch (const std::bad_alloc&) {
+    return storageError("Could not allocate bounded storage read");
+} catch (const std::length_error&) {
+    return storageError("Storage file exceeds string capacity", EFBIG);
+}
+
 Result<void> atomicWrite(const fs::path& path, std::string_view contents) try {
     const auto file = locate(path);
     if (!file) {
         return std::unexpected(file.error());
     }
-    return writeAt(file->directory.get(), file->name.c_str(), contents);
+    const auto dir = file->directory.get();
+    if (auto checked = checkWritableDirectory(dir); !checked) {
+        return checked;
+    }
+    return writeAt(dir, file->name.c_str(), contents);
 } catch (const std::bad_alloc&) {
     return storageError("Could not allocate storage path");
+}
+
+Result<void> archiveFile(const fs::path& path, std::string_view archiveName,
+                         std::optional<std::string_view> contents) try {
+    const auto file = locate(path);
+    if (!file) {
+        return std::unexpected(file.error());
+    }
+    if (!archiveName.starts_with(file->name + ".invalid-") ||
+        !validStorageName(archiveName)) {
+        return storageError("Invalid archive filename");
+    }
+    const auto dir = file->directory.get();
+    if (auto checked = checkWritableDirectory(dir); !checked) {
+        return checked;
+    }
+    const std::string name(archiveName);
+    if (contents) {
+        return writeAt(dir, name.c_str(), *contents, RENAME_NOREPLACE);
+    }
+    UniqueFd source(::openat(dir, file->name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    struct stat status {};
+    if (!source || ::fstat(source.get(), &status) != 0) {
+        return storageError("Could not open archive source", errno);
+    }
+    if (!S_ISREG(status.st_mode) || status.st_uid != ::geteuid() || status.st_size < 0) {
+        return storageError("Archive source is unsafe");
+    }
+    PendingFile pending(dir);
+    auto target = pending.create();
+    if (!target) {
+        return std::unexpected(target.error());
+    }
+    off_t remaining = status.st_size;
+    while (remaining > 0) {
+        const auto count = ::sendfile(target->get(), source.get(), nullptr,
+                                      static_cast<std::size_t>(std::min<off_t>(remaining, 1024 * 1024)));
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count <= 0) {
+            return storageError("Could not copy archive source", count < 0 ? errno : EIO);
+        }
+        remaining -= count;
+    }
+    return publish(pending, *target, name.c_str(), RENAME_NOREPLACE);
+} catch (const std::bad_alloc&) {
+    return storageError("Could not allocate archive path");
 }
 
 Result<void> writeIfBaseHashMatches(const fs::path& path, std::string_view contents,
@@ -301,7 +388,8 @@ Result<void> writeIfBaseHashMatches(const fs::path& path, std::string_view conte
     return storageError("Storage file exceeds string capacity", EFBIG);
 }
 
-Result<void> rotateBackups(const fs::path& directory, std::string_view previousContents) try {
+Result<void> rotateBackups(const fs::path& directory, std::string_view previousContents,
+                           const std::function<Result<void>()>& publish) try {
     auto fd = openDirectory(directory);
     if (!fd) {
         return std::unexpected(fd.error());
@@ -346,8 +434,26 @@ Result<void> rotateBackups(const fs::path& directory, std::string_view previousC
     if (latest == std::numeric_limits<std::uint64_t>::max()) {
         return storageError("Backup sequence is exhausted");
     }
-    if (auto written = writeAt(dir, backupName(latest + 1).c_str(), previousContents); !written) {
+    const auto backup = backupName(latest + 1);
+    if (auto written = writeAt(dir, backup.c_str(), previousContents); !written) {
+        if (publish) {
+            written.error().outcome = NotApplied;
+        }
         return written;
+    }
+    if (publish) {
+        auto committed = publish();
+        if (!committed) {
+            if (committed.error().outcome == NotApplied) {
+                if (::unlinkat(dir, backup.c_str(), 0) != 0) {
+                    return storageError("Could not discard uncommitted backup", errno);
+                }
+                if (auto synced = sync(dir, "Could not sync backup rollback", NotApplied); !synced) {
+                    return synced;
+                }
+            }
+            return committed;
+        }
     }
 
     const auto cutoff = std::ranges::min(newest);
