@@ -368,7 +368,8 @@ class Session:
             config.mkdir(mode=0o700)
             (config / "config.json").write_text(json.dumps({
                 "schemaVersion": 1,
-                "profile": "lite",
+                # ADR-0013 defines the gate on the Lite subset (CONFIG_SCHEMA profiles.graphics.mode).
+                "profiles": {"graphics": {"mode": "lite"}},
                 "graphics": {"eglVendor": "auto" if args.egl_vendor == "product" else "system"},
             }))
         if any(process.poll() is not None for process in self.required):
