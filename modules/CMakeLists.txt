@@ -1,0 +1,5 @@
+add_library(jgt_desktop views.cpp)
+target_include_directories(jgt_desktop PUBLIC include)
+target_link_libraries(jgt_desktop PUBLIC jgt_core jgt_engine jgt_theme jgt_platform_api)
+jgt_set_warnings(jgt_desktop)
+jgt_enable_sanitizers(jgt_desktop)

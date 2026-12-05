@@ -1,0 +1,53 @@
+#include "shell.hpp"
+
+#include <charconv>
+#include <iostream>
+
+namespace {
+
+void usage(std::ostream& out) {
+    out << "Usage: jgt-shell [--config PATH] [--safe-mode] [--exit-after-frames N]"
+           " [--stats-on-exit] [--help]\n";
+}
+
+} // namespace
+
+int main(int argc, char** argv) try {
+    jgt::shell::Options options;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--help") {
+            usage(std::cout);
+            return 0;
+        }
+        if (arg == "--config" && i + 1 < argc && argv[i + 1][0] != '\0' &&
+            !std::string_view(argv[i + 1]).starts_with("--")) {
+            options.config = argv[++i];
+        } else if (arg == "--safe-mode") {
+            options.safeMode = true;
+        } else if (arg == "--stats-on-exit") {
+            options.stats = true;
+        } else if (arg == "--exit-after-frames" && i + 1 < argc) {
+            const std::string_view count = argv[++i];
+            std::uint64_t limit = 0;
+            const auto [end, error] = std::from_chars(count.data(), count.data() + count.size(), limit);
+            if (error != std::errc{} || end != count.data() + count.size() || limit == 0) {
+                usage(std::cerr);
+                return 64;
+            }
+            options.frameLimit = limit;
+        } else {
+            usage(std::cerr);
+            return 64;
+        }
+    }
+
+    if (const auto result = jgt::shell::run(options); !result) {
+        std::cerr << jgt::errorInfo(result.error().code)->id << ' ' << result.error().message << '\n';
+        return 1;
+    }
+    return 0;
+} catch (...) {
+    std::cerr << "JGT-CORE-001 Shell initialization failed\n";
+    return 1;
+}

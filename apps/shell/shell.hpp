@@ -1,0 +1,20 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+
+#include <jgt/core/result.hpp>
+
+namespace jgt::shell {
+
+struct Options {
+    std::optional<std::filesystem::path> config;
+    std::optional<std::uint64_t> frameLimit;
+    bool safeMode = false;
+    bool stats = false;
+};
+
+Result<void> run(const Options&);
+
+} // namespace jgt::shell

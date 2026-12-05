@@ -40,3 +40,16 @@ add_test(NAME gles_init_failure COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sw
     $<TARGET_FILE:jgt_gles_smoke> --expect-init-failure)
 set_tests_properties(gles_smoke gles_init_failure PROPERTIES LABELS "integration;gpu"
     SKIP_RETURN_CODE 77 TIMEOUT 20)
+
+foreach(mode IN ITEMS frames signal)
+    if(EXISTS "${mesa_vendor}")
+        add_test(NAME shell_smoke_${mode} COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+            "${CMAKE_COMMAND}" -E env LIBGL_ALWAYS_SOFTWARE=1
+            "__EGL_VENDOR_LIBRARY_FILENAMES=${mesa_vendor}"
+            sh "${CMAKE_CURRENT_SOURCE_DIR}/shell_smoke.sh" $<TARGET_FILE:jgt-shell> ${mode})
+    else()
+        add_test(NAME shell_smoke_${mode} COMMAND sh -c "echo 'SKIP: Mesa glvnd vendor file unavailable'; exit 77")
+    endif()
+    set_tests_properties(shell_smoke_${mode} PROPERTIES LABELS "integration;wayland;gpu"
+        SKIP_RETURN_CODE 77 TIMEOUT 20)
+endforeach()

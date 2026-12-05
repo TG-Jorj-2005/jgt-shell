@@ -1,0 +1,90 @@
+ID Command line                            Date and time       Action(s) Altered
+29 /usr/bin/dnf install -y catch-devel jso 2026-12-04 21:18:49 I, U           73
+28 dnf upgrade                             2026-12-03 21:53:37 O, U          282
+27 /usr/bin/dnf --repo=fedora --repo=updat 2026-12-02 20:46:14 I              73
+Transaction ID : 29
+Begin time     : 2026-12-04 21:18:49
+Begin rpmdb    : 91b913414b3824336bf58d201b4b108ad8c6d1c592e69407d7694d184fdbbb29
+End time       : 2026-12-04 21:19:05
+End rpmdb      : ed316d5207f554df2964f62df3c5ad7ab7e4bf1f4630c69f0398eb7c3697d57e
+User           : 1000 Tanase George <jorj>
+Status         : Ok
+Releasever     : 45
+Description    : /usr/bin/dnf install -y catch-devel json-devel libasan libubsan liblsan libtsan wayland-devel wayland-protocols-devel libxkbcommon-devel pango-devel cairo-devel fontconfig-devel freetype-devel harfbuzz-devel libpng-devel libjpeg-turbo-devel libwebp-devel librsvg2-devel lunasvg-devel plutovg-devel systemd-devel sway
+Comment        : 
+Packages altered:
+  Action   Package                                      Reason          Repository
+  Install  sway-0:1.12-2.fc45.x86_64                    User            fedora
+  Install  catch-devel-0:3.16.0-3.fc45.x86_64           User            fedora
+  Install  catch-0:3.16.0-3.fc45.x86_64                 Dependency      fedora
+  Install  json-devel-0:3.12.0-3.fc45.x86_64            User            fedora
+  Install  libasan-0:16.2.1-3.fc45.x86_64               User            updates
+  Install  libubsan-0:16.2.1-3.fc45.x86_64              User            updates
+  Install  liblsan-0:16.2.1-3.fc45.x86_64               User            updates
+  Install  libtsan-0:16.2.1-3.fc45.x86_64               User            updates
+  Install  wayland-devel-0:1.26.0-3.fc45.x86_64         User            fedora
+  Install  wayland-protocols-devel-0:1.50-1.fc45.noarch User            updates
+  Install  libxkbcommon-devel-0:1.13.1-4.fc45.x86_64    User            fedora
+  Install  pango-devel-0:1.58.2-1.fc45.x86_64           User            fedora
+  Install  cairo-devel-0:1.18.6-1.fc45.x86_64           Dependency      fedora
+  Install  fontconfig-devel-0:2.18.4-1.fc45.x86_64      User            updates
+  Install  freetype-devel-0:2.14.3-3.fc45.x86_64        User            updates
+  Install  harfbuzz-devel-0:15.0.0-2.fc45.x86_64        User            updates
+  Install  libGLEW-0:2.2.0-13.fc45.x86_64               Dependency      fedora
+  Install  harfbuzz-cairo-0:15.0.0-2.fc45.x86_64        Dependency      updates
+  Install  harfbuzz-gpu-0:15.0.0-2.fc45.x86_64          Dependency      updates
+  Install  harfbuzz-raster-0:15.0.0-2.fc45.x86_64       Dependency      updates
+  Install  harfbuzz-vector-0:15.0.0-2.fc45.x86_64       Dependency      updates
+  Install  libpng-devel-2:1.6.59-1.fc45.x86_64          User            updates
+  Install  libjpeg-turbo-devel-0:3.1.4.1-2.fc45.x86_64  User            fedora
+  Install  libwebp-devel-0:1.6.0-4.fc45.x86_64          User            fedora
+  Install  librsvg2-devel-0:2.63.4-1.fc45.x86_64        User            updates
+  Install  lunasvg-devel-0:3.5.0-3.fc45.x86_64          User            fedora
+  Install  lunasvg-0:3.5.0-3.fc45.x86_64                Dependency      fedora
+  Install  plutovg-0:1.3.3-2.fc45.x86_64                Dependency      fedora
+  Install  plutovg-devel-0:1.3.3-2.fc45.x86_64          User            fedora
+  Install  systemd-devel-0:262.2-1.fc45.x86_64          User            updates
+  Install  cairo-gobject-devel-0:1.18.6-1.fc45.x86_64   Dependency      fedora
+  Install  gdk-pixbuf2-devel-0:2.44.8-3.fc45.x86_64     Dependency      fedora
+  Install  glib2-devel-0:2.90.1-1.fc45.x86_64           Dependency      updates
+  Install  libdav1d-devel-0:1.5.5-1.fc45.x86_64         Dependency      updates
+  Install  graphite2-devel-0:1.3.14-22.fc45.x86_64      Dependency      fedora
+  Install  libicu-devel-0:78.3-9.fc45.x86_64            Dependency      updates
+  Install  libffi-devel-0:3.5.2-3.fc45.x86_64           Dependency      fedora
+  Install  libmount-devel-0:2.42.4-1.fc45.x86_64        Dependency      fedora
+  Install  libselinux-devel-0:3.11-5.fc45.x86_64        Dependency      fedora
+  Install  libsepol-devel-0:3.11-2.fc45.x86_64          Dependency      fedora
+  Install  pcre2-devel-0:10.49-1.fc45.x86_64            Dependency      updates
+  Install  sysprof-capture-devel-0:51.0-1.fc45.x86_64   Dependency      fedora
+  Install  brotli-devel-0:1.2.1-1.fc45.x86_64           Dependency      fedora
+  Install  brotli-0:1.2.1-1.fc45.x86_64                 Dependency      fedora
+  Install  bzip2-devel-0:1.0.8-24.fc45.x86_64           Dependency      fedora
+  Install  fribidi-devel-0:1.0.18-1.fc45.x86_64         Dependency      updates
+  Install  libXft-devel-0:2.3.8-11.fc45.x86_64          Dependency      fedora
+  Install  libthai-devel-0:0.1.30-3.fc45.x86_64         Dependency      fedora
+  Install  libdatrie-devel-0:0.2.14-3.fc45.x86_64       Dependency      fedora
+  Install  libblkid-devel-0:2.42.4-1.fc45.x86_64        Dependency      fedora
+  Install  glycin-devel-0:2.2.6-1.fc45.x86_64           Dependency      updates
+  Install  pixman-devel-0:0.46.2-4.fc45.x86_64          Dependency      fedora
+  Install  lzo-devel-0:2.10-17.fc45.x86_64              Dependency      fedora
+  Install  lzo-minilzo-0:2.10-17.fc45.x86_64            Dependency      fedora
+  Install  libseccomp-devel-0:2.6.1-3.fc45.x86_64       Dependency      fedora
+  Install  libxml2-devel-0:2.15.4-1.fc45.x86_64         Dependency      fedora
+  Install  xz-devel-1:5.8.3-2.fc45.x86_64               Dependency      fedora
+  Install  sway-config-upstream-0:1.12-2.fc45.noarch    Dependency      fedora
+  Install  sway-wallpapers-0:1.12-2.fc45.noarch         Dependency      fedora
+  Install  xdg-desktop-portal-wlr-0:0.9.0-1.fc45.x86_64 Weak Dependency updates
+  Install  gi-docgen-fonts-0:2026.1-12.fc45.noarch      Weak Dependency fedora
+  Install  redhat-display-fonts-0:5.0.0-2.fc45.noarch   Dependency      fedora
+  Install  redhat-text-fonts-0:5.0.0-2.fc45.noarch      Dependency      fedora
+  Install  foot-0:1.28.0-1.fc45.x86_64                  Weak Dependency fedora
+  Install  sway-systemd-0:0.4.1-5.fc45.noarch           Weak Dependency fedora
+  Install  python3-i3ipc-0:2.2.1-22.fc45.noarch         Dependency      fedora
+  Install  python3-tenacity-0:9.1.4-3.fc45.noarch       Dependency      fedora
+  Install  python3-xlib-0:0.33-20.fc45.noarch           Dependency      fedora
+  Install  wmenu-0:0.2.0-4.fc45.x86_64                  Weak Dependency fedora
+  Upgrade  fontconfig-0:2.18.4-1.fc45.x86_64            Dependency      updates
+  Upgrade  fontconfig-0:2.18.4-1.fc45.i686              Dependency      updates
+  Replaced fontconfig-0:2.18.3-2.fc45.x86_64            Dependency      @System
+  Replaced fontconfig-0:2.18.3-2.fc45.i686              Dependency      @System
+

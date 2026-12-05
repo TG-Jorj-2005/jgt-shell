@@ -15,10 +15,11 @@ add_executable(jgt_unit_tests
     gles/batch.cpp
     engine/scene.cpp
     engine/text.cpp
+    desktop/views.cpp
 )
 target_link_libraries(jgt_unit_tests PRIVATE
     jgt_core jgt_diagnostics jgt_platform_os jgt_config jgt_theme jgt_ipc jgt_platform_wayland
-    jgt_render_gles jgt_engine Catch2::Catch2WithMain Fontconfig::Fontconfig
+    jgt_render_gles jgt_engine jgt_desktop Catch2::Catch2WithMain Fontconfig::Fontconfig
 )
 target_include_directories(jgt_unit_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/libs/platform/wayland/src"

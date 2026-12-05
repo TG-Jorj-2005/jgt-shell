@@ -26,6 +26,8 @@ add_subdirectory(libs/theme)
 add_subdirectory(libs/ipc)
 add_subdirectory(apps/jgtctl)
 add_subdirectory(apps/gpu-probe)
+add_subdirectory(modules)
+add_subdirectory(apps/shell)
 
 if(BUILD_TESTING)
     add_subdirectory(tests)

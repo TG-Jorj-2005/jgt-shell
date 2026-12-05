@@ -1,0 +1,856 @@
+#include "shell.hpp"
+#include "wallpaper.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <list>
+#include <type_traits>
+
+#include <linux/input-event-codes.h>
+#include <systemd/sd-daemon.h>
+
+#include <jgt/config/config.hpp>
+#include <jgt/desktop/views.hpp>
+#include <jgt/diagnostics/logger.hpp>
+#include <jgt/gles/renderer.hpp>
+#include <jgt/ipc/ipc.hpp>
+#include <jgt/niri/niri.hpp>
+
+namespace jgt::shell {
+namespace {
+
+using namespace std::chrono;
+using diagnostics::ModuleId;
+using namespace engine;
+using platform::CompositorLink;
+using WallClock = system_clock;
+
+constexpr std::size_t mib = 1024 * 1024;
+
+struct View {
+    std::unique_ptr<wayland::Surface> surface;
+    std::unique_ptr<SceneRoot> scene;
+    std::optional<TargetId> target;
+    std::uint64_t generation = 0;
+    bool submitted = false;
+    core::Subscription changes;
+};
+
+struct Background {
+    std::unique_ptr<wayland::LayerSurface> surface;
+    std::unique_ptr<wayland::ShmBuffer> buffer;
+    std::optional<Pixels> image;
+    std::uint64_t submittedGeneration = 0;
+    std::uint64_t requestedGeneration = 0;
+    os::RequestHandle decode;
+    core::Subscription changes;
+};
+
+struct Output {
+    wayland::Output identity;
+    Background background;
+    View bar;
+    View dock;
+    View popup;
+    bool closePopup = false;
+};
+
+struct Stats {
+    std::uint64_t framesRendered = 0;
+    std::uint64_t drawCalls = 0;
+    std::size_t textureBytes = 0;
+
+    ipc::Json json() const {
+        return {{"frames_rendered", framesRendered}, {"draw_calls", drawCalls},
+                {"texture_bytes", textureBytes}};
+    }
+};
+
+class Shell {
+public:
+    Shell(const Options& options, const os::XdgPaths& paths, config::ConfigSnapshot config,
+          const theme::Theme& theme, diagnostics::Logger& logger, os::EventLoop& loop,
+          std::unique_ptr<wayland::Display> display)
+        : options_(options), paths_(paths), config_(std::move(config)), style_(theme),
+          logger_(logger), loop_(loop), display_(std::move(display)),
+          lite_(options.safeMode || config_.profile == config::Profile::Lite) {}
+
+    ~Shell() { shutdown(); }
+    Result<void> run();
+
+private:
+    void shutdown();
+    void log(ModuleId module, ErrorCode code);
+    void stop(Error error);
+    void schedule();
+    void pump();
+    Result<void> syncOutputs();
+    Result<void> addOutput(const wayland::Output&);
+    void removeOutput(Output&);
+    Result<void> observe(wayland::Surface&, core::Subscription&);
+    void detach(View&);
+    void updateDesktop();
+    void tick();
+    void handleInputs(std::span<const wayland::InputEvent>);
+    void dispatch(View&, const wayland::InputEvent&, desktop::Bar*);
+    void intent(Output&, desktop::Intent);
+    void togglePopup(Output&);
+    Result<void> render(View&);
+    Result<void> ensureRenderer(View&);
+    Result<void> wallpaper(Output&);
+    void requestImage(Output&, std::uint64_t generation, wayland::Size);
+    Result<void> startIpc();
+    void ready();
+
+    const Options& options_;
+    const os::XdgPaths& paths_;
+    config::ConfigSnapshot config_;
+    desktop::Style style_;
+    diagnostics::Logger& logger_;
+    os::EventLoop& loop_;
+    std::unique_ptr<wayland::Display> display_;
+    TextShaper shaper_;
+    std::unique_ptr<gles::Renderer> renderer_;
+    std::unique_ptr<GlyphAtlas> atlas_;
+    std::list<Output> outputs_;
+    std::unique_ptr<platform::CompositorAdapter> compositor_;
+    std::unique_ptr<ipc::Server> ipc_;
+    std::unique_ptr<os::WorkerPool> workers_;
+    std::optional<os::MemoryLedger> decodeLedger_;
+    desktop::DockModel dockModel_;
+    std::vector<desktop::DockApp> dockApps_;
+    std::shared_ptr<const platform::CompositorSnapshot> snapshot_;
+    core::Subscription outputsChanged_, capabilitiesChanged_, compositorState_, compositorStatus_;
+    core::TimerHandle clock_, frameExit_;
+    std::optional<Error> failure_;
+    Stats stats_;
+    const wayland::InputEvent* press_ = nullptr; // Borrows the current dispatched press.
+    bool lite_;
+    bool queued_ = false;
+    bool topologyChanged_ = true;
+    bool desktopChanged_ = true;
+    bool ready_ = false;
+};
+
+void Shell::log(ModuleId module, ErrorCode code) {
+    logger_.write({.level = diagnostics::Level::Info, .module = module, .code = code,
+                   .operation = diagnostics::Operation::Run, .fields = {}});
+}
+
+void Shell::stop(Error error) {
+    if (!failure_) {
+        failure_ = error;
+    }
+    loop_.stop();
+}
+
+void Shell::schedule() {
+    if (queued_ || failure_) {
+        return;
+    }
+    queued_ = true;
+    if (auto posted = loop_.post([this] {
+        queued_ = false;
+        if (!failure_) {
+            pump();
+        }
+    }); !posted) {
+        stop(posted.error());
+    }
+}
+
+Result<void> Shell::observe(wayland::Surface& surface, core::Subscription& destination) {
+    auto handle = surface.state().subscribe([this](const auto&) { schedule(); });
+    if (!handle) {
+        return std::unexpected(handle.error());
+    }
+    destination = std::move(*handle);
+    return {};
+}
+
+Result<void> Shell::startIpc() {
+    using ipc::Json;
+    auto server = ipc::Server::start(loop_, paths_, {
+        {"status", {ipc::MethodClass::Query, [this](const Json& params) -> Result<Json> {
+            if (!params.empty()) {
+                return fail(ErrorCode::IPC_004, "Status takes no parameters");
+            }
+            return Json{{"ready", ready_}, {"outputs", outputs_.size()},
+                {"compositor_available", static_cast<bool>(snapshot_)},
+                {"safe_mode", options_.safeMode}, {"lite", lite_}, {"render", stats_.json()}};
+        }}},
+        {"quit", {ipc::MethodClass::Action, [this](const Json&) -> Result<Json> {
+            // Complete the IPC callback, including writing its response, before stopping.
+            if (auto posted = loop_.post([this] { loop_.stop(); }); !posted) {
+                return std::unexpected(posted.error());
+            }
+            return Json{{"quitting", true}};
+        }}},
+    }, [](std::string_view method, ipc::MethodClass classification, const Json& params) {
+        return method == "quit" && classification == ipc::MethodClass::Action && params.empty();
+    }, [this](ErrorCode code) { log(ModuleId::Ipc, code); });
+    if (!server) {
+        return std::unexpected(server.error());
+    }
+    ipc_ = std::move(*server);
+    return {};
+}
+
+Result<void> Shell::run() {
+    if (auto started = startIpc(); !started) {
+        return started;
+    }
+    if (const char* socket = std::getenv("NIRI_SOCKET"); socket && *socket) {
+        niri::NiriOptions options;
+        options.socketPath = socket;
+        options.report = [this](ErrorCode code) { log(ModuleId::Niri, code); };
+        auto adapter = niri::makeNiriAdapter(loop_, std::move(options));
+        if (adapter) {
+            compositor_ = std::move(*adapter);
+            const auto changed = [this](const auto&) {
+                desktopChanged_ = true;
+                schedule();
+            };
+            auto state = compositor_->state().subscribe(changed);
+            auto status = compositor_->status().subscribe(changed);
+            if (!state || !status) {
+                return std::unexpected(!state ? state.error() : status.error());
+            }
+            compositorState_ = std::move(*state);
+            compositorStatus_ = std::move(*status);
+        } else {
+            log(ModuleId::Niri, adapter.error().code);
+        }
+    }
+
+    const auto topology = [this](const auto&) {
+        topologyChanged_ = true;
+        schedule();
+    };
+    auto outputs = display_->outputs().subscribe(topology);
+    auto capabilities = display_->capabilities().subscribe(topology);
+    if (!outputs || !capabilities) {
+        return std::unexpected(!outputs ? outputs.error() : capabilities.error());
+    }
+    outputsChanged_ = std::move(*outputs);
+    capabilitiesChanged_ = std::move(*capabilities);
+    display_->onInput([this](auto events) { handleInputs(events); });
+    tick();
+    const auto dispatched = failure_ ? Result<void>{std::unexpected(*failure_)} : display_->run();
+    if (options_.stats) {
+        std::cerr << stats_.json().dump() << '\n';
+    }
+    if (failure_) {
+        return std::unexpected(*failure_);
+    }
+    return dispatched;
+}
+
+void Shell::shutdown() {
+    ipc_.reset();
+    clock_.cancel();
+    frameExit_.cancel();
+    outputsChanged_.cancel();
+    capabilitiesChanged_.cancel();
+    compositorState_.cancel();
+    compositorStatus_.cancel();
+    compositor_.reset();
+    display_->onInput({});
+    if (workers_) {
+        workers_->stopAccepting();
+        for (auto& output : outputs_) {
+            output.background.decode.cancel();
+        }
+        workers_.reset();
+    }
+    atlas_.reset();
+    renderer_.reset();
+    outputs_.clear();
+    display_.reset();
+}
+
+Result<void> Shell::addOutput(const wayland::Output& identity) {
+    using wayland::Edge;
+    auto& output = outputs_.emplace_back();
+    output.identity = identity;
+
+    const auto height = static_cast<std::int32_t>(config_.bar.height);
+    const auto dockHeight = static_cast<std::int32_t>(std::ceil(
+        style_.metric("geometry", "controlMin") + 2 * style_.metric("spacing", "xs")));
+
+    auto background = display_->createLayer({
+        .output = identity.id, .layer = wayland::Layer::Background,
+        .anchors = Edge::Top | Edge::Bottom | Edge::Left | Edge::Right, .requestedSize = {},
+        .exclusiveZone = -1, .exclusiveEdge = {}, .roleNamespace = "jgt-wallpaper",
+    });
+    if (!background) {
+        return std::unexpected(background.error());
+    }
+    output.background.surface = std::move(*background);
+    if (auto watched = observe(*output.background.surface, output.background.changes); !watched) {
+        return watched;
+    }
+
+    auto bar = display_->createLayer({
+        .output = identity.id, .layer = wayland::Layer::Top,
+        .anchors = Edge::Top | Edge::Left | Edge::Right, .requestedSize = {0, height},
+        .exclusiveZone = height, .exclusiveEdge = {}, .roleNamespace = "jgt-bar",
+    });
+    if (!bar) {
+        return std::unexpected(bar.error());
+    }
+    output.bar.surface = std::move(*bar);
+    auto sink = [this, &output](desktop::Intent message) { intent(output, std::move(message)); };
+    auto barNode = std::make_unique<desktop::Bar>(shaper_, style_, sink);
+    barNode->setTime(WallClock::now(), config_.bar.showSeconds);
+    output.bar.scene = std::make_unique<SceneRoot>(std::move(barNode));
+    style_.apply(*output.bar.scene, config_.accessibility.reducedMotion);
+    if (auto watched = observe(*output.bar.surface, output.bar.changes); !watched) {
+        return watched;
+    }
+
+    if (config_.dock.enabled) {
+        auto dock = display_->createLayer({
+            .output = identity.id, .layer = wayland::Layer::Top,
+            .anchors = Edge::Bottom | Edge::Left | Edge::Right, .requestedSize = {0, dockHeight},
+            .exclusiveZone = 0, .exclusiveEdge = {}, .roleNamespace = "jgt-dock",
+        });
+        if (!dock) {
+            return std::unexpected(dock.error());
+        }
+        output.dock.surface = std::move(*dock);
+        output.dock.scene = std::make_unique<SceneRoot>(std::make_unique<desktop::Dock>(shaper_, style_, sink));
+        style_.apply(*output.dock.scene, config_.accessibility.reducedMotion);
+        if (auto watched = observe(*output.dock.surface, output.dock.changes); !watched) {
+            return watched;
+        }
+    }
+    return {};
+}
+
+void Shell::detach(View& view) {
+    if (view.target) {
+        renderer_->detach(*view.target);
+    }
+    view = {};
+}
+
+void Shell::removeOutput(Output& output) {
+    output.background.decode.cancel();
+    detach(output.popup);
+    detach(output.dock);
+    detach(output.bar);
+}
+
+Result<void> Shell::syncOutputs() {
+    const auto capabilities = display_->capabilities().snapshot().value;
+    const auto discovered = display_->outputs().snapshot().value;
+    if (!capabilities || !discovered) {
+        return {};
+    }
+    bool changed = false;
+    for (auto it = outputs_.begin(); it != outputs_.end();) {
+        auto match = std::ranges::find(*discovered, it->identity.id, &wayland::Output::id);
+        if (match == discovered->end()) {
+            removeOutput(*it);
+            it = outputs_.erase(it);
+            changed = true;
+        } else {
+            desktopChanged_ |= it->identity.name != match->name;
+            it->identity = *match;
+            ++it;
+        }
+    }
+    for (const auto& output : *discovered) {
+        if (std::ranges::none_of(outputs_, [&](const auto& existing) { return existing.identity.id == output.id; })) {
+            if (auto added = addOutput(output); !added) {
+                return added;
+            }
+            changed = true;
+        }
+    }
+    if (changed) {
+        if (compositor_) {
+            compositor_->outputsChanged();
+        }
+        desktopChanged_ = true;
+        diagnostics::LogFields fields;
+        fields.count = outputs_.size();
+        logger_.write({.level = diagnostics::Level::Info, .module = ModuleId::Desktop,
+                       .code = {}, .operation = diagnostics::Operation::Run, .fields = fields});
+    }
+    return {};
+}
+
+void Shell::updateDesktop() {
+    snapshot_.reset();
+    if (compositor_) {
+        const auto status = compositor_->status().snapshot().value;
+        if (status && (status->link == CompositorLink::Ready || status->link == CompositorLink::Degraded)) {
+            snapshot_ = compositor_->state().snapshot().value;
+        }
+    }
+    dockApps_ = dockModel_.update(snapshot_.get(), config_.dock.pinnedApps);
+    for (auto& output : outputs_) {
+        static_cast<desktop::Bar&>(output.bar.scene->node()).update(snapshot_.get(), output.identity.name);
+        if (output.dock.scene) {
+            static_cast<desktop::Dock&>(output.dock.scene->node()).update(dockApps_);
+        }
+    }
+}
+
+void Shell::tick() {
+    const auto now = WallClock::now();
+    for (auto& output : outputs_) {
+        static_cast<desktop::Bar&>(output.bar.scene->node()).setTime(now, config_.bar.showSeconds);
+        if (output.popup.scene) {
+            static_cast<desktop::CalendarPopup&>(output.popup.scene->node()).setToday(desktop::localDate(now));
+        }
+    }
+    auto timer = loop_.after(ceil<core::MonoDuration>(desktop::untilClockBoundary(now, config_.bar.showSeconds)),
+                             [this] { tick(); });
+    if (!timer) {
+        stop(timer.error());
+        return;
+    }
+    clock_ = std::move(*timer);
+    schedule();
+}
+
+void Shell::dispatch(View& view, const wayland::InputEvent& event, desktop::Bar* bar) {
+    using Kind = wayland::InputEvent::Kind;
+    const LogicalPoint position{static_cast<float>(event.x), static_cast<float>(event.y)};
+    auto& scene = *view.scene;
+    switch (event.kind) {
+    case Kind::PointerEnter:
+        scene.dispatch(PointerEnter{position});
+        break;
+    case Kind::PointerLeave:
+        scene.dispatch(PointerLeave{});
+        break;
+    case Kind::Motion:
+        scene.dispatch(PointerMotion{position});
+        break;
+    case Kind::Button:
+        if (event.code == BTN_LEFT) {
+            press_ = event.pressed ? &event : nullptr;
+            if (!(press_ && bar && bar->pressClock(position))) {
+                scene.dispatch(PointerButton{PointerButtonKind::Primary, event.pressed});
+            }
+            press_ = nullptr;
+        }
+        break;
+    case Kind::Axis:
+        // Desktop rows scroll horizontally, including with a vertical wheel.
+        scene.dispatch(PointerAxis{{static_cast<float>(event.value), 0}});
+        break;
+    case Kind::KeyboardEnter:
+        scene.focus(scene.node().id());
+        break;
+    case Kind::KeyboardLeave:
+        scene.focus({});
+        break;
+    case Kind::Key:
+        scene.dispatch(KeyEvent{event.keysym, event.text, {}, event.pressed, event.repeated});
+        break;
+    default:
+        break;
+    }
+    if (scene.needsFrame()) {
+        schedule();
+    }
+}
+
+void Shell::handleInputs(std::span<const wayland::InputEvent> events) {
+    for (const auto& event : events) {
+        for (auto& output : outputs_) {
+            if (output.bar.surface->id() == event.surface) {
+                dispatch(output.bar, event, &static_cast<desktop::Bar&>(output.bar.scene->node()));
+            } else if (output.dock.surface && output.dock.surface->id() == event.surface) {
+                dispatch(output.dock, event, nullptr);
+            } else if (output.popup.surface && !output.closePopup && output.popup.surface->id() == event.surface) {
+                dispatch(output.popup, event, nullptr);
+            }
+        }
+    }
+}
+
+void Shell::intent(Output& output, desktop::Intent message) {
+    std::visit([&](auto value) {
+        using T = decltype(value);
+        if constexpr (std::is_same_v<T, desktop::ToggleCalendar>) {
+            togglePopup(output);
+        } else if constexpr (std::is_same_v<T, desktop::CloseCalendar>) {
+            output.closePopup = true;
+            schedule();
+        } else if (compositor_ && snapshot_) {
+            const auto sent = compositor_->execute(value, [this](Result<void> result) {
+                if (!result) {
+                    log(ModuleId::Niri, result.error().code);
+                }
+            });
+            if (!sent) {
+                log(ModuleId::Niri, sent.error().code);
+            }
+        }
+    }, std::move(message));
+}
+
+void Shell::togglePopup(Output& output) {
+    if (output.popup.surface) {
+        output.closePopup = true;
+        schedule();
+        return;
+    }
+    if (!press_) {
+        return;
+    }
+    // A grab must use the parent button press while its implicit grab is active.
+    auto& bar = static_cast<wayland::LayerSurface&>(*output.bar.surface);
+    const auto bounds = static_cast<desktop::Bar&>(output.bar.scene->node()).clockBounds();
+    const auto size = bar.current().logical;
+    if (size.width <= 0 || size.height <= 0 || bounds.width <= 0 || bounds.height <= 0) {
+        return;
+    }
+    const auto x = std::clamp(static_cast<int>(bounds.x), 0, size.width - 1);
+    const auto y = std::clamp(static_cast<int>(bounds.y), 0, size.height - 1);
+    auto popup = bar.createPopup({.anchorX = x, .anchorY = y,
+        .anchorSize = {std::clamp(static_cast<int>(bounds.width), 1, size.width - x),
+                       std::clamp(static_cast<int>(bounds.height), 1, size.height - y)},
+        .size = {336, 284}, .seat = press_->seat, .serial = press_->serial});
+    if (!popup) {
+        log(ModuleId::Wayland, popup.error().code);
+        return;
+    }
+    auto node = std::make_unique<desktop::CalendarPopup>(shaper_, style_, [this, &output](auto message) {
+        intent(output, std::move(message));
+    }, desktop::localDate(WallClock::now()));
+    output.popup.surface = std::move(*popup);
+    output.popup.scene = std::make_unique<SceneRoot>(std::move(node));
+    style_.apply(*output.popup.scene, config_.accessibility.reducedMotion);
+    output.popup.scene->focus(output.popup.scene->node().id());
+    if (auto watched = observe(*output.popup.surface, output.popup.changes); !watched) {
+        log(ModuleId::Wayland, watched.error().code);
+        output.closePopup = true;
+        schedule();
+    }
+}
+
+Result<void> Shell::ensureRenderer(View& view) {
+    if (!renderer_) {
+        if (config_.graphics.eglVendor == config::EglVendor::Mesa) {
+            // The Wayland backend does not expose a main device to authorize pinning.
+            log(ModuleId::Graphics, ErrorCode::GPU_006);
+        }
+        auto created = gles::Renderer::create(*view.surface);
+        if (!created) {
+            return std::unexpected(created.error());
+        }
+        renderer_ = std::move(*created);
+        if (renderer_->info().software) {
+            switch (config_.graphics.softwareRendering) {
+            case config::SoftwareRendering::Refuse:
+                return fail(ErrorCode::GPU_005, "Software rendering refused by graphics policy");
+            case config::SoftwareRendering::Notify:
+                lite_ = true;
+                log(ModuleId::Graphics, ErrorCode::GPU_005);
+                break;
+            case config::SoftwareRendering::Allow:
+                break;
+            }
+        }
+        const auto profile = lite_ ? AtlasProfile::Lite :
+            config_.profile == config::Profile::Ultra ? AtlasProfile::Ultra : AtlasProfile::Balanced;
+        atlas_ = std::make_unique<GlyphAtlas>(*renderer_, profile);
+    }
+    if (!view.target) {
+        auto attached = renderer_->attach(*view.surface);
+        if (!attached) {
+            return std::unexpected(attached.error());
+        }
+        view.target = *attached;
+    }
+    return {};
+}
+
+Result<void> Shell::render(View& view) {
+    if (!view.surface || view.surface->current().closed) {
+        return {};
+    }
+    auto& surface = *view.surface;
+    const auto& state = surface.current();
+    if (state.configureSerial) {
+        if (auto accepted = surface.acceptConfigure(*state.configureSerial); !accepted) {
+            return accepted;
+        }
+    }
+    if (!state.configured) {
+        return {};
+    }
+    auto& scene = *view.scene;
+    if (view.generation != state.generation) {
+        view.generation = state.generation;
+        scene.redraw();
+    }
+    if (!scene.needsFrame()) {
+        return {};
+    }
+    surface.requestRedraw();
+    if (!surface.canSubmit()) {
+        return {};
+    }
+    if (auto initialized = ensureRenderer(view); !initialized) {
+        return initialized;
+    }
+
+    const auto now = core::monoNow();
+    const LogicalSize logical{static_cast<float>(state.logical.width), static_cast<float>(state.logical.height)};
+    const Scale scale{static_cast<float>(state.pixels.width) / logical.width,
+                      static_cast<float>(state.pixels.height) / logical.height};
+    scene.update(now);
+    scene.layout(logical, scale);
+    const auto damage = scene.damage();
+    const auto damageHint = config_.render.partialRedraw && damage
+        ? std::span<const LogicalRect>(&*damage, 1) : std::span<const LogicalRect>{};
+    auto frame = renderer_->beginFrame(*view.target, {{state.pixels.width, state.pixels.height},
+        scale, damageHint, {}, state.generation, now});
+    if (!frame) {
+        return std::unexpected(frame.error());
+    }
+    const auto draw = [&]() -> Result<void> {
+        if (auto glyphs = atlas_->beginFrame(); !glyphs) {
+            return glyphs;
+        }
+        DrawList list;
+        auto emitted = scene.emit(list, atlas_.get());
+        if (!emitted) {
+            return emitted;
+        }
+        return renderer_->draw(*frame, list);
+    }();
+    if (!draw) {
+        atlas_->endFrame();
+        renderer_->abandon(std::move(*frame));
+        return draw;
+    }
+    const auto shown = renderer_->present(std::move(*frame));
+    atlas_->endFrame();
+    if (!shown) {
+        return std::unexpected(shown.error());
+    }
+    const auto counters = renderer_->stats();
+    stats_.drawCalls += counters.drawCalls;
+    stats_.textureBytes = counters.textureBytes;
+    ++stats_.framesRendered;
+    view.submitted = true;
+    return {};
+}
+
+void Shell::requestImage(Output& output, std::uint64_t generation, wayland::Size size) {
+    auto& background = output.background;
+    background.requestedGeneration = generation;
+    const auto bytes = wallpaperBytes(size);
+    if (!bytes) {
+        log(ModuleId::Desktop, ErrorCode::IMG_002);
+        return;
+    }
+    if (!workers_) {
+        const bool ultra = config_.profile == config::Profile::Ultra;
+        decodeLedger_.emplace((lite_ ? 24 : ultra ? 96 : 48) * mib);
+        const auto profile = lite_ ? os::WorkerProfile::Lite :
+            ultra ? os::WorkerProfile::Ultra : os::WorkerProfile::Balanced;
+        auto pool = os::WorkerPool::create(loop_, profile, *decodeLedger_);
+        if (!pool) {
+            log(ModuleId::Desktop, pool.error().code);
+            return;
+        }
+        workers_ = std::move(*pool);
+    }
+    auto request = workers_->submit<Pixels>({{background.surface->id(), 0}, generation},
+        core::deadlineAfter(seconds(3)), os::JobPriority::Interactive, *bytes + 3 * mib,
+        [path = std::filesystem::path(*config_.wallpaper.path), size, color = argb(style_.color("background")),
+         ledger = *decodeLedger_](os::CancellationToken token) {
+            return decodeWallpaper(path, size, color, ledger, std::move(token));
+        }, [this, &background, generation](Result<Pixels> pixels) {
+            background.decode.cancel();
+            const auto& state = background.surface->current();
+            if (state.closed || state.generation != generation) {
+                return;
+            }
+            if (pixels) {
+                background.image = std::move(*pixels);
+            } else {
+                log(ModuleId::Desktop, pixels.error().code);
+            }
+            schedule();
+        });
+    if (request) {
+        background.decode = std::move(*request);
+    } else {
+        log(ModuleId::Desktop, request.error().code);
+    }
+}
+
+Result<void> Shell::wallpaper(Output& output) {
+    auto& background = output.background;
+    auto& surface = *background.surface;
+    const auto& state = surface.current();
+    if (state.closed || background.submittedGeneration == state.generation) {
+        return {};
+    }
+    if (state.configureSerial) {
+        if (auto accepted = surface.acceptConfigure(*state.configureSerial); !accepted) {
+            return accepted;
+        }
+    }
+    if (!state.configured) {
+        return {};
+    }
+
+    const auto color = desktop::parseColor(config_.wallpaper.color).value_or(style_.color("background"));
+    if (config_.wallpaper.path && renderer_ && !options_.safeMode) {
+        if (background.requestedGeneration != state.generation) {
+            background.decode.cancel();
+            background.image.reset();
+            requestImage(output, state.generation, state.pixels);
+        }
+        if (background.decode) {
+            return {};
+        }
+    } else if (config_.wallpaper.path && !options_.safeMode) {
+        // Resolve the renderer's profile before reserving decode memory.
+        return {};
+    }
+
+    surface.requestRedraw();
+    if (!surface.canSubmit()) {
+        return {};
+    }
+    const auto caps = display_->capabilities().snapshot().value;
+    const bool solid = !background.image;
+    const auto size = solid && caps && caps->viewporter ? wayland::Size{1, 1} : state.pixels;
+    auto buffer = display_->createShm(size);
+    if (!buffer) {
+        return std::unexpected(buffer.error());
+    }
+    auto pixels = (*buffer)->writablePixels();
+    if (solid) {
+        std::ranges::fill(std::span(reinterpret_cast<std::uint32_t*>(pixels.data()), pixels.size() / 4), argb(color));
+    } else {
+        std::memcpy(pixels.data(), background.image->data(), pixels.size());
+    }
+    if (auto committed = surface.commitShm(**buffer, state.generation); !committed) {
+        return committed;
+    }
+    background.buffer = std::move(*buffer);
+    background.image.reset();
+    background.submittedGeneration = state.generation;
+    ++stats_.framesRendered;
+    return {};
+}
+
+void Shell::ready() {
+    if (ready_ || outputs_.empty() || !ipc_) {
+        return;
+    }
+    ready_ = std::ranges::all_of(outputs_, [](const auto& output) {
+        return output.bar.submitted && output.background.submittedGeneration != 0;
+    });
+    if (ready_ && std::getenv("NOTIFY_SOCKET")) {
+        if (sd_notify(0, "READY=1") < 0) {
+            log(ModuleId::Core, ErrorCode::CORE_003);
+        }
+    }
+}
+
+void Shell::pump() {
+    if (std::exchange(topologyChanged_, false)) {
+        if (auto synced = syncOutputs(); !synced) {
+            stop(synced.error());
+            return;
+        }
+    }
+    if (std::exchange(desktopChanged_, false)) {
+        updateDesktop();
+    }
+
+    for (auto& output : outputs_) {
+        if (output.closePopup || (output.popup.surface && output.popup.surface->current().closed)) {
+            detach(output.popup);
+            output.closePopup = false;
+        }
+        if (output.bar.surface->current().closed || output.background.surface->current().closed) {
+            // Output removal can close the role before the registry event arrives.
+            continue;
+        }
+        if (auto bar = render(output.bar); !bar) {
+            stop(bar.error());
+            return;
+        }
+        if (auto background = wallpaper(output); !background) {
+            stop(background.error());
+            return;
+        }
+        for (auto* view : {&output.dock, &output.popup}) {
+            if (auto result = render(*view); !result) {
+                stop(result.error());
+                return;
+            }
+        }
+    }
+    ready();
+    if (options_.frameLimit && stats_.framesRendered >= *options_.frameLimit && !frameExit_) {
+        auto timer = loop_.after(milliseconds(1), [this] { loop_.stop(); });
+        if (!timer) {
+            stop(timer.error());
+            return;
+        }
+        frameExit_ = std::move(*timer);
+    }
+}
+
+} // namespace
+
+Result<void> run(const Options& options) {
+    const auto paths = os::XdgPaths::fromEnvironment();
+    if (!paths) {
+        return std::unexpected(paths.error());
+    }
+    diagnostics::Logger logger;
+    config::ConfigSnapshot config;
+    if (!options.safeMode) {
+        auto loaded = options.config ? config::validateFile(*options.config) : config::ConfigStore(*paths).load();
+        if (!loaded) {
+            return std::unexpected(loaded.error());
+        }
+        if (options.config && !loaded->valid()) {
+            return fail(ErrorCode::CONFIG_001, "Explicit shell config failed validation");
+        }
+        config = std::move(loaded->snapshot);
+        for (const auto& issue : loaded->issues) {
+            logger.write({.level = diagnostics::Level::Info, .module = ModuleId::Config, .code = issue.code,
+                          .operation = diagnostics::Operation::Read, .fields = {}});
+        }
+    }
+    theme::ThemeEngine themes(paths->path(os::XdgDir::Config) / "themes");
+    if (auto themed = themes.switchTheme(config.theme); !themed) {
+        logger.write({.level = diagnostics::Level::Info, .module = ModuleId::Theme, .code = themed.error().code,
+                      .operation = diagnostics::Operation::Read, .fields = {}});
+    }
+    auto loop = os::EventLoop::create();
+    if (!loop) {
+        return std::unexpected(loop.error());
+    }
+    auto display = wayland::Display::connect(**loop, logger, *paths);
+    if (!display) {
+        return std::unexpected(display.error());
+    }
+    Shell shell(options, *paths, std::move(config), themes.active(), logger, **loop, std::move(*display));
+    return shell.run();
+}
+
+} // namespace jgt::shell
