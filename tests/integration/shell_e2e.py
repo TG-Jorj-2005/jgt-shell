@@ -441,6 +441,17 @@ def interact_scaled(sway, output, pointer, keyboard, fake, runtime, expect, time
     keyboard.tap(1)  # KEY_ESC
     wait_keyboard(default_output, "none", 3)
 
+    # Re-focusing the same bar right after a release races the compositor's wl_keyboard.leave
+    # for the old session; that stale leave must not end the new session.
+    for _ in range(6):
+        shell_request(runtime, timeout, "bar.focus", {"output": default_output})
+        wait_keyboard(default_output, "exclusive")
+        time.sleep(0.2)
+        assert outputs(shell_status(runtime, timeout))[default_output]["bar_keyboard"] == "exclusive", \
+            "a stale keyboard leave ended a new bar keyboard session"
+        keyboard.tap(1)  # KEY_ESC
+        wait_keyboard(default_output, "none", 3)
+
     shell_request(runtime, timeout, "bar.focus", {"output": OUTPUT})
     wait_keyboard(OUTPUT, "exclusive")
     pointer.click(rect["width"] // 2, 20, rect["width"], rect["height"])

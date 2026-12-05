@@ -328,6 +328,10 @@ private:
     core::TimerHandle clock_, frameExit_, textureTick_, configHealthyTimer_;
     core::TimerHandle barKeyboardTimer_;
     Output* keyboardBar_ = nullptr; // Borrows the active entry in outputs_.
+    // Set by the first wl_keyboard.enter of the current bar keyboard session. A leave or key
+    // read before it belongs to the previous session on the same surface (the compositor sends
+    // that leave after we drop to None, possibly after a new bar.focus) and must not end this one.
+    bool barKeyboardEntered_ = false;
     os::RequestHandle configPromotion_;
     std::optional<Error> failure_;
     diagnostics::HealthReport graphics_;
@@ -451,6 +455,7 @@ Result<ipc::Json> Shell::focusBar(const ipc::Json& params) {
             return std::unexpected(changed.error());
         }
         keyboardBar_ = &*output;
+        barKeyboardEntered_ = false;
     }
     return ipc::Json{{"output", output->identity.name}};
 }
@@ -466,6 +471,7 @@ Result<void> Shell::armBarKeyboardTimeout() {
 
 void Shell::leaveBarKeyboard() {
     auto* output = std::exchange(keyboardBar_, nullptr);
+    barKeyboardEntered_ = false;
     if (!output) {
         return;
     }
@@ -901,19 +907,22 @@ void Shell::dispatch(View& view, const wayland::InputEvent& event, desktop::Bar*
         scene.dispatch(PointerAxis{{static_cast<float>(event.value), 0}});
         break;
     case Kind::KeyboardEnter:
+        if (activeBar) {
+            barKeyboardEntered_ = true;
+        }
         if (!bar || activeBar) {
             scene.focus(scene.node().id());
         }
         break;
     case Kind::KeyboardLeave:
-        if (activeBar) {
+        if (activeBar && barKeyboardEntered_) {
             leaveBarKeyboard();
         } else if (!bar) {
             scene.focus({});
         }
         break;
     case Kind::Key:
-        if (activeBar) {
+        if (activeBar && barKeyboardEntered_) {
             handleBarKey(scene, event);
         } else if (!bar) {
             scene.dispatch(KeyEvent{event.keysym, event.text, {}, event.pressed, event.repeated});
