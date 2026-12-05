@@ -7,11 +7,34 @@ fail() {
 }
 
 allow_dirty=false
-if [ "${1-}" = --allow-dirty ]; then
-    allow_dirty=true
-    shift
-fi
-[ "$#" -eq 1 ] && [ -n "$1" ] || fail "Usage: benchmarks/run_all.sh [--allow-dirty] OUTPUT_DIR"
+order=interleaved
+compositor=headless-gpu
+compositor_vendor=
+egl_pair=
+while [ "$#" -gt 1 ]; do
+    case "$1" in
+        --allow-dirty) allow_dirty=true; shift ;;
+        --grouped) order=grouped; shift ;;
+        --compositor) compositor=$2; shift 2 ;;
+        --compositor-egl-vendor) compositor_vendor=$2; shift 2 ;;
+        --egl-pair) egl_pair=$2; shift 2 ;;
+        *) break ;;
+    esac
+done
+[ "$#" -eq 1 ] && [ -n "$1" ] && [ "${1#-}" = "$1" ] ||
+    fail "Usage: benchmarks/run_all.sh [--allow-dirty] [--grouped] [--compositor headless-gpu|headless-niri] [--compositor-egl-vendor system|mesa] [--egl-pair system|mesa|product-system|product-mesa] OUTPUT_DIR"
+case "$compositor" in
+    headless-gpu|headless-niri) ;;
+    *) fail "Use a private headless-gpu or headless-niri compositor." ;;
+esac
+case "$compositor_vendor" in
+    ""|system|mesa) ;;
+    *) fail "Use system or mesa for --compositor-egl-vendor." ;;
+esac
+case "$egl_pair" in
+    ""|system|mesa|product-system|product-mesa) ;;
+    *) fail "Unknown EGL policy pair." ;;
+esac
 out=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$1")
 root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -65,31 +88,15 @@ set --
 if [ "$allow_dirty" = true ]; then
     set -- --allow-dirty
 fi
+if [ -n "$compositor_vendor" ]; then
+    set -- "$@" --compositor-egl-vendor "$compositor_vendor"
+fi
+if [ -n "$egl_pair" ]; then
+    set -- "$@" --egl-pair "$egl_pair"
+fi
 
 status=0
-for vendor in system mesa; do
-    for target in jgt qml; do
-        if ! python3 benchmarks/bench.py "$@" --target "$target" --egl-vendor "$vendor" \
-                --compositor headless-gpu --runs 5 --warmup 10 --idle 60 --out "$out/$target-$vendor"; then
-            status=1
-        fi
-        check_unchanged
-    done
-done
-
-{
-    printf '# Release benchmark matrix\n\nGit HEAD `%s`. Dirty `%s`. Allow dirty `%s`. JGT SHA-256 `%s`. Quickshell SHA-256 `%s`.\n' \
-        "$head" "$dirty" "$allow_dirty" "${digest%% *}" "${qml_digest%% *}"
-    for vendor in system mesa; do
-        for target in jgt qml; do
-            printf '\n'
-            summary="$out/$target-$vendor/summary.md"
-            if [ -f "$summary" ]; then
-                cat "$summary"
-            else
-                printf '## %s / %s\n\nNo run summary was produced.\n' "$target" "$vendor"
-            fi
-        done
-    done
-} > "$out/summary.md"
+python3 benchmarks/bench.py "$@" --matrix --order "$order" --compositor "$compositor" \
+    --runs 6 --warmup 10 --idle 60 --out "$out" || status=$?
+check_unchanged
 exit "$status"

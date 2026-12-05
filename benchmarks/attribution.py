@@ -8,6 +8,8 @@ import stat
 
 MAP_HEADER = re.compile(r"^[0-9a-f]+-[0-9a-f]+\s+[-r][-w][-x][ps]\s+"
                         r"[0-9a-f]+\s+[0-9a-f]+:[0-9a-f]+\s+\d+(?:\s+(.*))?$")
+MAPPING_IDENTITY = re.compile(r"^[0-9a-f]+-[0-9a-f]+\s+\S+\s+\S+\s+"
+                              r"([0-9a-f]+):([0-9a-f]+)\s+(\d+)(?:\s+(.*))?$")
 MAP_FIELD = re.compile(r"^([A-Za-z_]+):\s+(\d+) kB$")
 MEMORY_FIELDS = {"rss": "Rss", "pss": "Pss", "private": "Private",
                  "anonymous": "Anonymous", "swap": "Swap"}
@@ -129,6 +131,70 @@ def parse_smaps(lines, executable):
         for field in category:
             category[field] += row[field]
     return {"categories": totals, "top_25_by_pss": sorted(rows, key=lambda row: -row["pss_kib"])[:25]}
+
+
+def private_memory(lines, is_regular):
+    """Partition smaps private pages once per VMA, independent of RSS and PSS."""
+    excluded = included = 0
+    identity, private = None, {}
+
+    def finish():
+        nonlocal excluded, included
+        if identity is None:
+            return
+        if private.keys() != {"Private_Clean", "Private_Dirty"}:
+            raise ValueError("incomplete private memory fields in /proc smaps")
+        clean = private["Private_Clean"]
+        included += private["Private_Dirty"]
+        if clean:
+            if is_regular(*identity):
+                excluded += clean
+            else:
+                included += clean
+
+    for line in lines:
+        if match := MAPPING_IDENTITY.fullmatch(line.rstrip("\n")):
+            finish()
+            major, minor, inode, path = match.groups()
+            identity = (int(major, 16), int(minor, 16), int(inode), path or "")
+            private = {}
+        elif line.startswith(("Private_Clean:", "Private_Dirty:")):
+            if match := MAP_FIELD.fullmatch(line.rstrip("\n")):
+                private[match[1]] = int(match[2])
+    finish()
+    if identity is None:
+        raise ValueError("no mappings in /proc smaps")
+    return {"private_excluding_clean_file_kib": included, "private_clean_file_kib": excluded}
+
+
+def process_private_memory(process):
+    shmem_devices = set()
+    with (process / "mountinfo").open() as mounts:
+        for line in mounts:
+            mount, filesystem = line.split(" - ", 1)
+            if filesystem.split()[0] in ("tmpfs", "ramfs", "devtmpfs"):
+                shmem_devices.add(tuple(map(int, mount.split()[2].split(":"))))
+    cached = {}
+
+    def is_regular(major, minor, inode, path):
+        if not inode or not path.startswith("/") or path.startswith(
+            ("/memfd:", "/SYSV", "/dev/zero", "/dev/shm/", "/dev/hugepages/")
+        ) or (major, minor) in shmem_devices:
+            return False
+        identity = (major, minor, inode)
+        if identity not in cached:
+            absolute = (process / "root") / path.removesuffix(" (deleted)").replace(r"\012", "\n")[1:]
+            try:
+                info = absolute.stat()
+                matches = (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino) == identity
+                cached[identity] = stat.S_ISREG(info.st_mode) if matches else not path.startswith("/dev/")
+            except OSError:
+                # Deleted or inaccessible mappings retain a kernel pathname and inode.
+                cached[identity] = not path.startswith("/dev/")
+        return cached[identity]
+
+    with (process / "smaps").open(encoding="utf-8", errors="surrogateescape") as mappings:
+        return private_memory(mappings, is_regular)
 
 
 def parse_maps(lines):

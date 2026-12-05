@@ -3,6 +3,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import errno
 import json
 import math
@@ -26,7 +27,10 @@ sys.dont_write_bytecode = True  # The runner must leave the measured checkout un
 
 from attribution import (CATEGORIES, GL_KEYS, MEMORY_FIELDS, SOFTWARE_NAMES, graphics_text,
                          parse_drm_fdinfo, parse_maps, parse_smaps, process_graphics_fds,
-                         qml_gl_fields, redact_home, validate_process_binary)
+                         process_private_memory, qml_gl_fields, redact_home, validate_process_binary)
+from gate import (AFTER_TICK, COLD_LABEL, GATE_RUNS, MEMORY_OFFSETS, PAIRS, SETTLED_SECONDS, SETTLING_SECONDS,
+                  cold_eviction, dgpu_changes, idle_schedule, process_maps, rss_budgets,
+                  safe_idle_delay, sampled_frames, variant_samples)
 from provenance import check_unchanged, executable_info, git, verify_build, verify_version
 
 MESA_VENDOR = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
@@ -42,6 +46,8 @@ NIRI_CONFIG = """input {}
 hotkey-overlay { skip-at-startup; }
 xwayland-satellite { off; }
 prefer-no-csd
+screenshot-path null
+output "winit" { scale 1; }
 layout {}
 """
 OUTPUT, WIDTH, HEIGHT = "HEADLESS-1", 1920, 1080
@@ -64,6 +70,8 @@ METRICS = {
     "pss_kib": "Pss",
     "pss_anon_kib": "Pss_Anon",
     "pss_file_kib": "Pss_File",
+    "pss_shmem_kib": "Pss_Shmem",
+    "anonymous_kib": "Anonymous",
     "threads": "Threads",
 }
 
@@ -117,23 +125,17 @@ def process_tree(pid):
         yield current, path, stat, tasks
 
 
-def counters(pid, *, idle=False, memory=False):
+def counters(pid, *, idle=False, rss=False):
     sample = {"timestamp_s": time.monotonic(), "cpu": {}, "switches": {}, "gpu": {}, "processes": {}}
     for current, path, stat, tasks in process_tree(pid):
         identity = (current, int(stat[19]))
         sample["cpu"][identity] = int(stat[11]) + int(stat[12])
-        if not idle:
+        if not idle and not rss:
             continue
         status = fields(read(path / "status"))
-        data = {"rss_kib": number(status.get("VmRSS", ""))}
-        if memory:
-            status.update(fields(read(path / "smaps_rollup")))
-            data.update({metric: number(status.get(field, "")) for metric, field in METRICS.items()})
-            data["uss_kib"] = total([number(status.get(field, ""))
-                                     for field in ("Private_Clean", "Private_Dirty")])
-            fds = entries(path / "fd")
-            data["fds"] = len(fds) if fds else None
-        sample["processes"][current] = data
+        sample["processes"][current] = {"rss_kib": number(status.get("VmRSS", ""))}
+        if not idle:
+            continue
         for task in tasks:
             task_stat = stat if task.name == str(current) else proc_stat(task / "stat")
             if len(task_stat) <= 19:
@@ -170,7 +172,13 @@ def window_delta(samples, name):
 def dgpu_active():
     active = {}
     for device in entries(PCI):
-        if read(device / "vendor").strip().lower() == "0x10de":
+        pci_class = read(device / "class").strip().lower()
+        vendor = read(device / "vendor").strip().lower()
+        # Include NVIDIA display controllers and non-boot PCI GPUs with a DRM render node.
+        has_render_node = any(node.name.startswith("renderD") for node in entries(device / "drm"))
+        if pci_class.startswith("0x03") and (
+            vendor == "0x10de" or (read(device / "boot_vga").strip() == "0" and has_render_node)
+        ):
             value = number(read(device / "power/runtime_active_time"))
             if value is not None:
                 active[device.name] = value
@@ -180,6 +188,40 @@ def dgpu_active():
 def memory_tree(processes):
     keys = sorted({key for data in processes.values() for key in data})
     return {key: total([data.get(key) for data in processes.values()]) for key in keys}
+
+
+def memory_sample(pid):
+    processes = {}
+    for current, path, _, _ in process_tree(pid):
+        status = fields(read(path / "status"))
+        status.update(fields(read(path / "smaps_rollup")))
+        data = {metric: number(status.get(field, "")) for metric, field in METRICS.items()}
+        data["uss_kib"] = total([number(status.get(field, ""))
+                                 for field in ("Private_Clean", "Private_Dirty")])
+        fds = entries(path / "fd")
+        data["fds"] = len(fds) if fds else None
+        try:
+            data.update(process_private_memory(path))
+        except FileNotFoundError:
+            if current == pid or (path / "stat").exists():
+                raise
+            continue
+        processes[current] = data
+    if pid not in processes:
+        raise RuntimeError("target exited during memory sampling")
+    return {"main": processes[pid], "tree": memory_tree(processes), "processes": processes}
+
+
+def memory_medians(samples):
+    result = {"samples": samples}
+    for scope in ("main", "tree", "niri", "target_tree_plus_niri"):
+        if scope not in samples[0]:
+            continue
+        result[scope] = {}
+        for key in samples[0][scope]:
+            values = [sample[scope].get(key) for sample in samples]
+            result[scope][key] = statistics.median(values) if all(v is not None for v in values) else None
+    return result
 
 
 def rss_slope(samples):
@@ -266,7 +308,7 @@ def swaylock_running():
 
 
 class Session:
-    def __init__(self, directory, args, settings, node, allow_fallback):
+    def __init__(self, directory, args, settings, node, allow_fallback, app_ids=APP_IDS):
         self.directory = directory
         self.args = args
         self.settings = settings
@@ -276,6 +318,9 @@ class Session:
         self.required = []
         self.target = None
         self.fake_niri = None
+        self.niri = None
+        self.parent_wayland = None
+        self.app_ids = app_ids
         self.last_lock_check = -math.inf
         self.heartbeat_started = None
         self.last_frame = {}
@@ -283,7 +328,7 @@ class Session:
         self.env = os.environ.copy()
         for key in (
             "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "WAYLAND_DEBUG", "DISPLAY", "SWAYSOCK",
-            "I3SOCK", "NIRI_SOCKET", "NOTIFY_SOCKET", "DBUS_SESSION_BUS_ADDRESS",
+            "I3SOCK", "NIRI_SOCKET", "NIRI_CONFIG", "NOTIFY_SOCKET", "DBUS_SESSION_BUS_ADDRESS",
             "PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR", "PULSE_SERVER", "QT_QPA_PLATFORM",
             "QS_CONFIG_NAME", "QS_CONFIG_PATH", "QS_MANIFEST", "QT_FORCE_STDERR_LOGGING",
             "WLR_BACKENDS", "WLR_RENDERER", "WLR_LIBINPUT_NO_DEVICES", "LIBGL_ALWAYS_SOFTWARE",
@@ -295,18 +340,50 @@ class Session:
         ):
             self.env.pop(key, None)
         self.env["XDG_RUNTIME_DIR"] = str(directory)
+        self.set_xdg(self.env, directory)
+        self.env["XDG_DATA_DIRS"] = "/usr/local/share:/usr/share"
+
+    @staticmethod
+    def set_xdg(env, directory):
+        env["XDG_RUNTIME_DIR"] = str(directory)
         for key in ("config", "state", "cache", "data"):
             path = directory / key
             path.mkdir(mode=0o700)
-            self.env[f"XDG_{key.upper()}_HOME"] = str(path)
-        self.env["XDG_CONFIG_DIRS"] = self.env["XDG_CONFIG_HOME"]
-        self.env["XDG_DATA_DIRS"] = "/usr/local/share:/usr/share"
-        self.env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={directory / 'no-session-bus'}"
-        self.env["PIPEWIRE_RUNTIME_DIR"] = str(directory)
-        self.env["PULSE_SERVER"] = f"unix:{directory / 'no-pulse-server'}"
+            env[f"XDG_{key.upper()}_HOME"] = str(path)
+        env["XDG_CONFIG_DIRS"] = env["XDG_CONFIG_HOME"]
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={directory / 'no-session-bus'}"
+        env["PIPEWIRE_RUNTIME_DIR"] = str(directory)
+        env["PULSE_SERVER"] = f"unix:{directory / 'no-pulse-server'}"
 
-    def spawn(self, command, name, env=None, *, stdout=None, stderr=None):
-        with (self.directory / f"{name}.log").open("wb") as log:
+    def begin_target_run(self, args, index):
+        self.target = None
+        self.args = args
+        self.target_directory = self.directory / f"r{index}"
+        self.target_directory.mkdir(mode=0o700)
+        self.target_env = self.env.copy()
+        self.set_xdg(self.target_env, self.target_directory)
+        self.qml_graphics = {}
+        if args.target == "jgt":
+            config = Path(self.target_env["XDG_CONFIG_HOME"]) / "jgt-shell"
+            config.mkdir(mode=0o700)
+            (config / "config.json").write_text(json.dumps({
+                "schemaVersion": 1,
+                "profile": "lite",
+                "graphics": {"eglVendor": "auto" if args.egl_vendor == "product" else "system"},
+            }))
+        if any(process.poll() is not None for process in self.required):
+            raise RuntimeError("the compositor or a fixture window exited")
+        if self.fake_niri is not None:
+            with self.fake_niri.lock:
+                self.fake_niri.active = 1
+                if self.fake_niri.stream is not None:
+                    self.fake_niri.stream.close()
+                    self.fake_niri.stream = None
+        else:
+            self.ipc(["niri", "msg", "action", "focus-workspace", "1"])
+
+    def spawn(self, command, name, env=None, *, directory=None, stdout=None, stderr=None):
+        with ((directory or self.directory) / f"{name}.log").open("wb") as log:
             process = subprocess.Popen(command, env=self.env if env is None else env,
                                        stdin=subprocess.DEVNULL, stdout=stdout or log,
                                        stderr=stderr or log, start_new_session=True)
@@ -320,7 +397,7 @@ class Session:
             raise RuntimeError(f"{command[0]} IPC command failed ({result.returncode})")
         return result.stdout
 
-    def start_compositor(self):
+    def start_compositor(self, fake_factory=FakeNiri):
         if self.args.compositor != "nested-niri":
             try:
                 self.start_sway(self.settings["renderer"])
@@ -328,9 +405,13 @@ class Session:
                 if self.settings["software"] or not self.allow_fallback:
                     raise
                 self.settings.update(renderer="pixman", software=True,
+                                     compositor_egl_vendor="system",
                                      software_reason="gles2 compositor startup failed")
                 self.start_sway("pixman")
-            self.fake_niri = FakeNiri(OUTPUT, WIDTH, HEIGHT, APP_IDS)
+            if self.args.compositor == "headless-niri":
+                self.start_niri(self.parent_wayland, headless=True)
+                return
+            self.fake_niri = fake_factory(OUTPUT, WIDTH, HEIGHT, self.app_ids)
             path = self.directory / "fixture.sock"
             self.fake_niri.start(path)
             self.env["NIRI_SOCKET"] = str(path)
@@ -346,16 +427,49 @@ class Session:
         host = Path(display) if Path(display).is_absolute() else Path(runtime) / display
         if not host.is_absolute() or not host.is_socket():
             raise RuntimeError("the host Wayland endpoint is not an absolute Unix socket")
+        self.start_niri(host, headless=False)
+
+    def start_niri(self, host, *, headless):
         config = self.directory / "niri.kdl"
         config.write_text(NIRI_CONFIG)
         env = dict(self.env, WAYLAND_DISPLAY=str(host))
-        compositor = self.spawn(["niri", "-c", str(config)], "compositor", env)
-        self.required.append(compositor)
+        env.pop("NIRI_SOCKET", None)
+        env.pop("SWAYSOCK", None)
+        if headless and self.settings.get("niri_egl_vendor") == "mesa":
+            env["__EGL_VENDOR_LIBRARY_FILENAMES"] = MESA_VENDOR
+        self.niri = self.spawn(["niri", "-c", str(config)], "compositor", env)
+        self.required.append(self.niri)
         wayland = self.wait_for(lambda: nested_socket(self.directory, "wayland-*"),
                                 "private Wayland socket")
         ipc = self.wait_for(lambda: nested_socket(self.directory, "niri.*.sock"),
                             "private niri IPC socket")
         self.env.update(WAYLAND_DISPLAY=str(wayland), NIRI_SOCKET=str(ipc))
+        if headless:
+            def window_id():
+                tree = json.loads(self.ipc(["swaymsg", "-s", self.env["SWAYSOCK"], "-r", "-t", "get_tree"]))
+                pending = [tree]
+                while pending:
+                    node = pending.pop()
+                    if node.get("pid") == self.niri.pid:
+                        return node["id"]
+                    pending.extend(node["nodes"] + node["floating_nodes"])
+
+            window = self.wait_for(window_id, "niri's winit window in private Sway")
+            self.sway_command(f"[con_id={window}]", "fullscreen", "enable")
+
+            def configured_output():
+                outputs = json.loads(self.ipc(["niri", "msg", "--json", "outputs"]))
+                if len(outputs) == 1:
+                    output = next(iter(outputs.values())).get("logical") or {}
+                    if (output.get("width"), output.get("height"), output.get("scale")) == (WIDTH, HEIGHT, 1):
+                        return True
+
+            self.wait_for(configured_output, "one private niri output at 1920x1080 scale 1")
+
+    def sway_command(self, *command):
+        events = json.loads(self.ipc(["swaymsg", "-s", self.env["SWAYSOCK"], "-r", *command]))
+        if not events or not all(item["success"] for item in events):
+            raise RuntimeError("private Sway rejected the command")
 
     def start_sway(self, renderer):
         runtime = self.directory / renderer
@@ -370,13 +484,8 @@ class Session:
             # the whole run. Restrict only this private test compositor to Mesa (it renders on a
             # Mesa render node anyway). The target's own EGL environment is the variable under
             # test and is left untouched.
-            mesa = Path(MESA_VENDOR)
-            if mesa.is_file():
-                env["__EGL_VENDOR_LIBRARY_FILENAMES"] = str(mesa)
-                env.pop("__EGL_VENDOR_LIBRARY_DIRS", None)
-                self.compositor_egl_vendor = "mesa"
-            else:
-                self.compositor_egl_vendor = "system"
+            if self.settings["compositor_egl_vendor"] == "mesa":
+                env["__EGL_VENDOR_LIBRARY_FILENAMES"] = MESA_VENDOR
         config = runtime / "sway.conf"
         config.write_text(SWAY_CONFIG)
         compositor = self.spawn(["sway", "-c", str(config)], renderer, env)
@@ -399,6 +508,7 @@ class Session:
             self.processes.remove(compositor)
             raise
         self.required.append(compositor)
+        self.parent_wayland = wayland
         self.env.update(WAYLAND_DISPLAY=str(wayland), SWAYSOCK=str(ipc))
 
     def check_host(self, *, force=False):
@@ -442,23 +552,28 @@ class Session:
     def start_fixture(self):
         if self.fake_niri is not None:
             return
-        self.heartbeat_started = time.monotonic()
-        env = dict(self.env, WAYLAND_DEBUG="client")
-        for index, app in enumerate(APP_IDS, 1):
+        heartbeat = self.args.compositor == "nested-niri"
+        env = self.env.copy()
+        if heartbeat:
+            self.heartbeat_started = time.monotonic()
+            env["WAYLAND_DEBUG"] = "client"
+        script = FOOT_HEARTBEAT if heartbeat else "import time; time.sleep(86400)"
+        for index, app in enumerate(self.app_ids, 1):
             command = ["foot", "-c", "/dev/null", "--app-id", app, "--hold", "--",
-                       sys.executable, "-c", FOOT_HEARTBEAT]
-            foot = self.spawn(command, f"foot-{index}", env, stderr=subprocess.PIPE)
+                       sys.executable, "-c", script]
+            foot = self.spawn(command, f"foot-{index}", env, stderr=subprocess.PIPE if heartbeat else None)
             self.required.append(foot)
-            threading.Thread(target=self.watch_frames, args=(foot,), daemon=True).start()
+            if heartbeat:
+                threading.Thread(target=self.watch_frames, args=(foot,), daemon=True).start()
 
         def windows():
             by_app = {item["app_id"]: item for item in json.loads(self.ipc(["niri", "msg", "--json", "windows"]))
-                      if item["app_id"] in APP_IDS}
-            return by_app if len(by_app) == len(APP_IDS) else None
+                      if item["app_id"] in self.app_ids}
+            return by_app if len(by_app) == len(self.app_ids) else None
 
         initial = self.wait_for(windows, "both foot windows")
         self.ipc(["niri", "msg", "action", "move-window-to-workspace", "--window-id",
-                  str(initial[APP_IDS[1]]["id"]), "--focus", "false", "2"])
+                  str(initial[self.app_ids[1]]["id"]), "--focus", "false", "2"])
 
         def separate_workspaces():
             fixture = windows()
@@ -467,21 +582,20 @@ class Session:
 
         self.wait_for(separate_workspaces, "foot windows on separate workspaces")
         self.ipc(["niri", "msg", "action", "focus-workspace", "1"])
-        self.wait_for(lambda: True if self.last_frame else None, "nested frame heartbeat")
+        if heartbeat:
+            self.wait_for(lambda: True if self.last_frame else None, "nested frame heartbeat")
 
-    def start_target(self, notify):
-        env = self.env.copy()
-        env["NOTIFY_SOCKET"] = str(self.directory / "notify")
+    def start_target(self, notify, overrides=None, name="target"):
+        env = self.target_env.copy()
+        env.update(overrides or {}, NOTIFY_SOCKET=notify.getsockname())
         if self.args.egl_vendor == "mesa":
-            # What-if measurement of the ADR-0016 eglVendor=mesa configuration, applied identically
-            # to both targets through glvnd's documented variable. jgt-shell does not yet pin the
-            # vendor itself (it logs JGT-GPU-006); results are labelled with the variant.
+            # Fixture-only comparison under an externally selected GLVND policy.
             env["__EGL_VENDOR_LIBRARY_FILENAMES"] = MESA_VENDOR
             env.pop("__EGL_VENDOR_LIBRARY_DIRS", None)
         if self.args.target == "jgt":
             command = [str(self.args.target_binary), "--stats-on-exit"]
             started = time.monotonic()
-            self.target = target = self.spawn(command, "target", env)
+            self.target = target = self.spawn(command, name, env, directory=self.target_directory)
             deadline = started + 15
             while time.monotonic() < deadline and target.poll() is None:
                 self.check_host()
@@ -506,7 +620,8 @@ class Session:
             command = [str(self.args.target_binary), "--no-color", "--log-rules",
                        "qml.debug=true;qt.rhi.general=true;qt.scenegraph.general=true",
                        "--path", str(ROOT / "benchmarks/qml-subset/shell.qml")]
-            self.target = target = self.spawn(command, "target", env, stdout=subprocess.PIPE,
+            self.target = target = self.spawn(command, name, env, directory=self.target_directory,
+                                              stdout=subprocess.PIPE,
                                               stderr=subprocess.STDOUT)
             threading.Thread(target=read_stdout, daemon=True).start()
             deadline = started + 15
@@ -520,6 +635,10 @@ class Session:
         if self.fake_niri is not None:
             self.fake_niri.close()
         self.stop_processes(self.processes)
+
+    def stop_targets(self, first):
+        self.stop_processes(self.processes[first:])
+        del self.processes[first:]
 
     @staticmethod
     def stop_processes(processes):
@@ -542,30 +661,85 @@ class Session:
             process.wait()
 
 
+def trace_frame(directory):
+    wall = time.time()
+    frames, sampled_at, latency, error = frame_snapshot(directory)
+    return {"frames": frames, "monotonic_s": sampled_at, "wall_start_s": wall,
+            "wall_end_s": time.time(), "ipc_ms": latency, "error": error}
+
+
+def frame_trace(samples, minute, settled, ticks, settled_start=0):
+    first, last = samples[settled_start], samples[settled_start + settled]
+    frames, error = sampled_frames(first, last, minute, minute)
+    if error is None and abs(last["monotonic_s"] - first["monotonic_s"] - settled) > 0.25:
+        frames, error = None, "settled window sample missed its deadline"
+    settled_result = {"frames_in_settled_window": frames, "settled_frame_error": error,
+                      "settled_window_pass": None if frames is None else frames == 0,
+                      "settled_samples": [first, last]}
+    tick_results = []
+    for boundary, (start, end) in ticks:
+        before, after = samples[start], samples[end]
+        count, error = sampled_frames(before, after, boundary - 60, boundary)
+        if error is None and not (
+            0 < boundary - before["wall_start_s"] < 1 and
+            AFTER_TICK - 0.1 <= after["wall_end_s"] - boundary < 2
+        ):
+            count, error = None, "clock tick sample missed its bracket"
+        tick_results.append({"boundary_unix_s": boundary, "frames": count, "error": error,
+                             "samples": [before, after]})
+    return {**settled_result, "clock_tick_frames_estimate": total([tick["frames"] for tick in tick_results]),
+            "clock_tick_windows": tick_results}
+
+
 def measure_idle(pid, duration, session):
+    native = session.args.target == "jgt"
+    start = time.monotonic()
+    wall = time.time()
+    settled, ticks = idle_schedule(wall, duration)
+    settled_start = safe_idle_delay(wall, settled)
+    minute = int(wall + settled_start) // 60 * 60
+    regular_offsets = {0, *range(5, math.ceil(duration), 5), duration}
+    memory_offsets = {offset for offset in MEMORY_OFFSETS if offset <= duration}
+    frame_offsets = {settled_start, settled_start + settled,
+                     *(offset for _, window in ticks for offset in window)} if native else set()
+    samples, trace, memory = [], {}, []
+    names = ("pss_kib", "uss_kib", "anonymous_kib", "pss_anon_kib")
     start_gpu = dgpu_active()
-    first = counters(pid, idle=True)
-    samples = [first]
-    start = first["timestamp_s"]
-    for offset in range(5, math.ceil(duration), 5):
+    for offset in sorted(regular_offsets | frame_offsets | memory_offsets):
         session.sleep_until(start + offset)
-        samples.append(counters(pid, idle=True))
-    session.sleep_until(start + duration)
-    samples.append(counters(pid, idle=True))
+        if offset in frame_offsets:
+            trace[offset] = trace_frame(session.target_directory)
+        if offset in regular_offsets:
+            samples.append(counters(pid, idle=True))
+            if offset == duration:
+                end_gpu = dgpu_active()
+        if offset in memory_offsets:
+            sample_time = time.monotonic()
+            sample = memory_sample(pid)
+            sample.update(offset_s=offset, elapsed_s=sample_time - start, sampled_at=utc_timestamp())
+            if session.niri is not None:
+                niri = memory_sample(session.niri.pid)["main"]
+                sample["niri"] = {name: niri[name] for name in names}
+                sample["target_tree_plus_niri"] = {
+                    name: total([sample["tree"][name], niri[name]]) for name in names}
+            memory.append(sample)
+    start = samples[0]["timestamp_s"]
     elapsed = samples[-1]["timestamp_s"] - start
     rss = [{"elapsed_s": sample["timestamp_s"] - start,
             "rss_kib": memory_tree(sample["processes"])["rss_kib"],
             "pids": sorted(sample["processes"])} for sample in samples]
     cpu, switches = (window_delta(samples, name) for name in ("cpu", "switches"))
-    return {
+    idle = {
         "elapsed_s": elapsed,
         "cpu_pct": 100 * cpu / TICKS / elapsed if cpu is not None else None,
         "context_switches_per_s": switches / elapsed if switches is not None else None,
         "rss_growth_kib_per_min": rss_slope(rss),
         "gpu_render_busy_ns": window_delta(samples, "gpu"),
-        "dgpu_runtime_active_ms": delta(start_gpu, dgpu_active()),
+        "dgpu_runtime_active_ms": delta(start_gpu, end_gpu),
         "rss_samples": rss,
+        **(frame_trace(trace, minute, settled, ticks, settled_start) if native else {}),
     }
+    return idle, memory_medians(memory)
 
 
 def read_exact(conn, size, deadline):
@@ -645,12 +819,13 @@ def nested_switch(session, index):
 
 def measure_switches(pid, session):
     native = session.args.target == "jgt"
-    initial_frame = frame_snapshot(session.directory) if native else None
+    initial_frame = frame_snapshot(session.target_directory) if native else None
     before_frame = initial_frame[0] if native else None
     switches = []
     pending = []
     with ThreadPoolExecutor(max_workers=20) as replies:
-        before = counters(pid)
+        before = counters(pid, rss=True)
+        rss = [memory_tree(before["processes"])["rss_kib"]]
         start = time.monotonic()
         for count in range(20):
             index = 2 if count % 2 == 0 else 1
@@ -667,14 +842,15 @@ def measure_switches(pid, session):
             if native:
                 # Leave time for the status reply before emitting the next switch.
                 session.sleep_until(deadline - FRAME_QUERY_TIMEOUT - 0.01)
-                frame, sampled_at, latency, error = frame_snapshot(session.directory)
+                frame, sampled_at, latency, error = frame_snapshot(session.target_directory)
                 item.update(frames_rendered=frame - before_frame if frame is not None
                             and before_frame is not None and frame >= before_frame else None,
                             frame_sample_offset_ms=(sampled_at - start) * 1000,
                             frame_ipc_ms=latency, frame_ipc_error=error)
                 before_frame = frame
             session.sleep_until(deadline)
-            after = counters(pid)
+            after = counters(pid, rss=True)
+            rss.append(memory_tree(after["processes"])["rss_kib"])
             ticks = delta(before["cpu"], after["cpu"])
             item.update(cpu_ms=1000 * ticks / TICKS if ticks is not None else None,
                         cpu_window_end_ms=(after["timestamp_s"] - start) * 1000)
@@ -682,7 +858,8 @@ def measure_switches(pid, session):
             before = after
     for item, reply in pending:
         item.update(reply.result())
-    return interaction_metrics(switches, initial_frame)
+    return {**interaction_metrics(switches, initial_frame),
+            "rss_peak_kib": max(rss) if all(value is not None for value in rss) else None}
 
 
 def interaction_metrics(switches, initial_frame):
@@ -728,10 +905,18 @@ def collect_attribution(session, target, record):
     proc = PROC / str(target.pid)
     validate_process_binary(proc, session.args.target_binary)
     if session.args.target == "jgt":
-        status, _, _, error = status_snapshot(session.directory)
+        status, _, _, error = status_snapshot(session.target_directory)
         if status is None:
             raise RuntimeError(f"post-warmup status query failed ({error})")
         stack = native_graphics(status.get("graphics_stack"))
+        if status.get("lite") is not True:
+            raise ValueError("jgt-shell did not activate the Lite profile")
+        decision = status.get("egl_vendor_decision", status["graphics_stack"].get("egl_vendor_decision"))
+        if isinstance(decision, dict):
+            record["egl_vendor_decision"] = {
+                key: graphics_text(value) for key, value in decision.items()
+                if key in ("policy", "main_device_driver", "driver", "chosen_vendor", "selected_vendor",
+                           "vendor", "reason") and isinstance(value, str)}
         memory = status.get("memory_attribution")
         if not isinstance(memory, dict):
             raise ValueError("jgt-shell did not report memory attribution")
@@ -746,64 +931,101 @@ def collect_attribution(session, target, record):
         libraries = parse_maps(stream)
     record["graphics_stack"] = {**stack, "mapped_gl_libraries": libraries,
                                 **process_graphics_fds(proc)}
+    record["graphics_stack"]["drm_residency_observable"] = any(
+        name.startswith("drm-resident-") for totals in record["graphics_stack"]["drm_memory_by_driver_bytes"].values()
+        for name in totals)
     with (proc / "smaps").open(errors="replace") as stream:
         record["memory"]["attribution"] = parse_smaps(stream, str(session.args.target_binary))
 
 
-def run_once(args, record, settings, node, allow_fallback):
-    with tempfile.TemporaryDirectory(prefix="jgt-bench-", dir="/tmp") as scratch:
-        directory = Path(scratch)
-        session = Session(directory, args, settings, node, allow_fallback)
-        try:
-            session.start_compositor()
-            session.start_fixture()
-            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
-                notify.bind(str(directory / "notify"))
-                target, record["startup_ms"] = session.start_target(notify)
-            record["ready"] = True
-            if session.fake_niri is not None:
-                wait_for(lambda: True if session.fake_niri.stream is not None else None,
-                         "the target's fake niri EventStream", [target, *session.required])
-            session.sleep_until(time.monotonic() + args.warmup)
-            memory = counters(target.pid, idle=True, memory=True)["processes"]
-            record["memory"] = {"main": memory[target.pid], "tree": memory_tree(memory),
-                                "processes": memory}
-            collect_attribution(session, target, record)
-            record["idle"] = measure_idle(target.pid, args.idle, session)
-            record["idle_survived"] = target.poll() is None
-            record["interaction_scope"] = "fake-niri" if session.fake_niri is not None else "niri"
-            record["interaction"] = measure_switches(target.pid, session)
-            session.check_host(force=True)
-            target.send_signal(signal.SIGTERM)
-            if target.returncode is not None:
-                raise RuntimeError("target exited before SIGTERM")
-            record["exit_code"] = wait_for(target.poll, "target exit after SIGTERM", session.required,
-                                          monitor=session.check_host)
-            if record["exit_code"] not in ((0,) if args.target == "jgt" else (0, -signal.SIGTERM)):
-                raise RuntimeError(f"unexpected target exit status {record['exit_code']} after SIGTERM")
-            record["terminated"] = True
-            if args.target == "jgt":
-                stats = read_stats(directory / "target.log")
-                stats["graphics_stack"] = native_graphics(stats.get("graphics_stack"))
-                record["frame_stats"] = stats
-            if any(process.poll() is not None for process in session.required):
-                raise RuntimeError("the compositor or a fixture window exited during the run")
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            session.check_host(force=True)
-            raise
-        finally:
-            session.cleanup()
-            if session.target is not None:
-                record["exit_code"] = session.target.returncode
+def measure_cold(session, candidates, record):
+    overrides = {}
+    for kind in ("CACHE", "STATE"):
+        path = session.target_directory / f"cold-{kind.lower()}"
+        path.mkdir(mode=0o700)
+        overrides[f"XDG_{kind}_HOME"] = str(path)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
+        notify.bind(str(session.target_directory / "notify-cold"))
+        record["cold_start"] = cold_eviction(candidates)
+        target, startup = session.start_target(notify, overrides, name="target-cold")
+    validate_process_binary(PROC / str(target.pid), session.args.target_binary)
+    record["cold_start"]["startup_ms"] = startup
+
+
+def run_once(args, record, session):
+    first = len(session.processes)
+    try:
+        session.begin_target_run(args, record["global_run"])
+        if session.niri is not None:
+            record["niri_compositor"] = {"pid": session.niri.pid,
+                                         "version": session.settings["versions"]["niri"]}
+            baseline = memory_sample(session.niri.pid)["main"]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
+            notify.bind(str(session.target_directory / "notify"))
+            target, record["startup_ms"] = session.start_target(notify)
+        record["ready"] = True
+        native = args.target == "jgt"
+        maps = PROC / str(target.pid) / "maps"
+        candidates = process_maps(maps) if native else {}
+        if native:
+            executable = args.target_binary.stat()
+            candidates[executable.st_dev, executable.st_ino] = str(args.target_binary)
+        if session.fake_niri is not None:
+            wait_for(lambda: True if session.fake_niri.stream is not None else None,
+                     "the target's fake niri EventStream", [target, *session.required])
+        session.sleep_until(time.monotonic() + args.warmup)
+        record["idle"], record["memory"] = measure_idle(target.pid, args.idle, session)
+        record["idle_survived"] = target.poll() is None
+        collect_attribution(session, target, record)
+        if args.matrix and any(record["memory"]["tree"].get(key) is None for key in
+                               ("pss_anon_kib", "private_excluding_clean_file_kib")):
+            raise RuntimeError("required process-tree memory counters are unavailable")
+        if session.niri is not None:
+            combined = record["memory"]["target_tree_plus_niri"]
+            record["memory"]["niri_baseline_without_target"] = {name: baseline[name] for name in combined}
+            record["memory"]["target_tree_plus_niri_delta"] = {
+                name: value - baseline[name] if value is not None and baseline[name] is not None else None
+                for name, value in combined.items()}
+        record["interaction_scope"] = "fake-niri" if session.fake_niri is not None else "niri-real"
+        record["interaction"] = measure_switches(target.pid, session)
+        session.check_host(force=True)
+        if native:
+            candidates.update(process_maps(maps))
+        if target.poll() is not None:
+            raise RuntimeError("target exited before SIGTERM")
+        target.send_signal(signal.SIGTERM)
+        record["exit_code"] = wait_for(target.poll, "target exit after SIGTERM", session.required,
+                                       monitor=session.check_host)
+        if record["exit_code"] not in ((0,) if native else (0, -signal.SIGTERM)):
+            raise RuntimeError(f"unexpected target exit status {record['exit_code']} after SIGTERM")
+        record["terminated"] = True
+        if native:
+            stats = read_stats(session.target_directory / "target.log")
+            stats["graphics_stack"] = native_graphics(stats.get("graphics_stack"))
+            record["frame_stats"] = stats
+            measure_cold(session, candidates, record)
+        if any(process.poll() is not None for process in session.required):
+            raise RuntimeError("the compositor or a fixture window exited during the run")
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        session.check_host(force=True)
+        raise
+    finally:
+        session.stop_targets(first)
+        if record["exit_code"] is None and session.target is not None:
+            record["exit_code"] = session.target.returncode
 
 
 def scalar_metrics(run):
     result = {key: run[key] for key in ("startup_ms", "exit_code") if key in run}
-    for scope in ("main", "tree"):
+    if "cold_start" in run:
+        result["cold_start.startup_ms"] = run["cold_start"].get("startup_ms")
+    for scope in ("main", "tree", "niri", "target_tree_plus_niri", "niri_baseline_without_target",
+                  "target_tree_plus_niri_delta"):
         result.update({f"{scope}.{name}": value
                        for name, value in run.get("memory", {}).get(scope, {}).items()})
     result.update({f"idle.{name}": value for name, value in run.get("idle", {}).items()
-                   if name != "rss_samples"})
+                   if type(value) in (int, float) or (value is None and not name.endswith("_error")
+                                                      and not name.endswith("_pass"))})
     result.update({f"interaction.{name}": value for name, value in run.get("interaction", {}).items()
                    if isinstance(value, (int, float)) or value is None})
     for name, value in (run.get("frame_stats") or {}).items():
@@ -818,10 +1040,37 @@ def scalar_metrics(run):
     return result
 
 
+def run_order(records):
+    keys = ("global_run", "target", "egl_vendor", "sample", "attempt", "started_at", "finished_at", "status",
+            "pair", "session_id", "target_policy", "compositor_policy", "graphics_stack",
+            "egl_vendor_decision", "measurement_scope")
+    return [{key: run.get(key) for key in keys} for run in records if "global_run" in run]
+
+
+def order_table(order):
+    lines = ["## Actual run order (UTC)", "",
+             "| Global run | Pair | Target | Target policy | Compositor policy | Sample | Attempt | Started | Finished | Status | GL / EGL identity | Scope |",
+             "|---:|---|---|---|---|---:|---:|---|---|---|---|---|"]
+    keys = ("global_run", "pair", "target", "target_policy", "compositor_policy", "sample",
+            "attempt", "started_at", "finished_at", "status")
+    for run in order:
+        graphics = run["graphics_stack"] or {}
+        identity = " / ".join(graphics[key] for key in (*GL_KEYS, "egl_vendor", "egl_version")
+                              if graphics.get(key))
+        if run["egl_vendor_decision"]:
+            identity += " / " + json.dumps(run["egl_vendor_decision"], sort_keys=True)
+        policy = run["compositor_policy"]
+        row = dict(run, compositor_policy=", ".join(f"{key}={value}" for key, value in policy.items()))
+        cells = [row[key] for key in keys] + [identity or "unavailable", run["measurement_scope"]]
+        lines.append("| " + " | ".join(str(cell if cell is not None else "—").replace("|", "&#124;")
+                                      .replace("\n", " ") for cell in cells) + " |")
+    return [*lines, ""]
+
+
 def summarize(records, settings):
     grouped = {target: [run for run in records if run["target"] == target]
                for target in sorted({run["target"] for run in records})}
-    result = {"settings": settings, "targets": {},
+    result = {"settings": settings, "targets": {}, "run_order": run_order(records),
               "invalid_runs": [{key: run[key] for key in ("run", "sample", "attempt", "target", "status", "error")}
                                for run in records if run["status"] != "ok"]}
     for target, runs in grouped.items():
@@ -838,17 +1087,18 @@ def summarize(records, settings):
             }
         budgets = {}
         if target == "jgt":
-            for label, metric, limit in (
-                ("Lite RSS (KiB)", "tree.rss_kib", 45 * 1024),
-                ("Balanced RSS (KiB)", "tree.rss_kib", 60 * 1024),
-                ("Idle CPU (%)", "idle.cpu_pct", 0.1),
-            ):
+            for label, metric, limit in (*rss_budgets(), ("Idle CPU (%)", "idle.cpu_pct", 0.1)):
                 values = [sample[metric] for sample in samples if sample.get(metric) is not None]
                 budgets[label] = {"limit": limit, "over": sum(value > limit for value in values),
                                   "n": len(values)}
         attribution = [run["memory"]["attribution"]["categories"] for run in successful
                        if "attribution" in run.get("memory", {})]
+        settled = [run.get("idle", {}).get("settled_window_pass") for run in successful]
         result["targets"][target] = {"completed": len(samples), "attempted": len(runs),
+                                     "settled_window_gate": {label: sum(value is expected for value in settled)
+                                                             for label, expected in (("pass", True), ("fail", False),
+                                                                                     ("unverified", None))}
+                                     if target == "jgt" else None,
                                      "metrics": metrics, "budget_comparisons": budgets,
                                      "memory_attribution_median_kib": {
                                          category: {f"{key}_kib": statistics.median(
@@ -863,21 +1113,27 @@ def write_json(path, data):
     path.write_text(json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n")
 
 
-def write_summary(out, summary):
-    write_json(out / "summary.json", summary)
+def summary_lines(summary, *, include_order=True):
     settings = summary["settings"]
     renderer = settings["renderer"] + (" (software)" if settings["software"] else "")
-    lines = ["# JGT subset benchmark", "",
-             f"{settings['compositor']}, renderer {renderer}, requested EGL policy {settings['egl_vendor']}, "
+    lines = [f"{settings['compositor']}, renderer {renderer}, requested EGL policy {settings['egl_vendor']}, "
              f"{settings['warmup_s']} s warmup, {settings['idle_s']} s idle.", "",
-             "Idle RSS budgets are 45 MiB for Lite and 60 MiB for Balanced. "
-             "Idle CPU budget is 0.1% of one logical CPU. PSS and USS gating remains OPEN-5.", ""]
+             "RSS budgets are non-gating. Idle CPU budget is 0.1% of one logical CPU.", ""]
     if settings.get("software_reason"):
         lines.extend([f"Software rendering selection — {settings['software_reason']}.", ""])
+    if summary.get("session_error"):
+        detail = " ".join(summary["session_error"].splitlines())
+        lines.extend([f"Private session failed — {detail}.", ""])
+    if include_order and summary["run_order"]:
+        lines.extend(order_table(summary["run_order"]))
     for target, data in summary["targets"].items():
         lines.extend([f"## {target} / {settings['egl_vendor']}", "",
-                      f"{data['completed']} of {data['attempted']} runs completed.", "",
-                      "| Metric | Median | Min | Max | Samples |", "|---|---:|---:|---:|---:|"])
+                      f"{data['completed']} of {data['attempted']} runs completed.", ""])
+        if gate := data["settled_window_gate"]:
+            lines.extend([f"Zero-frame settled window — {gate['pass']} pass, {gate['fail']} fail, "
+                          f"{gate['unverified']} unverified.", "",
+                          f"Startup with dropped file cache — {COLD_LABEL}.", ""])
+        lines.extend(["| Metric | Median | Min | Max | Samples |", "|---|---:|---:|---:|---:|"])
         for name, stats in data["metrics"].items():
             values = ["—" if stats[key] is None else f"{stats[key]:.6g}"
                       for key in ("median", "min", "max", "n")]
@@ -902,22 +1158,35 @@ def write_summary(out, summary):
             lines.append(f"- Run {run['run']} ({run['target']}, sample {run['sample']}, "
                          f"attempt {run['attempt']}) **{run['status']}** — {reason}")
         lines.append("")
-    (out / "summary.md").write_text("\n".join(lines))
+    return lines
+
+
+def write_summary(out, summary):
+    write_json(out / "summary.json", summary)
+    (out / "summary.md").write_text("\n".join(["# JGT subset benchmark", "", *summary_lines(summary)]))
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", choices=("jgt", "qml"))
-    parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("--warmup", type=float, default=10, metavar="S")
-    parser.add_argument("--idle", type=float, default=60, metavar="S")
-    parser.add_argument("--compositor", choices=("headless-gpu", "nested-niri", "headless-sway"),
+    targets = parser.add_mutually_exclusive_group()
+    targets.add_argument("--target", choices=("jgt", "qml"))
+    targets.add_argument("--matrix", action="store_true", help="run both targets in matched EGL policy pairs")
+    parser.add_argument("--egl-pair", choices=PAIRS,
+                        help="matrix policy pair (default: system and Mesa fixture)")
+    parser.add_argument("--order", choices=("interleaved", "grouped"), default="interleaved",
+                        help="matrix variant order (default: interleaved)")
+    parser.add_argument("--runs", type=int, default=GATE_RUNS)
+    parser.add_argument("--warmup", type=float, default=SETTLING_SECONDS, metavar="S")
+    parser.add_argument("--idle", type=float, default=MEMORY_OFFSETS[-1], metavar="S")
+    parser.add_argument("--compositor", choices=("headless-gpu", "headless-niri", "nested-niri", "headless-sway"),
                         default="headless-gpu", help="compositor mode (default: headless-gpu)")
     parser.add_argument("--allow-software", action="store_true",
                         help="allow pixman with llvmpipe for headless runs")
     parser.add_argument("--repeat-invalid", type=int, default=2, metavar="N",
                         help="retry each invalid run up to N times (default: 2)")
-    parser.add_argument("--egl-vendor", choices=("system", "mesa"), default="system")
+    parser.add_argument("--egl-vendor", choices=("system", "mesa", "product"))
+    parser.add_argument("--compositor-egl-vendor", choices=("system", "mesa"),
+                        help="GLVND policy for private GLES2 Sway and headless niri")
     parser.add_argument("--render-node", type=Path, metavar="PATH",
                         help="DRM render node for the headless-gpu compositor (default: the boot-VGA node; "
                              "the harness never falls back to another node by itself)")
@@ -928,8 +1197,15 @@ def parse_args():
     args = parser.parse_args()
     if args.self_test:
         return args
-    if args.target is None or args.out is None:
-        parser.error("--target and --out are required for benchmark runs")
+    if (args.target is None and not args.matrix) or args.out is None:
+        parser.error("--target or --matrix, and --out, are required for benchmark runs")
+    if args.matrix and args.egl_vendor:
+        parser.error("select matrix target policies with --egl-pair")
+    if not args.matrix and args.egl_pair:
+        parser.error("--egl-pair requires --matrix")
+    args.egl_vendor = args.egl_vendor or "system"
+    if args.target == "qml" and args.egl_vendor == "product":
+        parser.error("the product EGL policy applies to JGT")
     if args.runs < 1:
         parser.error("--runs must be positive")
     if not math.isfinite(args.warmup) or args.warmup < 0:
@@ -940,8 +1216,13 @@ def parse_args():
         parser.error("--repeat-invalid must be nonnegative")
     if args.compositor == "headless-sway" and not args.allow_software:
         parser.error("headless-sway requires --allow-software")
-    if args.egl_vendor == "mesa" and not Path(MESA_VENDOR).is_file():
-        parser.error(f"--egl-vendor mesa requires {MESA_VENDOR}")
+    if args.compositor == "headless-niri" and (args.allow_software or args.render_node is not None):
+        parser.error("headless-niri requires GLES2 on the boot-VGA node")
+    if (args.egl_vendor == "mesa" or (args.matrix and args.egl_pair not in ("system", "product-system"))
+            or args.compositor_egl_vendor == "mesa") and not Path(MESA_VENDOR).is_file():
+        parser.error(f"this configuration requires {MESA_VENDOR}")
+    if args.compositor_egl_vendor == "mesa" and args.compositor in ("headless-sway", "nested-niri"):
+        parser.error("Mesa compositor pinning requires private GLES2 Sway")
     return args
 
 
@@ -1014,6 +1295,192 @@ def test_attribution():
     return result
 
 
+def test_gate():
+    from unittest.mock import Mock, patch
+
+    slots = list(variant_samples(GATE_RUNS, interleaved=True))
+    assert [target for target, _ in slots] == ["jgt", "qml", "qml", "jgt"] * 3
+    assert [sample for target, sample in slots if target == "qml"] == list(range(1, 7))
+    assert list(variant_samples(2, interleaved=False)) == [("jgt", 1), ("jgt", 2), ("qml", 1), ("qml", 2)]
+    assert safe_idle_delay(118, SETTLED_SECONDS) == 3 and safe_idle_delay(120, SETTLED_SECONDS) == 1
+    assert safe_idle_delay(125, SETTLED_SECONDS) == 0
+    settled, ticks = idle_schedule(100, 140)
+    assert settled == 5 and ticks == [(120, (19.5, 21)), (180, (79.5, 81)), (240, (139.5, 141))]
+    assert idle_schedule(110, 2) == (2, [])
+
+    def frame(offset, count):
+        return {"frames": count, "wall_start_s": 100 + offset, "wall_end_s": 100 + offset + 0.01,
+                "monotonic_s": 200 + offset + 0.01, "error": None}
+
+    trace = {offset: frame(offset, count) for offset, count in zip(
+        (0, 5, 19.5, 21, 79.5, 81, 139.5, 141), (7, 7, 8, 9, 10, 11, 12, 14)
+    )}
+    result = frame_trace(trace, 60, settled, ticks)
+    assert result["settled_window_pass"] is True and result["clock_tick_frames_estimate"] == 4
+    trace[5]["frames"] = 8
+    assert frame_trace(trace, 60, settled, ticks)["settled_window_pass"] is False
+    trace[5]["wall_end_s"] = 120
+    trace[19.5]["error"] = "timeout"
+    result = frame_trace(trace, 60, settled, ticks)
+    assert result["frames_in_settled_window"] is None and result["clock_tick_frames_estimate"] is None
+    assert result["clock_tick_windows"][1]["frames"] == 1
+    assert dgpu_changes({"a": 8, "b": 1}, {"a": 11, "c": 2}) == {"a": 3}
+
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch)
+        proc = path / "proc"
+        line = "10-20 r--p 00 08:02 {} {}\n"
+        for pid, uid, inode in ((10, 1000, 42), (11, 1001, 43)):
+            process = proc / str(pid)
+            process.mkdir(parents=True)
+            (process / "status").write_text(f"Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+            (process / "maps").write_text(line.format(inode, "/usr/lib/another hard link"))
+        mapped = path / "target-maps"
+        mapped.write_text(line.format(42, "/usr/lib/shared") + line.format(43, "/usr/lib/private copy")
+                          + line.format(44, "/usr/lib/removed (deleted)"))
+        requested = []
+
+        def advise(_identity, filename):
+            requested.append(filename)
+            if filename.endswith("(deleted)"):
+                raise OSError(errno.ENOENT, "mapping was deleted")
+
+        files = process_maps(mapped)
+        report = cold_eviction(files, proc, 1000, advise)
+        assert report["evicted"] == ["/usr/lib/private copy"] and report["skipped_shared"] == ["/usr/lib/shared"]
+        assert requested == ["/usr/lib/private copy", "/usr/lib/removed (deleted)"]
+        assert report["skipped_other"][0]["reason"] == "mapping was deleted"
+
+        settings = {"compositor": "headless-gpu", "renderer": "gles2", "software": False,
+                    "egl_vendor": "system", "warmup_s": 0, "idle_s": 1}
+        args = argparse.Namespace(target="jgt", egl_vendor="system", out=path, runs=2, repeat_invalid=5,
+                                  matrix=False, allow_software=False)
+        gpu_readings = iter({"gpu": reading} for reading in (0, 1, 2, 2, 2, 2, 5, 5))
+
+        def fake_run(_args, record, *_):
+            if record["global_run"] in (2, 3):
+                raise RuntimeError("fixture failure")
+            record.update(startup_ms=20 * record["global_run"], idle={"settled_window_pass": True})
+
+        verified = []
+        key = ("jgt", "system")
+        variants = {key: (args, settings, [])}
+        with patch(__name__ + ".dgpu_active", side_effect=lambda: next(gpu_readings)), \
+                patch(__name__ + ".run_once", side_effect=fake_run), \
+                patch.object(Session, "start_fixture"), patch.object(Session, "start_compositor") as compositor:
+            assert measure(args, variants, [(key, 1), (key, 2)], None,
+                           lambda *_: verified.append(True)) == 1
+            compositor.assert_called_once()
+        summary = json.loads((path / "summary.json").read_text())
+        assert [run["status"] for run in summary["run_order"]] == ["contaminated", "invalid", "invalid", "ok"]
+        assert [run["global_run"] for run in summary["run_order"]] == [1, 2, 3, 4]
+        assert len({run["session_id"] for run in summary["run_order"]}) == 1
+        assert all(run["started_at"].endswith("+00:00") and run["finished_at"] >= run["started_at"]
+                   for run in summary["run_order"])
+        assert summary["targets"]["jgt"]["metrics"]["startup_ms"]["median"] == 80
+        assert len(verified) == 8
+
+        runtime = path / "runtime"
+        runtime.mkdir()
+        with patch.dict(os.environ, {"WAYLAND_DISPLAY": "live", "NIRI_SOCKET": "/live/niri.sock",
+                                     "__EGL_VENDOR_LIBRARY_FILENAMES": "forced"}):
+            session = Session(runtime, argparse.Namespace(compositor="headless-niri"),
+                              {"niri_egl_vendor": "mesa", "compositor_egl_vendor": "system"}, None, False)
+        assert not {"WAYLAND_DISPLAY", "NIRI_SOCKET", "__EGL_VENDOR_LIBRARY_FILENAMES"} & session.env.keys()
+        host = runtime / "gles2/wayland-1"
+        session.env["SWAYSOCK"] = str(host.with_name("sway-ipc.test.sock"))
+        child = Mock(pid=99, **{"poll.return_value": None})
+        tree = {"nodes": [{"pid": 99, "id": 7}], "floating_nodes": []}
+        output = {"winit": {"logical": {"width": 1920, "height": 1080, "scale": 1}}}
+        with patch.object(session, "spawn", return_value=child) as spawn, \
+                patch.object(session, "ipc", side_effect=map(json.dumps, (tree, [{"success": True}], output))), \
+                patch.object(session, "wait_for", side_effect=lambda check, _: check()), \
+                patch(__name__ + ".nested_socket", side_effect=(runtime / "wayland-1", runtime / "niri.1.sock")):
+            session.start_niri(host, headless=True)
+        command, _, env = spawn.call_args.args
+        assert command == ["niri", "-c", str(runtime / "niri.kdl")]
+        assert env["WAYLAND_DISPLAY"] == str(host) and env["XDG_RUNTIME_DIR"] == str(runtime)
+        assert "NIRI_SOCKET" not in env and env["__EGL_VENDOR_LIBRARY_FILENAMES"] == MESA_VENDOR
+        assert session.env["NIRI_SOCKET"] == str(runtime / "niri.1.sock")
+        assert "__EGL_VENDOR_LIBRARY_FILENAMES" not in session.env
+        session.settings["niri_egl_vendor"] = "system"
+        with patch.object(session, "spawn", return_value=child) as spawn, \
+                patch.object(session, "ipc", side_effect=map(json.dumps, (tree, [{"success": True}], output))), \
+                patch.object(session, "wait_for", side_effect=lambda check, _: check()), \
+                patch(__name__ + ".nested_socket", side_effect=(runtime / "wayland-1", runtime / "niri.1.sock")):
+            session.start_niri(host, headless=True)
+        assert "__EGL_VENDOR_LIBRARY_FILENAMES" not in spawn.call_args.args[2]
+        with patch.object(session, "spawn", return_value=child) as spawn, \
+                patch.object(session, "ipc", return_value=json.dumps([
+                    {"name": OUTPUT, "current_mode": {"width": WIDTH, "height": HEIGHT}, "scale": 1}])), \
+                patch(__name__ + ".nested_socket", side_effect=(host, host.with_name("sway-ipc.test.sock"))):
+            session.start_sway("gles2")
+        assert "__EGL_VENDOR_LIBRARY_FILENAMES" not in spawn.call_args.args[2]
+        target = argparse.Namespace(compositor="headless-niri", target="jgt", egl_vendor="product",
+                                    target_binary=Path("/fixture/jgt"))
+        with patch.object(session, "ipc"):
+            session.begin_target_run(target, 1)
+        config = session.target_directory / "config/jgt-shell/config.json"
+        assert json.loads(config.read_text())["graphics"]["eglVendor"] == "auto"
+        notify = Mock(**{"getsockname.return_value": "/fixture/notify", "recv.return_value": b"READY=1"})
+        with patch.object(session, "spawn", return_value=child) as spawn, \
+                patch("select.select", return_value=([notify], [], [])):
+            session.start_target(notify)
+        assert "__EGL_VENDOR_LIBRARY_FILENAMES" not in spawn.call_args.args[2]
+        for policy in ("system", "mesa"):
+            target.egl_vendor = policy
+            with patch.object(session, "ipc"):
+                session.begin_target_run(target, 2 if policy == "system" else 3)
+            with patch.object(session, "spawn", return_value=child) as spawn, \
+                    patch("select.select", return_value=([notify], [], [])):
+                session.start_target(notify)
+            assert ("__EGL_VENDOR_LIBRARY_FILENAMES" in spawn.call_args.args[2]) == (policy == "mesa")
+
+
+def test_memory_sampling():
+    from unittest.mock import patch
+
+    now = [100.0]
+    readings = iter((1, 90, 3))
+
+    def fake_memory(_pid):
+        memory = {"pss_anon_kib": next(readings)}
+        return {"main": memory, "tree": memory, "processes": {42: memory}}
+
+    def fake_counters(_pid, **_mode):
+        return {"timestamp_s": now[0], "cpu": {42: 1}, "switches": {}, "gpu": {},
+                "processes": {42: {"rss_kib": 100}}}
+
+    def sleep(deadline):
+        now[0] = deadline
+
+    session = argparse.Namespace(args=argparse.Namespace(target="qml"), niri=None, sleep_until=sleep)
+    with patch("time.monotonic", side_effect=lambda: now[0]), \
+            patch("time.time", side_effect=lambda: now[0]), \
+            patch(__name__ + ".dgpu_active", return_value={}), \
+            patch(__name__ + ".memory_sample", side_effect=fake_memory), \
+            patch(__name__ + ".counters", side_effect=fake_counters):
+        idle, memory = measure_idle(42, 60, session)
+    assert idle["elapsed_s"] == 60 and memory["tree"]["pss_anon_kib"] == 3
+    assert [sample["elapsed_s"] for sample in memory["samples"]] == [0, 30, 60]
+
+    with tempfile.TemporaryDirectory() as scratch:
+        process = Path(scratch)
+        (process / "mountinfo").write_text("1 0 0:27 / /shmem rw - tmpfs tmpfs rw\n")
+        (process / "smaps").write_text("".join(
+            f"10-20 rw-p 0 {device} {inode} {name}\nPrivate_Clean: {clean} kB\nPrivate_Dirty: 2 kB\n"
+            for device, inode, name, clean in (
+                ("08:02", 123, "/usr/lib/file (deleted)", 100),
+                ("00:00", 0, "[heap]", 3),
+                ("00:01", 24, "/memfd:test (deleted)", 4),
+                ("00:1b", 25, "/shmem/fixture", 5),
+                ("00:1b", 26, "/dev/shm/shared", 6),
+            )
+        ))
+        assert process_private_memory(process) == {
+            "private_clean_file_kib": 100, "private_excluding_clean_file_kib": 28}
+
+
 def self_test():
     attribution = test_attribution()
     print("PASS smaps, maps, DRM fdinfo, Qt GL logs, and build provenance")
@@ -1082,6 +1549,10 @@ def self_test():
         else:
             raise AssertionError("a proprietary NVIDIA render node was accepted")
     print("PASS statistics, invalid-run summary, and render-node selection")
+    test_gate()
+    print("PASS ABBA schedule, settled and tick sampling, cold mapping filter, contamination retries, and niri isolation")
+    test_memory_sampling()
+    print("PASS 0/30/60 s memory medians and private-file exclusion")
     server = FakeNiri(OUTPUT, WIDTH, HEIGHT, APP_IDS)
     try:
         test_fake_niri(server)
@@ -1106,9 +1577,21 @@ def test_fake_niri(server):
             with client.makefile("rb") as stream:
                 return json.loads(stream.readline())
 
-    assert request(json_line("Version")) == {"Ok": {"Version": "26.04"}}
-    output = request(json_line("Outputs"))["Ok"]["Outputs"][OUTPUT]["logical"]
+    # Literal request bytes emitted by niri msg 26.04.
+    assert request(b'"Version"\n') == {"Ok": {"Version": "26.04"}}
+    outputs = request(b'"Outputs"\n')["Ok"]["Outputs"]
+    assert outputs.keys() == {OUTPUT}
+    assert outputs[OUTPUT]["is_custom_mode"] is False
+    output = outputs[OUTPUT]["logical"]
     assert (output["width"], output["height"], output["scale"]) == (WIDTH, HEIGHT, 1)
+    workspaces = request(b'"Workspaces"\n')["Ok"]["Workspaces"]
+    windows = request(b'"Windows"\n')["Ok"]["Windows"]
+    assert [workspace["idx"] for workspace in workspaces] == [1, 2]
+    assert tuple(window["app_id"] for window in windows) == APP_IDS
+    assert windows[0]["layout"].keys() == {
+        "pos_in_scrolling_layout", "tile_size", "window_size",
+        "tile_pos_in_workspace_view", "window_offset_in_tile",
+    }
     assert request(b"{\n") == {"Err": "error parsing request"}
     client, peer = socket.socketpair()
     with client, client.makefile("rb") as stream:
@@ -1123,11 +1606,17 @@ def test_fake_niri(server):
         ]
         assert [item["output"] for item in burst[0]["WorkspacesChanged"]["workspaces"]] == [OUTPUT, OUTPUT]
         assert tuple(item["app_id"] for item in burst[1]["WindowsChanged"]["windows"]) == APP_IDS
+        assert workspaces == burst[0]["WorkspacesChanged"]["workspaces"]
+        assert windows == burst[1]["WindowsChanged"]["windows"]
         for action, index in (({"FocusWorkspace": {"reference": {"Id": 2}}}, 2),
                               ({"FocusWindow": {"id": 1}}, 1)):
             assert request(json_line({"Action": action})) == {"Ok": "Handled"}
             assert json.loads(stream.readline()) == {"WorkspaceActivated": {"id": index, "focused": True}}
             assert json.loads(stream.readline()) == {"WindowFocusChanged": {"id": index}}
+            workspaces = request(b'"Workspaces"\n')["Ok"]["Workspaces"]
+            windows = request(b'"Windows"\n')["Ok"]["Windows"]
+            assert [item["id"] for item in workspaces if item["is_focused"]] == [index]
+            assert [item["id"] for item in windows if item["is_focused"]] == [index]
         for index in (2, 1) * 10:
             assert server.switch(index)
             assert json.loads(stream.readline()) == {"WorkspaceActivated": {"id": index, "focused": True}}
@@ -1138,122 +1627,258 @@ def interrupt(_signum, _frame):
     raise KeyboardInterrupt
 
 
-def main():
-    args = parse_args()
-    if args.self_test:
-        return self_test()
-    args.jgt_binary = args.jgt_binary.resolve()
-    args.out = args.out.resolve()
-    commands = ["foot", "niri"] if args.compositor == "nested-niri" else ["sway", "swaymsg"]
-    env = os.environ.copy()
-    env.pop("__EGL_VENDOR_LIBRARY_FILENAMES", None)
-    env.pop("__EGL_VENDOR_LIBRARY_DIRS", None)
-    try:
-        jgt_build = verify_build(args.jgt_binary, ROOT, env, args.allow_dirty)
-        if args.out.is_relative_to(ROOT):
-            try:
-                git(ROOT, "check-ignore", "--", str(args.out))
-            except subprocess.CalledProcessError:
-                raise ValueError("--out inside the checkout must be Git-ignored") from None
-        args.target_binary = args.jgt_binary
-        target_binary = {key: jgt_build[key] for key in ("path", "sha256", "version_output")}
-        if args.target == "qml":
-            executable = shutil.which("quickshell")
-            if executable is None:
-                raise ValueError("required program unavailable: quickshell")
-            args.target_binary = Path(executable).resolve()
-            target_binary = executable_info(args.target_binary, ROOT, env)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise SystemExit(redact_home(str(error))) from None
-
+def compositor_settings(args, env):
+    commands = []
+    if args.compositor != "nested-niri":
+        commands.extend(("sway", "swaymsg"))
+    if args.compositor in ("nested-niri", "headless-niri"):
+        commands.extend(("foot", "niri"))
     for command in commands:
         if not shutil.which(command):
-            raise SystemExit(f"required program unavailable: {command}")
+            raise ValueError(f"required program unavailable: {command}")
     versions = {command: subprocess.check_output([command, "--version"], env=env, text=True, timeout=5).strip()
                 for command in commands if command != "swaymsg"}
-    if args.target == "qml":
-        versions["quickshell"] = target_binary["version_output"]
-        if not re.match(r"quickshell 0\.2\.1\b", versions["quickshell"]):
-            raise SystemExit("the QML subset requires Quickshell 0.2.1")
     if "sway" in versions and not re.match(r"sway version 1\.12\b", versions["sway"]):
-        raise SystemExit("the headless harness requires sway 1.12")
+        raise ValueError("the headless harness requires sway 1.12")
+    if args.compositor == "headless-niri" and not re.match(r"niri 26\.04\b", versions["niri"]):
+        raise ValueError("the headless-niri harness requires niri 26.04")
 
     node = None
-    settings = {"compositor": args.compositor, "egl_vendor": args.egl_vendor,
-                "compositor_egl_vendor": "mesa" if args.compositor == "headless-gpu" and Path(MESA_VENDOR).is_file() else "system",
-                "warmup_s": args.warmup, "idle_s": args.idle, "requested_runs": args.runs,
-                "repeat_invalid": args.repeat_invalid, "versions": versions,
-                "jgt_build": jgt_build, "target_binary": target_binary,
-                "kernel": platform.release(), "machine": platform.machine(),
-                "clock_ticks_per_second": TICKS,
+    settings = {"compositor": args.compositor, "compositor_egl_vendor": "system", "versions": versions,
                 "compositor_config": NIRI_CONFIG if args.compositor == "nested-niri" else SWAY_CONFIG}
     if args.compositor == "nested-niri":
         settings.update(renderer="niri", software=None)
     elif args.compositor == "headless-sway":
         settings.update(renderer="pixman", software=True, software_reason="headless-sway requested")
     else:
+        if args.compositor == "headless-niri":
+            if args.allow_software or args.render_node is not None:
+                raise ValueError("headless-niri requires the boot-VGA node")
+            settings["nested_compositor_config"] = NIRI_CONFIG
         node, driver, boot = render_node(explicit=args.render_node)
         if node is None and not args.allow_software:
-            raise SystemExit("no boot-VGA DRM render node found for headless-gpu; pass --render-node "
-                             "/dev/dri/renderDN to choose one explicitly, or --allow-software for pixman")
+            raise ValueError(f"no boot-VGA DRM render node found for {args.compositor}")
         settings.update(renderer="gles2" if node else "pixman", software=node is None,
                         drm_driver=driver, boot_vga_matched=boot,
                         render_node_source=None if node is None else
                         "explicit" if args.render_node is not None else "boot_vga")
         if node is None:
             settings["software_reason"] = "no boot-VGA DRM render node"
+        elif args.compositor_egl_vendor is not None or Path(MESA_VENDOR).is_file():
+            settings["compositor_egl_vendor"] = args.compositor_egl_vendor or "mesa"
+    if args.compositor in ("headless-niri", "nested-niri"):
+        settings["niri_egl_vendor"] = settings["compositor_egl_vendor"]
+    return settings, node
 
-    args.out.mkdir(parents=True, exist_ok=True)
-    if any((args.out / name).exists() for name in ("summary.json", "summary.md")) or any(args.out.glob("run-*.json")):
-        raise SystemExit("choose a fresh --out directory to preserve previous results")
-    records = []
-    completed = 0
-    interrupted = False
+
+def utc_timestamp():
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def apply_contamination(record, changes):
+    record["dgpu_runtime_active_by_device_ms"] = changes
+    record["dgpu_contaminated"] = any(changes.values()) if changes else None
+    if record["dgpu_contaminated"] and record["status"] != "interrupted":
+        if record["status"] != "ok":
+            record["measurement_failure"] = {"status": record["status"], "error": record["error"]}
+        record.update(status="contaminated", error="device-wide dGPU runtime-active counter changed")
+
+
+def run_attempt(args, settings, session, record, verify):
     provenance_failed = False
-    signal.signal(signal.SIGTERM, interrupt)
+    record["started_at"] = utc_timestamp()
     try:
-        for sample in range(1, args.runs + 1):
-            for attempt in range(1, args.repeat_invalid + 2):
-                index = len(records) + 1
-                record = {"target": args.target, "run": index, "sample": sample,
-                          "attempt": attempt, "status": "ok", "exit_code": None, "frame_stats": None,
-                          "ready": False, "idle_survived": False, "terminated": False}
-                try:
-                    check_unchanged(args, settings, ROOT)
-                    try:
-                        run_once(args, record, settings, node, args.allow_software and completed == 0)
-                    except KeyboardInterrupt:
-                        record.update(status="interrupted", error="interrupted")
-                    except HostLocked as error:
-                        record.update(status="invalid-host-locked", error=redact_home(str(error)))
-                    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                        record.update(status="invalid", error=redact_home(str(error)))
-                    check_unchanged(args, settings, ROOT)
-                except (OSError, ValueError, subprocess.SubprocessError) as error:
-                    provenance_failed = True
-                    record.update(status="invalid-provenance", error=redact_home(str(error)))
-                record["settings"] = settings.copy()
-                records.append(record)
-                write_json(args.out / f"run-{index:03d}.json", record)
-                if provenance_failed:
-                    break
-                if record["status"] == "ok":
-                    completed += 1
-                    break
-                if record["status"] == "interrupted":
-                    raise KeyboardInterrupt
-                if record["status"] == "invalid-host-locked" and attempt <= args.repeat_invalid:
-                    deadline = time.monotonic() + 30
-                    while time.monotonic() < deadline and swaylock_running():
-                        time.sleep(0.5)
+        verify(args, settings)
+        start_gpu = dgpu_active()
+        try:
+            run_once(args, record, session)
+        except KeyboardInterrupt:
+            record.update(status="interrupted", error="interrupted")
+        except HostLocked as error:
+            record.update(status="invalid-host-locked", error=redact_home(str(error)))
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            record.update(status="invalid", error=redact_home(str(error)))
+        finally:
+            apply_contamination(record, dgpu_changes(start_gpu, dgpu_active()))
+        verify(args, settings)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        provenance_failed = True
+        record.update(status="invalid-provenance", error=redact_home(str(error)))
+    record["finished_at"] = utc_timestamp()
+    record["settings"] = settings.copy()
+    return provenance_failed
+
+
+def run_plan(args, variants, plan, verify, session, records):
+    policy = {key: session.settings[key] for key in
+              ("compositor", "renderer", "compositor_egl_vendor", "niri_egl_vendor", "drm_driver",
+               "render_node_source", "boot_vga_matched", "software") if key in session.settings}
+    for key, sample in plan:
+        variant, settings, records_for_variant = variants[key]
+        settings.update(policy)
+        if "software_reason" in session.settings:
+            settings["software_reason"] = session.settings["software_reason"]
+        # Contaminated samples have at most two retries even with a larger invalid-run limit.
+        contaminated_sample = False
+        for attempt in range(1, args.repeat_invalid + 2):
+            index = len(records_for_variant) + 1
+            record = {"target": variant.target, "egl_vendor": variant.egl_vendor,
+                      "target_policy": variant.egl_vendor, "compositor_policy": policy,
+                      "session_id": session.directory.name, "pair": settings.get("pair"),
+                      "measurement_scope": "fixture only" if variant.egl_vendor == "mesa" else "no target injection",
+                      "global_run": len(records) + 1, "run": index, "sample": sample,
+                      "attempt": attempt, "status": "ok", "exit_code": None, "frame_stats": None,
+                      "ready": False, "idle_survived": False, "terminated": False}
+            provenance_failed = run_attempt(variant, settings, session, record, verify)
+            records.append(record)
+            records_for_variant.append(record)
+            write_json(variant.out / f"run-{index:03d}.json", record)
+            contaminated_sample |= record.get("dgpu_contaminated") is True
+            if record["status"] == "interrupted":
+                raise KeyboardInterrupt
             if provenance_failed:
+                return False
+            if record["status"] == "ok" or (contaminated_sample and attempt >= 3):
                 break
-    except KeyboardInterrupt:
-        interrupted = True
-    write_summary(args.out, summarize(records, settings))
-    if interrupted:
-        return 130
-    return int(provenance_failed or completed < args.runs)
+            if record["status"] == "invalid-host-locked" and attempt <= args.repeat_invalid:
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline and swaylock_running():
+                    time.sleep(0.5)
+        if any(process.poll() is not None for process in session.required):
+            raise RuntimeError("the private compositor session exited during the matrix")
+    return True
+
+
+def measure(args, variants, plan, node, verify):
+    records = []
+    failed, interrupted = False, False
+    session_error = None
+    signal.signal(signal.SIGTERM, interrupt)
+    with tempfile.TemporaryDirectory(prefix="jgt-bench-", dir="/tmp") as scratch:
+        _, settings, _ = next(iter(variants.values()))
+        session = Session(Path(scratch), args, settings.copy(), node, args.allow_software)
+        try:
+            session.start_compositor()
+            session.start_fixture()
+            failed = not run_plan(args, variants, plan, verify, session, records)
+        except KeyboardInterrupt:
+            interrupted = True
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            failed = True
+            session_error = redact_home(str(error))
+            print(f"Private benchmark session: {session_error}", file=sys.stderr)
+        finally:
+            session.cleanup()
+    summaries = []
+    for variant, settings, attempts in variants.values():
+        summary = summarize(attempts, settings)
+        summary["session_error"] = session_error
+        write_summary(variant.out, summary)
+        summaries.append(summary)
+        results = summary["targets"].get(variant.target)
+        if results is None or results["completed"] < args.runs:
+            failed = True
+        elif (gate := results["settled_window_gate"]) and (gate["fail"] or gate["unverified"]):
+            failed = True
+    if args.matrix:
+        order = run_order(records)
+        build = summaries[0]["settings"]["jgt_build"]
+        binaries = {variant.target: settings["target_binary"] for variant, settings, _ in variants.values()}
+        write_json(args.out / "summary.json", {"order": args.order, "run_order": order,
+                                              "pairs": list(dict.fromkeys(settings["pair"] for _, settings, _
+                                                                         in variants.values())),
+                                              "session_error": session_error,
+                                              "warmup_s": args.warmup, "idle_s": args.idle,
+                                              "variants": {variant.out.name: summary["targets"].get(variant.target)
+                                                           for (variant, _, _), summary in
+                                                           zip(variants.values(), summaries)},
+                                              "jgt_build": build, "target_binaries": binaries})
+        lines = ["# Release benchmark matrix", "", f"Requested order: {args.order}.", "",
+                 f"Git HEAD `{build['git_head']}`. Dirty `{build['git_dirty']}`. "
+                 f"Allow dirty `{build['allow_dirty']}`. JGT SHA-256 `{binaries['jgt']['sha256']}`. "
+                 f"Quickshell SHA-256 `{binaries['qml']['sha256']}`.", "",
+                 *order_table(order)]
+        for variant, _, _ in variants.values():
+            lines.extend([f"- [{variant.target} / {variant.egl_vendor}]"
+                          f"({variant.out.name}/summary.md)"])
+        for summary in summaries:
+            lines.extend(["", *summary_lines(summary, include_order=False)])
+        (args.out / "summary.md").write_text("\n".join([*lines, ""]))
+    return 130 if interrupted else int(failed)
+
+
+def main():
+    args = parse_args()
+    if args.self_test:
+        return self_test()
+    args.jgt_binary = args.jgt_binary.resolve()
+    args.out = args.out.resolve()
+    env = os.environ.copy()
+    env.pop("__EGL_VENDOR_LIBRARY_FILENAMES", None)
+    env.pop("__EGL_VENDOR_LIBRARY_DIRS", None)
+    status_args = ("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+    try:
+        jgt_build = verify_build(args.jgt_binary, ROOT, env, args.allow_dirty)
+        tree = git(ROOT, *status_args) if args.matrix else None
+        if args.out.is_relative_to(ROOT):
+            try:
+                git(ROOT, "check-ignore", "--", str(args.out))
+            except subprocess.CalledProcessError:
+                raise ValueError("--out inside the checkout must be Git-ignored") from None
+        pairs = (args.egl_pair,) if args.egl_pair else ("system", "mesa")
+        policies = {(target, PAIRS[pair][target]): pair for pair in pairs for target in ("jgt", "qml")} \
+            if args.matrix else {(args.target, args.egl_vendor): None}
+        jgt_info = {key: jgt_build[key] for key in ("path", "sha256", "version_output")}
+        binaries = {"jgt": (args.jgt_binary, jgt_info)}
+        common, node = compositor_settings(args, env)
+        if args.matrix or args.target == "qml":
+            executable = shutil.which("quickshell")
+            if executable is None:
+                raise ValueError("required program unavailable: quickshell")
+            qml = Path(executable).resolve()
+            qml_info = executable_info(qml, ROOT, env)
+            if not re.match(r"quickshell 0\.2\.1\b", qml_info["version_output"]):
+                raise ValueError("the QML subset requires Quickshell 0.2.1")
+            binaries["qml"] = (qml, qml_info)
+        variants = {}
+        for (target, vendor), pair in policies.items():
+            path, info = binaries[target]
+            out = args.out / f"{target}-{vendor}" if args.matrix else args.out
+            variant = argparse.Namespace(**vars(args))
+            variant.target, variant.target_binary, variant.egl_vendor, variant.out = target, path, vendor, out
+            settings = dict(common, egl_vendor=vendor, warmup_s=args.warmup, idle_s=args.idle,
+                            requested_runs=args.runs, repeat_invalid=args.repeat_invalid,
+                            versions=dict(common["versions"]), jgt_build=jgt_build, target_binary=info,
+                            kernel=platform.release(), machine=platform.machine(), clock_ticks_per_second=TICKS)
+            if target == "qml":
+                settings["versions"]["quickshell"] = info["version_output"]
+            if args.matrix:
+                settings.update(matrix_order=args.order, pair=pair)
+            variants[target, vendor] = variant, settings, []
+
+        for out in {args.out, *(variant.out for variant, _, _ in variants.values())}:
+            if any((out / name).exists() for name in ("summary.json", "summary.md")) or any(out.glob("run-*.json")):
+                raise ValueError("choose a fresh --out directory to preserve previous results")
+        for variant, _, _ in variants.values():
+            variant.out.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise SystemExit(redact_home(str(error))) from None
+
+    def verify(variant, settings):
+        if not args.matrix:
+            check_unchanged(variant, settings, ROOT)
+            return
+        if git(ROOT, *status_args) != tree:
+            raise ValueError("benchmark checkout changed during the matrix")
+        # A QML provenance check verifies both binaries, even for a native slot.
+        qml_variant, qml_settings, _ = variants["qml", PAIRS[settings["pair"]]["qml"]]
+        check_unchanged(qml_variant, qml_settings, ROOT)
+
+    samples = (list(variant_samples(args.runs, args.order == "interleaved")) if args.matrix
+               else [(args.target, sample) for sample in range(1, args.runs + 1)])
+    plan = [((target, PAIRS[pair][target]), sample) for pair in pairs for target, sample in samples] \
+        if args.matrix else [((args.target, args.egl_vendor), sample) for _, sample in samples]
+    return measure(args, variants, plan, node, verify)
 
 
 if __name__ == "__main__":

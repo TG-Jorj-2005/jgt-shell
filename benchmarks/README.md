@@ -2,19 +2,24 @@
 
 Use Linux, Python 3.11 or newer, Sway 1.12 with a working headless GLES2
 renderer, Quickshell 0.2.1, and the Mesa GLVND manifest. From the repository
-root, run the four-variant matrix into a new Git-ignored or external directory.
+root, run the matrix into a new Git-ignored or external directory.
 
 ```sh
-benchmarks/run_all.sh build/bench/task-02-audit
+benchmarks/run_all.sh build/bench/g4
+python3 benchmarks/gate.py build/bench/g4/summary.json
 ```
 
 The script configures the release preset with a fresh cache, cleans and builds
 the release outputs, and stops on a configure or build error. It checks the
 binary's full revision against Git HEAD before measuring. Both executables'
 SHA-256 hashes and the checkout are checked through the matrix. Each variant
-requests five valid runs with 10 s warmup, 60 s idle and 20 switches at 250 ms
-intervals. A variant that exhausts its retries makes the matrix exit nonzero.
-The output contains four variant directories and a combined `summary.md`.
+requests six valid launches in three JGT–QML–QML–JGT blocks per pair, in one
+private compositor session. Each launch has 10 s of settling, 60 s of idle
+and 20 switches at 250 ms intervals. Idle memory samples at 0, 30 and 60 s
+produce the per-run median. A variant that exhausts its retries makes the
+matrix exit nonzero. The output contains per-variant summaries and a matrix
+summary with the global order, UTC start and finish, effective compositor
+policy, target policy and graphics identity of every attempt.
 
 The default requires a clean checkout. `--allow-dirty` permits exploratory runs
 and records both the opt-in and the actual dirty state. A dirty stamp identifies
@@ -31,14 +36,20 @@ revision, dirty state and build type to agree with Git and the build cache.
 ```sh
 python3 benchmarks/bench.py --target jgt --egl-vendor system --out build/bench/jgt-system
 python3 benchmarks/bench.py --target qml --egl-vendor mesa --out build/bench/qml-mesa
+python3 benchmarks/bench.py --target jgt --egl-vendor product --out build/bench/jgt-product
 ```
 
-For a software check, use `--compositor headless-sway --allow-software` with
-Mesa. For a real niri IPC exercise, use `--compositor nested-niri` with foot
-from a Wayland session. It opens a private niri window and places two held foot
-windows with distinct benchmark app IDs on separate workspaces. Keep the
-nested window visible, and hold the host output, scale, refresh and workload
-constant. A host lock or stalled frame heartbeat invalidates that attempt.
+For a software check, use `--compositor headless-sway --allow-software`.
+Tier 2 uses niri 26.04 nested inside private headless Sway. Two held foot
+windows occupy separate workspaces. The system/system control uses GLVND
+defaults in Sway, niri and both targets.
+
+```sh
+benchmarks/run_all.sh --compositor headless-niri --compositor-egl-vendor system --egl-pair system build/bench/g4-niri-system
+python3 benchmarks/gate.py build/bench/g4-niri-system/summary.json
+benchmarks/run_all.sh --compositor headless-niri --egl-pair product-mesa build/bench/g4-niri-product
+python3 benchmarks/gate.py build/bench/g4-niri-product/summary.json
+```
 
 ## GPU selection and the GLVND variable
 
@@ -48,20 +59,22 @@ constant. A host lock or stalled frame heartbeat invalidates that attempt.
   explicitly. Each run records `render_node_source` (`boot_vga` or
   `explicit`), the driver and `boot_vga_matched`.
 - The harness sets `__EGL_VENDOR_LIBRARY_FILENAMES` only inside its private
-  runtime: for the private compositor, which stays on Mesa so the discrete GPU
-  remains suspended, and for the target in the labelled `mesa` variant. This is
+  runtime: for the private GLES2 compositor under the Mesa policy, and for
+  targets in the `mesa` variant. Each injected target is labelled `fixture only`. This is
   the test-harness exception in ADR-0016. It awaits owner acceptance, and
-  product code never sets the variable. See
+  the `product` target instead sets `graphics.eglVendor = "auto"` in the
+  private Lite config and records the shell's `egl_vendor_decision` when
+  available. Select `product-mesa` or `product-system` according to the
+  vendor chosen by JGT so that the QML baseline uses the matching policy. See
   [ADR-0016](../docs/adr/0016-gpu-selection.md#test-harness-exception-pending-owner-acceptance-2026-12-05).
 
 ## Conditions held constant within each EGL pair
 
 - The matrix uses private headless Sway with GLES2, the same render-node
   selection policy, and a single 1920×1080 output at scale 1. The compositor
-  uses the Mesa manifest in both variants. Each target receives the same
-  requested target policy within a pair. `system` uses GLVND defaults and
-  `mesa` selects the Mesa manifest. The latter is a fixture environment
-  setting for the measured process.
+  uses the same policy within each pair. The default pairs use both targets
+  with system defaults and both with the Mesa fixture. The explicit product
+  pairs use JGT's auto decision against a matching QML policy.
 - Each run creates fresh XDG config, state, cache, data and runtime paths.
   Targets use the same system data search roots, and session D-Bus, PipeWire
   and PulseAudio are unavailable through the fixture environment. Input,
@@ -72,8 +85,8 @@ constant. A host lock or stalled frame heartbeat invalidates that attempt.
   updates. The nested mode substitutes the same real niri and foot fixture for
   both targets. Both subsets display a solid wallpaper, workspace pills, a
   focused app ID, minute clock, running-app dock and clock calendar. The
-  timed workload exercises focus updates. Calendar and dock clicks are manual
-  parity checks.
+  timed workload exercises focus updates. The separate parity probe drives
+  calendar, dock and workspace clicks on each fixture.
 - The same harness sets readiness deadlines, warmup and idle durations,
   post-warmup procfs sampling, idle sample cadence, switch schedule, retry
   limits and invalidation rules. Summary statistics include successful runs
@@ -102,12 +115,12 @@ constant. A host lock or stalled frame heartbeat invalidates that attempt.
   metric and CPU max spans the run. Presentation is null without the protocol
   global. The rendered count includes wallpaper commits, and skipped-idle
   frames count clean EGL views in passes scheduled for other work.
-- The default matrix order is JGT then QML for each EGL policy. Fresh private
-  XDG caches leave shared OS page caches and other system caches in their
+- The ABBA matrix shares the compositor while each target gets fresh XDG paths.
+  Fresh private XDG caches leave shared OS page caches and other system caches in their
   current state. Temperature, CPU/GPU frequency, power source, background
   load and minute-clock phase can vary between runs. The runner does not set
-  affinity, clear system caches or control the host power policy. When checking
-  run-order effects, use separate output directories and reverse target order.
+  affinity, clear system caches or control the host power policy. Grouped order
+  is available for exploratory runs.
 - Idle CPU is a percentage of one logical CPU. The procfs tick resolution is
   10 ms at the reference 100 Hz, and the actual rate is recorded. One tick in
   60 s changes idle CPU by about 0.017 percentage points. CPU and context
@@ -119,8 +132,9 @@ constant. A host lock or stalled frame heartbeat invalidates that attempt.
   away from their deadlines.
 - DRM engine counters are driver-dependent and use internal device/client
   deduplication where available. NVIDIA runtime-active time is a device-wide
-  sysfs counter in milliseconds and can include independent activity. Missing
-  counters are null. A loaded vendor library or open device FD shows presence,
+  sysfs counter in milliseconds and can include independent activity. A
+  nonzero device delta excludes the attempt and allows up to two retries.
+  Missing counters are null. A loaded vendor library or open device FD shows presence,
   while the context strings show the renderer selected by the application.
   The software flag is inferred from known renderer names.
 
@@ -130,11 +144,24 @@ constant. A host lock or stalled frame heartbeat invalidates that attempt.
   Provenance includes executable paths, SHA-256, version output, Git HEAD,
   git describe, dirty state, the dirty opt-in and the CMake cache build type.
   Paths within the checkout are relative and a home path prefix is abbreviated.
-- The post-warmup rollup covers the target process tree, with separate
-  main-process numbers. Tree RSS can count shared pages more than once.
-  PSS apportions them and USS sums private clean and dirty pages. The original
-  idle RSS budgets remain 45 MiB for Lite and 60 MiB for Balanced. The idle
-  CPU budget is 0.1% of one logical CPU. OPEN-5 tracks PSS and USS phase gates.
+- The memory gate requires median JGT tree `Pss_Anon` at most 50% of QML
+  and JGT private memory excluding clean regular-file pages at most 30 MiB.
+  The private metric adds all private dirty pages and private clean pages of
+  anonymous, shmem, memfd and other non-regular mappings. RSS is non-gating.
+  Idle RSS uses the median and interactive RSS uses the sampled switch peak
+  per launch. The Lite, Balanced and Ultra budgets are 45/80, 60/100 and
+  80/150 MiB respectively. Tree RSS can count shared pages more than once.
+  PSS apportions them and USS sums private clean and dirty pages. The idle
+  CPU budget is 0.1% of one logical CPU.
+- Tier 2 reports niri PID and version, shell plus niri PSS, USS and anonymous
+  memory, and the difference against niri with the same fixtures before each
+  target launches. This captures the whole shell subset with its solid
+  wallpaper. JGT also reports the separate wallpaper shm extent.
+- JGT records settled frames in a minute-safe window and frame-counter
+  changes bracketed around minute ticks. The cold startup probe runs after
+  the ordinary launch using fresh XDG state and cache and POSIX file advice
+  on candidate mappings exclusive to the same UID. Check the eviction and
+  skip lists alongside the best-effort spawn-to-READY time.
 - A separate main-process smaps snapshot groups RSS, PSS, private clean plus
   dirty, anonymous and swap by mapping type. The variant table reports the
   median per category in KiB. Each top-25 entry is one mapping, ranked by PSS.
@@ -164,3 +191,23 @@ constant. A host lock or stalled frame heartbeat invalidates that attempt.
 
 For longer runs and release evidence, use the procedure in
 [PERFORMANCE.md](../PERFORMANCE.md).
+
+## Phase 3 parity checks
+
+```sh
+tests/integration/niri_real/run.sh --fake-niri -- python3 tests/integration/niri_real/parity_checks.py build/release/apps/shell/jgt-shell
+tests/integration/niri_real/run.sh -- python3 tests/integration/niri_real/parity_checks.py build/release/apps/shell/jgt-shell
+```
+
+Each check uses the native status socket and the private niri IPC endpoint.
+Coverage refers to the [Phase 3 subset of FEATURE_PARITY.md](../FEATURE_PARITY.md#native-status-after-task-2).
+
+| Row | Automated check on both fixtures |
+|---|---|
+| Bar, Q16 subset | One bar per fixture output at the expected width and height, with a rendered frame. |
+| Workspaces, Q09/Q10 subset | Compare pill counts with niri output-local workspaces. Click both pills and verify focus follows index order. |
+| Focused app, Q13 subset | Switch between two known app IDs with different widths and check the bar label layout updates. |
+| Clock, Q18 subset | Check the bar stays idle inside one minute and redraws once at the minute tick. |
+| Dock, Q30/Q31 subset | Compare three windows across two app IDs with two dock entries, then click the unfocused running app and verify focus. |
+| Solid wallpaper, Q85 subset | Check the solid fallback maps with a single 1×1 shm buffer. |
+| Calendar popup, Q19 subset | Open from the clock, check mapping and pointer grab, then dismiss on an outside click. |

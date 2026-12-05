@@ -61,22 +61,29 @@ class FakeNiri:
             self.path.unlink(missing_ok=True)
             self.path = None
 
-    def initial_events(self):
-        workspaces = [
+    def workspaces(self):
+        return [
             {"id": index, "idx": index, "name": None, "output": self.output,
              "is_urgent": False, "is_active": index == self.active,
              "is_focused": index == self.active, "active_window_id": index}
             for index in self.indices
         ]
-        windows = [
+
+    def windows(self):
+        return [
             {"id": index, "app_id": app, "workspace_id": index,
              "is_focused": index == self.active, "is_floating": False, "is_urgent": False,
-             "title": None, "pid": None, "layout": {}, "focus_timestamp": None}
+             "title": None, "pid": None, "focus_timestamp": None,
+             "layout": {"pos_in_scrolling_layout": [1, 1], "tile_size": [800.0, 600.0],
+                        "window_size": [800, 600], "tile_pos_in_workspace_view": [0.0, 0.0],
+                        "window_offset_in_tile": [0.0, 0.0]}}
             for index, app in enumerate(self.app_ids, 1)
         ]
+
+    def initial_events(self):
         return [
-            {"WorkspacesChanged": {"workspaces": workspaces}},
-            {"WindowsChanged": {"windows": windows}},
+            {"WorkspacesChanged": {"workspaces": self.workspaces()}},
+            {"WindowsChanged": {"windows": self.windows()}},
             {"KeyboardLayoutsChanged": {"keyboard_layouts": {"names": ["English (US)", "Romanian"],
                                                              "current_idx": 0}}},
             {"OverviewOpenedOrClosed": {"is_open": False}},
@@ -144,12 +151,16 @@ class FakeNiri:
             return {"Ok": {"Version": "26.04"}}, None
         if request == "Outputs":
             output = {"name": self.output, "make": "JGT", "model": "Benchmark fixture", "serial": None,
-                      "physical_size": None, "current_mode": 0, "vrr_supported": False,
+                      "physical_size": None, "current_mode": 0, "is_custom_mode": False, "vrr_supported": False,
                       "vrr_enabled": False, "modes": [{"width": self.width, "height": self.height,
                                                        "refresh_rate": 60000, "is_preferred": True}],
                       "logical": {"x": 0, "y": 0, "width": self.width, "height": self.height,
                                   "scale": 1.0, "transform": "Normal"}}
             return {"Ok": {"Outputs": {self.output: output}}}, None
+        if request == "Workspaces":
+            return {"Ok": {"Workspaces": self.workspaces()}}, None
+        if request == "Windows":
+            return {"Ok": {"Windows": self.windows()}}, None
         try:
             action, = request["Action"]
             payload = request["Action"][action]
