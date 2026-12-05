@@ -1,0 +1,177 @@
+{
+  "invalid_runs": [],
+  "settings": {
+    "boot_vga_matched": true,
+    "clock_ticks_per_second": 100,
+    "compositor": "headless-gpu",
+    "compositor_config": "output HEADLESS-1 resolution 1920x1080 scale 1\n",
+    "compositor_egl_vendor": "mesa",
+    "drm_driver": "i915",
+    "egl_vendor": "mesa",
+    "idle_s": 60.0,
+    "kernel": "7.3.6-300.fc45.x86_64",
+    "machine": "x86_64",
+    "renderer": "gles2",
+    "repeat_invalid": 2,
+    "requested_runs": 5,
+    "software": false,
+    "versions": {
+      "quickshell": "quickshell 0.2.1, revision dacfa9de829ac7cb173825f593236bf2c21f637e, distributed by: Fedora Project",
+      "sway": "sway version 1.12"
+    },
+    "warmup_s": 10.0
+  },
+  "targets": {
+    "qml": {
+      "attempted": 5,
+      "budget_comparisons": {},
+      "completed": 5,
+      "metrics": {
+        "exit_code": {
+          "max": -15,
+          "median": -15,
+          "min": -15,
+          "n": 5
+        },
+        "idle.context_switches_per_s": {
+          "max": 0.6833305096180413,
+          "median": 0.566665711636638,
+          "min": 0.46666526281313164,
+          "n": 5
+        },
+        "idle.cpu_pct": {
+          "max": 0.03333317864293994,
+          "median": 0.016666597795561983,
+          "min": 0.0,
+          "n": 5
+        },
+        "idle.dgpu_runtime_active_ms": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "n": 5
+        },
+        "idle.elapsed_s": {
+          "max": 60.00027844400029,
+          "median": 60.00018049599748,
+          "min": 60.00010112099699,
+          "n": 5
+        },
+        "idle.gpu_render_busy_ns": {
+          "max": 533468,
+          "median": 421980,
+          "min": 339248,
+          "n": 5
+        },
+        "idle.rss_growth_kib_per_min": {
+          "max": -23.208845198154336,
+          "median": -220.484264884529,
+          "min": -246.59348905449235,
+          "n": 5
+        },
+        "interaction.cpu_ms_per_switch": {
+          "max": 6.0,
+          "median": 5.5,
+          "min": 5.0,
+          "n": 5
+        },
+        "interaction.event_dispatch_ms": {
+          "max": 0.10505820027901791,
+          "median": 0.10355659978813492,
+          "min": 0.09857980039669201,
+          "n": 5
+        },
+        "main.fds": {
+          "max": 35,
+          "median": 35,
+          "min": 35,
+          "n": 5
+        },
+        "main.pss_anon_kib": {
+          "max": 45456,
+          "median": 44452,
+          "min": 44388,
+          "n": 5
+        },
+        "main.pss_file_kib": {
+          "max": 42272,
+          "median": 42225,
+          "min": 42159,
+          "n": 5
+        },
+        "main.pss_kib": {
+          "max": 87985,
+          "median": 87008,
+          "min": 86915,
+          "n": 5
+        },
+        "main.rss_kib": {
+          "max": 156876,
+          "median": 156024,
+          "min": 155736,
+          "n": 5
+        },
+        "main.threads": {
+          "max": 23,
+          "median": 23,
+          "min": 23,
+          "n": 5
+        },
+        "main.uss_kib": {
+          "max": 68032,
+          "median": 66996,
+          "min": 66952,
+          "n": 5
+        },
+        "startup_ms": {
+          "max": 205.67857900459785,
+          "median": 193.49851700098952,
+          "min": 183.3225520022097,
+          "n": 5
+        },
+        "tree.fds": {
+          "max": 35,
+          "median": 35,
+          "min": 35,
+          "n": 5
+        },
+        "tree.pss_anon_kib": {
+          "max": 45456,
+          "median": 44452,
+          "min": 44388,
+          "n": 5
+        },
+        "tree.pss_file_kib": {
+          "max": 42272,
+          "median": 42225,
+          "min": 42159,
+          "n": 5
+        },
+        "tree.pss_kib": {
+          "max": 87985,
+          "median": 87008,
+          "min": 86915,
+          "n": 5
+        },
+        "tree.rss_kib": {
+          "max": 156876,
+          "median": 156024,
+          "min": 155736,
+          "n": 5
+        },
+        "tree.threads": {
+          "max": 23,
+          "median": 23,
+          "min": 23,
+          "n": 5
+        },
+        "tree.uss_kib": {
+          "max": 68032,
+          "median": 66996,
+          "min": 66952,
+          "n": 5
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,313 @@
+{
+  "attempt": 1,
+  "exit_code": -15,
+  "frame_stats": null,
+  "idle": {
+    "context_switches_per_s": 0.7999968621589618,
+    "cpu_pct": 0.01666660129497837,
+    "dgpu_runtime_active_ms": 0,
+    "elapsed_s": 60.00023533900094,
+    "gpu_render_busy_ns": 366496,
+    "rss_growth_kib_per_min": -432.79118115260644,
+    "rss_samples": [
+      {
+        "elapsed_s": 0.0,
+        "pids": [
+          129920
+        ],
+        "rss_kib": 197704
+      },
+      {
+        "elapsed_s": 5.000280059997749,
+        "pids": [
+          129920
+        ],
+        "rss_kib": 197704
+      },
+      {
+        "elapsed_s": 10.000238073000219,
+        "pids": [
+          129920
+        ],
+        "rss_kib": 197008
+      },
+      {
+        "elapsed_s": 15.000292174998322,
+        "pids": [
+          129920
+        ],
+        "rss_kib": 197008
+      },
+      {
+        "elapsed_s": 20.00021160599863,
+        "pids": [
+          129920
+        ],
+        "rss_kib": 197008
+      },
+      {
+        "elapsed_s": 25.000083391998487,
+        "pids": [
+          129920
+        ],
+        "rss_kib": 197008
+      },
+      {
+        "elapsed_s": 30.000178727001185,
+        "pids": [
+          129920
+        ],
+        "rss_kib": 197060
+      },
+      {
+        "elapsed_s": 35.00021595799626,
+        "pids": [
+          129920
+        ],
+        "rss_kib": 197060
+      },
+      {
+        "elapsed_s": 40.00023104399588,
+        "pids": [
+          129920
+        ],
+        "rss_kib": 197060
+      },
+      {
+        "elapsed_s": 45.00022717899992,
+        "pids": [
+          129920
+        ],
+        "rss_kib": 197060
+      },
+      {
+        "elapsed_s": 50.000236233994656,
+        "pids": [
+          129920
+        ],
+        "rss_kib": 197060
+      },
+      {
+        "elapsed_s": 55.00024458099506,
+        "pids": [
+          129920
+        ],
+        "rss_kib": 197060
+      },
+      {
+        "elapsed_s": 60.00023533900094,
+        "pids": [
+          129920
+        ],
+        "rss_kib": 197060
+      }
+    ]
+  },
+  "idle_survived": true,
+  "interaction": {
+    "cpu_ms_per_switch": 6.0,
+    "event_dispatch_ms": 0.10563309915596619,
+    "switches": [
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 250.2431829998386,
+        "event_dispatch_ms": 0.06546599615830928,
+        "offset_ms": 0.0022610038286074996,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 500.22019300376996,
+        "event_dispatch_ms": 0.10764500621007755,
+        "offset_ms": 251.84737599920481,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 750.2447520018904,
+        "event_dispatch_ms": 0.10868599929381162,
+        "offset_ms": 501.76522900437703,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 1000.2409730004729,
+        "event_dispatch_ms": 0.10721299622673541,
+        "offset_ms": 751.8413920042804,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 1250.1888640035759,
+        "event_dispatch_ms": 0.10652199853211641,
+        "offset_ms": 1001.8434330049786,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 1500.230878002185,
+        "event_dispatch_ms": 0.11054000060539693,
+        "offset_ms": 1251.8582039992907,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 1750.2427760045975,
+        "event_dispatch_ms": 0.10783199832076207,
+        "offset_ms": 1501.8019840063062,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 2000.2228810044471,
+        "event_dispatch_ms": 0.10365100024500862,
+        "offset_ms": 1751.8481290026102,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 2250.1733760000207,
+        "event_dispatch_ms": 0.10202200064668432,
+        "offset_ms": 2001.670671001193,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 2500.1094570034184,
+        "event_dispatch_ms": 0.09247699927072972,
+        "offset_ms": 2251.6269920015475,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 2750.2062340063276,
+        "event_dispatch_ms": 0.10596699576126412,
+        "offset_ms": 2501.6931600039243,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 3000.2418299991405,
+        "event_dispatch_ms": 0.1060110007529147,
+        "offset_ms": 2751.750663999701,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 3250.22037600138,
+        "event_dispatch_ms": 0.11019999510608613,
+        "offset_ms": 3001.8440340063535,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 3500.262653004029,
+        "event_dispatch_ms": 0.11577899567782879,
+        "offset_ms": 3251.787997003703,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 3750.104012004158,
+        "event_dispatch_ms": 0.11364999954821542,
+        "offset_ms": 3501.8468130001565,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 20.0,
+        "cpu_window_end_ms": 4000.186063000001,
+        "event_dispatch_ms": 0.11673199333017692,
+        "offset_ms": 3751.7733910062816,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 4250.199263005925,
+        "event_dispatch_ms": 0.10319100692868233,
+        "offset_ms": 4001.7844649992185,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 4500.218266002776,
+        "event_dispatch_ms": 0.10284300515195355,
+        "offset_ms": 4251.450470001146,
+        "workspace": 1
+      },
+      {
+        "cpu_ms": 0.0,
+        "cpu_window_end_ms": 4750.248930002272,
+        "event_dispatch_ms": 0.13119299546815455,
+        "offset_ms": 4501.857539005869,
+        "workspace": 2
+      },
+      {
+        "cpu_ms": 10.0,
+        "cpu_window_end_ms": 5000.210133002838,
+        "event_dispatch_ms": 0.09504199988441542,
+        "offset_ms": 4751.829098000599,
+        "workspace": 1
+      }
+    ]
+  },
+  "interaction_scope": "fake-niri",
+  "memory": {
+    "main": {
+      "fds": 35,
+      "pss_anon_kib": 52024,
+      "pss_file_kib": 53702,
+      "pss_kib": 106038,
+      "rss_kib": 197704,
+      "threads": 24,
+      "uss_kib": 74872
+    },
+    "processes": {
+      "129920": {
+        "fds": 35,
+        "pss_anon_kib": 52024,
+        "pss_file_kib": 53702,
+        "pss_kib": 106038,
+        "rss_kib": 197704,
+        "threads": 24,
+        "uss_kib": 74872
+      }
+    },
+    "tree": {
+      "fds": 35,
+      "pss_anon_kib": 52024,
+      "pss_file_kib": 53702,
+      "pss_kib": 106038,
+      "rss_kib": 197704,
+      "threads": 24,
+      "uss_kib": 74872
+    }
+  },
+  "ready": true,
+  "run": 5,
+  "sample": 5,
+  "settings": {
+    "boot_vga_matched": true,
+    "clock_ticks_per_second": 100,
+    "compositor": "headless-gpu",
+    "compositor_config": "output HEADLESS-1 resolution 1920x1080 scale 1\n",
+    "compositor_egl_vendor": "mesa",
+    "drm_driver": "i915",
+    "egl_vendor": "system",
+    "idle_s": 60.0,
+    "kernel": "7.3.6-300.fc45.x86_64",
+    "machine": "x86_64",
+    "renderer": "gles2",
+    "repeat_invalid": 2,
+    "requested_runs": 5,
+    "software": false,
+    "versions": {
+      "quickshell": "quickshell 0.2.1, revision dacfa9de829ac7cb173825f593236bf2c21f637e, distributed by: Fedora Project",
+      "sway": "sway version 1.12"
+    },
+    "warmup_s": 10.0
+  },
+  "startup_ms": 209.24145299795782,
+  "status": "ok",
+  "target": "qml",
+  "terminated": true
+}
