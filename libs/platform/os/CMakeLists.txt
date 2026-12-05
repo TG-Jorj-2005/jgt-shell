@@ -6,6 +6,7 @@ add_library(jgt_platform_os STATIC
     src/event_loop.cpp
     src/memory_ledger.cpp
     src/memory_pressure.cpp
+    src/process.cpp
     src/worker_pool.cpp
     src/xdg.cpp
 )

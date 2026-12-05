@@ -77,3 +77,17 @@ target_link_libraries(jgt_niri_adapter_tests PRIVATE
 jgt_set_warnings(jgt_niri_adapter_tests)
 jgt_enable_sanitizers(jgt_niri_adapter_tests)
 catch_discover_tests(jgt_niri_adapter_tests PROPERTIES LABELS integration TIMEOUT 20)
+
+add_executable(jgt_process_test_child os/process_child.cpp)
+jgt_set_warnings(jgt_process_test_child)
+
+add_executable(jgt_audio_tests os/process.cpp services/audio.cpp)
+target_link_libraries(jgt_audio_tests PRIVATE jgt_services_audio jgt_platform_os Catch2::Catch2WithMain)
+target_include_directories(jgt_audio_tests PRIVATE "${PROJECT_SOURCE_DIR}/services/audio/src")
+target_compile_definitions(jgt_audio_tests PRIVATE
+    JGT_AUDIO_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/services/fixtures/pw_dump.json"
+    JGT_PROCESS_TEST_CHILD="$<TARGET_FILE:jgt_process_test_child>")
+add_dependencies(jgt_audio_tests jgt_process_test_child)
+jgt_set_warnings(jgt_audio_tests)
+jgt_enable_sanitizers(jgt_audio_tests)
+catch_discover_tests(jgt_audio_tests PROPERTIES LABELS unit TIMEOUT 20)

@@ -48,11 +48,13 @@ public:
     Result<void> run(WaitHooks hooks);
     void stop() noexcept override;
 
-    // INT and TERM always stop the loop. The loop reaps children, then reports their status.
+    // INT and TERM always stop the loop. Process-owned children report through Process.
     void onSignal(std::move_only_function<void(int)> callback);
     void onChildExit(std::move_only_function<void(pid_t, int)> callback);
 
 private:
+    friend class Process;
+    Result<core::Subscription> retainChildStatus(pid_t pid, std::optional<int>& status);
     struct State;
     explicit EventLoop(std::shared_ptr<State> state) : state_(std::move(state)) {}
     Result<void> runWithHooks(WaitHooks* hooks);

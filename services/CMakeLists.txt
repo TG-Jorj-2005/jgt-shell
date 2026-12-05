@@ -7,3 +7,5 @@ target_link_libraries(jgt_services PUBLIC jgt_core
     PRIVATE jgt_platform_api jgt_platform_os PkgConfig::JGT_SERVICES_SYSTEMD)
 jgt_set_warnings(jgt_services)
 jgt_enable_sanitizers(jgt_services)
+
+add_subdirectory(audio)

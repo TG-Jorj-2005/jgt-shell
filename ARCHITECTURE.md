@@ -29,6 +29,7 @@ Package T1, the module framework, is implemented and tested. [Task 3 plan](docs/
   - `snapshot()` reports descriptor, health and resource ownership (bytes, fds, threads and subscriptions) for status and Doctor.
   - `diagnostics::toHealthState` maps the core lifecycle state, so core does not depend on diagnostics.
 - **`SubscriptionHub<Topic, Value>`.** Shares one reference-counted upstream per topic. It starts the upstream on the first subscriber and stops it after the last, optionally after a linger timer on the core `EventLoop`.
+- **`jgt_services_audio` (T4a).** A replaceable audio backend publishes PipeWire nodes and defaults from `pw-dump` and runs bounded `wpctl` actions. The visualizer subscription starts `pw-cat` capture on demand and uses an in-tree FFT with the ResourcePolicy frame-rate cap. Children use the main-loop OS process runner with explicit argv and environment.
 - **`ResourcePolicy`.** Implements the profile table and Auto selection below.
   - Pressure hysteresis follows the spec. A PSI trigger enters Reduce at once; the policy leaves Reduce after 120 s of `avg10` below 2%. The MemAvailable fallback enters below 10% and exits above 15%.
   - Consumers registered per `ShedStage` are notified in shed order.

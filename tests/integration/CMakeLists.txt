@@ -139,3 +139,11 @@ if(NOT JGT_SANITIZERS OR (JGT_SANITIZERS STREQUAL "address,undefined" AND JGT_EN
         add_shell_e2e(shell_e2e_ledger_pressure ledger-pressure 90 --preload $<TARGET_FILE:jgt_no_viewporter>)
     endif()
 endif()
+
+add_executable(jgt_pipewire_integration pipewire/pipewire.cpp)
+target_link_libraries(jgt_pipewire_integration PRIVATE jgt_services_audio jgt_platform_os)
+jgt_set_warnings(jgt_pipewire_integration)
+jgt_enable_sanitizers(jgt_pipewire_integration)
+add_test(NAME pipewire_private
+    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/pipewire/run_private.sh" $<TARGET_FILE:jgt_pipewire_integration>)
+set_tests_properties(pipewire_private PROPERTIES LABELS "integration;pipewire" SKIP_RETURN_CODE 77 TIMEOUT 30)

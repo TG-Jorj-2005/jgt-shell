@@ -163,6 +163,7 @@ struct EventLoop::State {
     std::optional<Error> failure;
     std::shared_ptr<std::move_only_function<void(int)>> signalCallback;
     std::shared_ptr<std::move_only_function<void(pid_t, int)>> childCallback;
+    std::unordered_map<pid_t, std::optional<int>*> childStatuses;
 
     Result<void> registerFd(int operation, int fd, std::uint64_t id, std::uint32_t events) {
         epoll_event event{};
@@ -265,7 +266,9 @@ struct EventLoop::State {
                 reapPending = false;
                 return;
             }
-            if (auto callback = childCallback) {
+            if (auto owned = childStatuses.extract(child); !owned.empty()) {
+                *owned.mapped() = status;
+            } else if (auto callback = childCallback) {
                 (*callback)(child, status);
             }
         }
@@ -531,6 +534,25 @@ void EventLoop::onSignal(std::move_only_function<void(int)> callback) {
 
 void EventLoop::onChildExit(std::move_only_function<void(pid_t, int)> callback) {
     state_->childCallback = callback ? std::make_shared<decltype(callback)>(std::move(callback)) : nullptr;
+}
+
+Result<core::Subscription> EventLoop::retainChildStatus(pid_t pid, std::optional<int>& status) {
+    try {
+        core::Subscription cancellation([owner = std::weak_ptr(state_), pid, slot = &status]() noexcept {
+            if (auto state = owner.lock()) {
+                const auto found = state->childStatuses.find(pid);
+                if (found != state->childStatuses.end() && found->second == slot) {
+                    state->childStatuses.erase(found);
+                }
+            }
+        });
+        if (!state_->childStatuses.emplace(pid, &status).second) {
+            return loopError("Child status is already retained");
+        }
+        return cancellation;
+    } catch (const std::bad_alloc&) {
+        return loopError("Could not retain child status");
+    }
 }
 
 } // namespace jgt::os

@@ -1,0 +1,48 @@
+[
+  {
+    "id": 31,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "info": {
+      "props": {
+        "media.class": "Audio/Sink",
+        "node.name": "jgt-test-sink",
+        "node.description": "JGT test sink",
+        "audio.channels": 2
+      },
+      "params": {
+        "Props": [{"volume": 1.0, "mute": false, "channelVolumes": [0.0625, 0.1875]}]
+      }
+    }
+  },
+  {
+    "id": 32,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "info": {
+      "props": {
+        "media.class": "Audio/Source",
+        "node.name": "jgt-test-source",
+        "node.description": "JGT test source",
+        "audio.channels": "1"
+      },
+      "params": {"Props": [{"volume": 8.0, "mute": true}]}
+    }
+  },
+  {
+    "id": 33,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "info": {"props": {"media.class": "Stream/Output/Audio", "node.name": "jgt-test-stream"}}
+  },
+  {
+    "id": 34,
+    "type": "PipeWire:Interface:Metadata",
+    "version": 3,
+    "props": {"metadata.name": "default"},
+    "metadata": [
+      {"subject": 0, "key": "default.audio.sink", "type": "Spa:String:JSON", "value": {"name": "jgt-test-sink"}},
+      {"subject": 0, "key": "default.audio.source", "type": "Spa:String:JSON", "value": {"name": "jgt-test-source"}}
+    ]
+  }
+]
