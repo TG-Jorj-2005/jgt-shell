@@ -1,11 +1,15 @@
+#include "../../text_corpus.hpp"
+
 #include <jgt/engine/widgets.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <fontconfig/fontconfig.h>
 
 #include <algorithm>
+#include <array>
 #include <initializer_list>
 #include <map>
+#include <optional>
 #include <string>
 
 using namespace jgt::engine;
@@ -39,17 +43,15 @@ std::string coveringFamily(std::initializer_list<FcChar32> characters, bool colo
     return reinterpret_cast<const char*>(family);
 }
 
-void checkShaping(std::string_view script, std::string_view sample,
-                  std::initializer_list<FcChar32> characters, bool rtl = false) {
-    for (const auto character : characters) {
-        if (coveringFamily({character}).empty()) {
-            SKIP("No installed font covers a required character in the " << script << " sample (code point "
-                 << character << ")");
-        }
+void requireFont(const jgt::test::TextSample& sample) {
+    if (!jgt::test::matchFont(sample)) {
+        SKIP("Required font family " << sample.family << " lacks coverage or is unavailable for " << sample.name);
     }
+}
 
-    const TextShaper shaper;
-    const auto shaped = shaper.shape({sample});
+ShapedText checkShaping(const TextShaper& shaper, std::string_view sample,
+                        std::string_view family = "sans-serif", std::optional<bool> rtl = false) {
+    auto shaped = shaper.shape({sample, family});
     REQUIRE(shaped);
     CHECK(shaped->missingGlyphs == 0);
     REQUIRE_FALSE(shaped->glyphs.empty());
@@ -58,10 +60,38 @@ void checkShaping(std::string_view script, std::string_view sample,
     for (const auto& glyph : shaped->glyphs) {
         CHECK(glyph.fontId != 0);
         CHECK(glyph.index != 0);
-        CHECK(glyph.cluster < sample.size());
+        REQUIRE(glyph.cluster < sample.size());
         CHECK(glyph.baseline.y > 0);
-        CHECK(glyph.rightToLeft == rtl);
+        if (rtl) {
+            CHECK(glyph.rightToLeft == *rtl);
+        }
     }
+    return std::move(*shaped);
+}
+
+ShapedText checkFallback(const jgt::test::TextSample& sample, const jgt::test::TextSample& primary,
+                         bool rtl = false) {
+    requireFont(sample);
+    requireFont(primary);
+
+    const auto primaryMatch = jgt::test::matchFont(primary);
+    REQUIRE(primaryMatch);
+    FcCharSet* coverage = nullptr;
+    REQUIRE(FcPatternGetCharSet(primaryMatch.get(), FC_CHARSET, 0, &coverage) == FcResultMatch);
+    for (const auto cp : sample.codepoints) {
+        REQUIRE_FALSE(FcCharSetHasChar(coverage, cp));
+    }
+
+    const TextShaper shaper;
+    const std::string families = std::string{primary.family} + ", " + sample.family;
+    const auto reference = checkShaping(shaper, primary.text, families, primary.language == std::string_view{"ar"});
+    auto fallback = checkShaping(shaper, sample.text, families, rtl);
+    for (const auto& glyph : fallback.glyphs) {
+        if (sample.text[glyph.cluster] != ' ') {
+            CHECK(glyph.fontId != reference.glyphs.front().fontId);
+        }
+    }
+    return fallback;
 }
 
 class RecordingBackend : public RenderBackend {
@@ -131,19 +161,67 @@ constexpr auto white = Color::fromStraight(1, 1, 1, 1);
 } // namespace
 
 TEST_CASE("Engine shapes Latin with Pango", "[unit][engine]") {
-    checkShaping("Latin", "office", {U'o', U'f', U'i', U'c', U'e'});
+    requireFont(jgt::test::latin);
+    checkShaping(TextShaper{}, jgt::test::latin.text);
+    checkFallback(jgt::test::latin, jgt::test::arabic);
+}
+
+TEST_CASE("Engine shapes Romanian comma-below diacritics with Pango fallback", "[unit][engine]") {
+    const auto shaped = checkFallback(jgt::test::romanian, jgt::test::arabic);
+    for (std::size_t offset = 0; offset < jgt::test::romanian.text.size(); offset += 3) {
+        CAPTURE(offset);
+        CHECK(std::ranges::any_of(shaped.glyphs, [offset](const auto& glyph) {
+            return glyph.cluster == offset && glyph.index != 0;
+        }));
+    }
 }
 
 TEST_CASE("Engine shapes Arabic with Pango fallback and right-to-left positions", "[unit][engine]") {
-    checkShaping("Arabic", "مرحبا", {U'م', U'ر', U'ح', U'ب', U'ا'}, true);
+    requireFont(jgt::test::arabic);
+    checkShaping(TextShaper{}, jgt::test::arabic.text, "sans-serif", true);
+    checkFallback(jgt::test::arabic, jgt::test::latin, true);
 }
 
 TEST_CASE("Engine shapes CJK with Pango fallback", "[unit][engine]") {
-    checkShaping("CJK", "日本語", {U'日', U'本', U'語'});
+    requireFont(jgt::test::cjk);
+    checkShaping(TextShaper{}, jgt::test::cjk.text);
+    checkFallback(jgt::test::cjk, jgt::test::latin);
 }
 
 TEST_CASE("Engine shapes emoji with Pango fallback", "[unit][engine]") {
-    checkShaping("emoji", "😀", {U'😀'});
+    requireFont(jgt::test::emoji);
+    checkShaping(TextShaper{}, jgt::test::emoji.text);
+    checkFallback(jgt::test::emoji, jgt::test::latin);
+}
+
+TEST_CASE("Engine shapes the emoji ZWJ family as one cluster", "[unit][engine]") {
+    const auto shaped = checkFallback(jgt::test::familyEmoji, jgt::test::latin);
+    CHECK(std::ranges::all_of(shaped.glyphs, [](const auto& glyph) { return glyph.cluster == 0; }));
+}
+
+TEST_CASE("Engine orders mixed LTR and RTL text visually", "[unit][engine]") {
+    requireFont(jgt::test::latin);
+    requireFont(jgt::test::arabic);
+    const auto shaped = checkShaping(TextShaper{}, jgt::test::mixedBidi, "Noto Sans, Noto Sans Arabic", {});
+    // UTF-8 byte offsets from left to right, excluding the two spaces.
+    constexpr std::array<std::size_t, 11> expected{0, 1, 2, 12, 10, 8, 6, 4, 15, 16, 17};
+    std::vector<std::size_t> visualOrder;
+    float previous = -1;
+    for (const auto& glyph : shaped.glyphs) {
+        if (jgt::test::mixedBidi[glyph.cluster] == ' ') {
+            continue;
+        }
+        CHECK(glyph.rightToLeft == (glyph.cluster >= 4 && glyph.cluster <= 12));
+        // A cluster can shape to several glyphs (Noto Sans Arabic draws beh's dot as an attached
+        // glyph with a negative offset), so order is checked per cluster, at its first glyph.
+        if (!visualOrder.empty() && visualOrder.back() == glyph.cluster) {
+            continue;
+        }
+        CHECK(glyph.baseline.x > previous);
+        previous = glyph.baseline.x;
+        visualOrder.push_back(glyph.cluster);
+    }
+    CHECK(std::ranges::equal(visualOrder, expected));
 }
 
 TEST_CASE("Engine glyph atlas packs coverage and reuses uploads", "[unit][engine]") {
@@ -277,7 +355,7 @@ TEST_CASE("Engine glyph atlas enforces its budget and evicts the least recently 
 TEST_CASE("Engine label emits color emoji with a separate RGBA atlas budget", "[unit][engine]") {
     const auto family = coveringFamily({U'😀'}, true);
     if (family.empty()) {
-        SKIP("No installed color font covers the emoji sample");
+        SKIP("No installed color font such as Noto Color Emoji covers the emoji sample");
     }
 
     const TextShaper shaper;

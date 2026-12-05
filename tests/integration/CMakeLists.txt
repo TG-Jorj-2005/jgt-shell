@@ -20,9 +20,12 @@ set_tests_properties(wayland_smoke PROPERTIES LABELS "integration;wayland"
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(JGT_TEST_GLES REQUIRED IMPORTED_TARGET glesv2)
-add_executable(jgt_gles_smoke gles_smoke.cpp)
+find_package(Fontconfig REQUIRED)
+find_package(PNG REQUIRED)
+add_executable(jgt_gles_smoke gles_smoke.cpp gles_golden.cpp)
 target_link_libraries(jgt_gles_smoke PRIVATE
-    jgt_render_gles jgt_platform_wayland jgt_diagnostics PkgConfig::JGT_TEST_GLES)
+    jgt_render_gles jgt_platform_wayland jgt_diagnostics jgt_engine
+    PkgConfig::JGT_TEST_GLES Fontconfig::Fontconfig PNG::PNG)
 jgt_set_warnings(jgt_gles_smoke)
 jgt_enable_sanitizers(jgt_gles_smoke)
 
@@ -60,6 +63,23 @@ add_test(NAME gles_init_failure COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sw
     $<TARGET_FILE:jgt_gles_smoke> "${CMAKE_CURRENT_BINARY_DIR}/absent-vendor.json" --expect-init-failure)
 set_tests_properties(gles_smoke gles_init_failure PROPERTIES LABELS "integration;gpu"
     SKIP_RETURN_CODE 77 TIMEOUT 20)
+
+foreach(kind IN ITEMS geometry text)
+    foreach(scale IN ITEMS 100 150)
+        set(test_name "gles_golden_${kind}_${scale}")
+        if(EXISTS "${mesa_vendor}")
+            add_test(NAME "${test_name}" COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+                "${CMAKE_COMMAND}" -E env --unset=__EGL_VENDOR_LIBRARY_FILENAMES
+                LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+                $<TARGET_FILE:jgt_gles_smoke> "${mesa_vendor}" --golden "${kind}" "${scale}"
+                "${PROJECT_SOURCE_DIR}/tests/goldens" "${CMAKE_CURRENT_BINARY_DIR}/golden-artifacts")
+        else()
+            add_test(NAME "${test_name}" COMMAND sh -c "echo 'SKIP: Mesa glvnd vendor file unavailable'; exit 77")
+        endif()
+        set_tests_properties("${test_name}" PROPERTIES LABELS "integration;gpu;golden"
+            SKIP_RETURN_CODE 77 TIMEOUT 20)
+    endforeach()
+endforeach()
 
 foreach(mode IN ITEMS frames signal)
     if(EXISTS "${mesa_vendor}")

@@ -1,3 +1,5 @@
+#include "gles_golden.hpp"
+
 #include <GLES3/gl3.h>
 
 #include <array>
@@ -172,7 +174,15 @@ bool paint(gles::Renderer& renderer, wayland::LayerSurface& layer) {
 
 int main(int argc, char** argv) {
     const bool expectFailure = argc == 3 && std::string_view(argv[2]) == "--expect-init-failure";
-    if ((argc != 2 && !expectFailure) || std::string_view(argv[1]).empty() ||
+    std::optional<test::GoldenCase> golden;
+    if (argc == 7 && std::string_view(argv[2]) == "--golden") {
+        const std::string_view kind = argv[3];
+        const std::string_view scale = argv[4];
+        if ((kind == "geometry" || kind == "text") && (scale == "100" || scale == "150")) {
+            golden.emplace(kind == "text", scale == "100" ? 100 : 150, argv[5], argv[6]);
+        }
+    }
+    if ((argc != 2 && !expectFailure && !golden) || std::string_view(argv[1]).empty() ||
         std::getenv("__EGL_VENDOR_LIBRARY_FILENAMES")) {
         return 64;
     }
@@ -201,6 +211,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<gles::Renderer> renderer;
     core::Subscription surfaceChanges;
     bool complete = false;
+    int goldenResult = 1;
     bool submitted = false;
     auto stop = [&](const char* reason) {
         std::cerr << reason << '\n';
@@ -217,7 +228,7 @@ int main(int argc, char** argv) {
         }
         wayland::LayerSurfaceSpec spec;
         spec.output = outputs->front().id;
-        spec.requestedSize = {96, 48};
+        spec.requestedSize = golden ? golden->size() : wayland::Size{96, 48};
         spec.anchors = wayland::Edge::Top | wayland::Edge::Left;
         auto created = (*display)->createLayer(spec);
         if (!checked(created)) {
@@ -243,7 +254,9 @@ int main(int argc, char** argv) {
                 return;
             }
             gles::RendererOptions options;
-            options.textureBudgetBytes = 4;
+            if (!golden) {
+                options.textureBudgetBytes = 4;
+            }
             options.vendorLibraryFile = argv[1];
             options.shaderDiagnostic = [](const Error& error, std::string_view log) {
                 std::cerr << error.message << '\n' << log;
@@ -263,6 +276,11 @@ int main(int argc, char** argv) {
                 (*loop)->stop();
             } else if (checked(createdRenderer)) {
                 renderer = std::move(*createdRenderer);
+                if (golden) {
+                    goldenResult = test::runGolden(*golden, *renderer, *layer);
+                    (*loop)->stop();
+                    return;
+                }
                 submitted = paint(*renderer, *layer);
                 if (!submitted) {
                     stop("GLES drawing or presentation failed");
@@ -287,5 +305,8 @@ int main(int argc, char** argv) {
     renderer.reset();
     layer.reset();
     display->reset();
-    return checked(ran) && complete ? 0 : 1;
+    if (!checked(ran)) {
+        return 1;
+    }
+    return golden ? goldenResult : (complete ? 0 : 1);
 }
