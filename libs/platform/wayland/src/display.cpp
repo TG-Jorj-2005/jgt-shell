@@ -1,4 +1,4 @@
-#include "internal.hpp"
+#include "clipboard.hpp"
 
 #include <cerrno>
 #include <chrono>
@@ -54,7 +54,7 @@ constexpr zwp_linux_dmabuf_feedback_v1_listener dmabufFeedbackListener{
 } // namespace
 
 Connection::Connection(os::EventLoop& eventLoop, diagnostics::Logger& log)
-    : loop(eventLoop), logger(log) {}
+    : loop(eventLoop), logger(log), clipboard(std::make_unique<Clipboard>(*this)) {}
 
 Connection::~Connection() {
     if (prepared) {
@@ -64,6 +64,7 @@ Connection::~Connection() {
     startupTimer.cancel();
     startupSync.reset();
     busyBuffers.clear();
+    clipboard.reset();
     seats.clear();
     outputs.clear();
     dmabufFeedback.reset();
@@ -113,6 +114,7 @@ Result<void> Connection::connectionError() {
     rejected({protocol ? ErrorCode::WAYLAND_004 : ErrorCode::WAYLAND_001,
               protocol ? "Wayland compositor reported a protocol error" : "Wayland connection lost",
               error != 0 ? error : errno});
+    clipboard->disconnected();
     return result();
 }
 
@@ -332,6 +334,8 @@ void Connection::global(std::uint32_t name, const char* interface, std::uint32_t
         }
     } else if (type == wp_single_pixel_buffer_manager_v1_interface.name) {
         add(singlePixel, wp_single_pixel_buffer_manager_v1_interface, &Capabilities::singlePixelBuffer, 1);
+    } else if (type == ext_data_control_manager_v1_interface.name && version >= 1) {
+        clipboard->bind(name);
     } else if (type == zwp_linux_dmabuf_v1_interface.name) {
         constexpr auto feedbackVersion = ZWP_LINUX_DMABUF_V1_GET_DEFAULT_FEEDBACK_SINCE_VERSION;
         if (bindProxy(dmabuf, registry.get(), zwp_linux_dmabuf_v1_interface, name, version,
@@ -357,6 +361,7 @@ void Connection::global(std::uint32_t name, const char* interface, std::uint32_t
             auto binding = std::make_unique<Seat>(*this, seat.get(), nextId++);
             seat.release();
             seats.emplace(name, std::move(binding));
+            clipboard->seatChanged();
             caps.seats = seats.size();
             capabilitiesChanged = true;
         }
@@ -364,6 +369,9 @@ void Connection::global(std::uint32_t name, const char* interface, std::uint32_t
 }
 
 void Connection::removed(std::uint32_t name) {
+    if (clipboard->remove(name)) {
+        return;
+    }
     if (dmabufGlobal == name) {
         dmabufFeedback.reset();
         dmabuf.reset();
@@ -382,6 +390,7 @@ void Connection::removed(std::uint32_t name) {
         foundSeat->second->dropPointer();
         foundSeat->second->dropKeyboard();
         seats.erase(foundSeat);
+        clipboard->seatChanged();
         caps.seats = seats.size();
         capabilitiesChanged = true;
     } else if (const auto global = globals.find(name); global != globals.end()) {
@@ -531,6 +540,10 @@ const core::Observable<Capabilities>& Display::capabilities() const noexcept {
 
 const core::Observable<std::vector<Output>>& Display::outputs() const noexcept {
     return impl_->outputPublication.observable();
+}
+
+platform::ClipboardPort& Display::clipboard() noexcept {
+    return *impl_->clipboard;
 }
 
 void Display::onShmReclaimed(std::move_only_function<void()> callback) {

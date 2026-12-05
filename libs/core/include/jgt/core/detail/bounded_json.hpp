@@ -1,5 +1,6 @@
 #pragma once
 
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -13,24 +14,25 @@ namespace jgt::core::detail {
 class BoundedJson final : public nlohmann::json_sax<nlohmann::json> {
     using Json = nlohmann::json;
 public:
-    static std::optional<Json> parse(std::string_view input, std::size_t depth) {
+    static std::optional<Json> parse(std::string_view input, std::size_t depth,
+                                     std::size_t nodes = std::numeric_limits<std::size_t>::max()) {
         // The JSON lexer treats a raw NUL as end-of-input, even in a sized buffer.
         if (input.find('\0') != input.npos) {
             return std::nullopt;
         }
-        BoundedJson reader(depth);
+        BoundedJson reader(depth, nodes);
         if (!Json::sax_parse(input.begin(), input.end(), &reader)) {
             return std::nullopt;
         }
         return std::move(reader.root_);
     }
 
-    bool null() override { add(nullptr); return true; }
-    bool boolean(bool value) override { add(value); return true; }
-    bool number_integer(number_integer_t value) override { add(value); return true; }
-    bool number_unsigned(number_unsigned_t value) override { add(value); return true; }
-    bool number_float(number_float_t value, const string_t&) override { add(value); return true; }
-    bool string(string_t& value) override { add(std::move(value)); return true; }
+    bool null() override { return add(nullptr) != nullptr; }
+    bool boolean(bool value) override { return add(value) != nullptr; }
+    bool number_integer(number_integer_t value) override { return add(value) != nullptr; }
+    bool number_unsigned(number_unsigned_t value) override { return add(value) != nullptr; }
+    bool number_float(number_float_t value, const string_t&) override { return add(value) != nullptr; }
+    bool string(string_t& value) override { return add(std::move(value)) != nullptr; }
     bool binary(binary_t&) override { return false; }
     bool start_object(std::size_t) override { return open(Json::object()); }
     bool start_array(std::size_t) override { return open(Json::array()); }
@@ -48,17 +50,25 @@ public:
     }
 
 private:
-    explicit BoundedJson(std::size_t depth) : depth_(depth) {}
+    BoundedJson(std::size_t depth, std::size_t nodes) : depth_(depth), remaining_(nodes) {}
 
     bool open(Json value) {
         if (stack_.size() == depth_) {
             return false;
         }
-        stack_.push_back(add(std::move(value)));
+        auto* child = add(std::move(value));
+        if (!child) {
+            return false;
+        }
+        stack_.push_back(child);
         return true;
     }
 
     Json* add(Json value) {
+        if (remaining_ == 0) {
+            return nullptr;
+        }
+        --remaining_;
         if (stack_.empty()) {
             root_ = std::move(value);
             return &root_;
@@ -72,6 +82,7 @@ private:
     }
 
     std::size_t depth_;
+    std::size_t remaining_;
     Json root_;
     std::vector<Json*> stack_;
     std::string key_;

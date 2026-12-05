@@ -10,3 +10,4 @@ jgt_enable_sanitizers(jgt_services)
 
 add_subdirectory(audio)
 add_subdirectory(launcher)
+add_subdirectory(clipboard)

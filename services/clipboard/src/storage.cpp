@@ -1,0 +1,180 @@
+#include <jgt/clipboard/history.hpp>
+
+#include <cerrno>
+#include <chrono>
+#include <format>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <jgt/core/detail/bounded_json.hpp>
+#include <jgt/os/atomic_file.hpp>
+
+namespace jgt::clipboard {
+namespace {
+
+using nlohmann::json;
+constexpr std::size_t maxFileBytes = 2 * maxHistoryBytes + 8192;
+constexpr std::string_view pngSignature = "\x89PNG\r\n\x1a\n";
+
+std::string encode(std::string_view bytes) {
+    constexpr char hex[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(bytes.size() * 2);
+    for (const char ch : bytes) {
+        const auto value = static_cast<unsigned char>(ch);
+        result += hex[value >> 4];
+        result += hex[value & 15];
+    }
+    return result;
+}
+
+int digit(char ch) noexcept {
+    if (ch >= '0' && ch <= '9') {
+        return ch - '0';
+    }
+    return ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : -1;
+}
+
+std::optional<std::string> decode(std::string_view hex, std::size_t cap) {
+    if (hex.empty() || (hex.size() % 2) != 0 || hex.size() / 2 > cap) {
+        return std::nullopt;
+    }
+    std::string bytes;
+    bytes.reserve(hex.size() / 2);
+    for (std::size_t i = 0; i < hex.size(); i += 2) {
+        const int hi = digit(hex[i]);
+        const int lo = digit(hex[i + 1]);
+        if (hi < 0 || lo < 0) {
+            return std::nullopt;
+        }
+        bytes += static_cast<char>(hi * 16 + lo);
+    }
+    return bytes;
+}
+
+auto storageError(std::string_view text) {
+    return fail(ErrorCode::CLIPBOARD_001, text);
+}
+
+bool validEntry(const json& entry) {
+    return entry.is_object() && entry.size() == 3 && entry.contains("kind") &&
+        (entry["kind"] == "text" || entry["kind"] == "png") &&
+        entry.contains("pinned") && entry["pinned"].is_boolean() &&
+        entry.contains("bytes") && entry["bytes"].is_string();
+}
+
+} // namespace
+
+Result<void> ClipboardHistory::load(const std::filesystem::path& stateDirectory) try {
+    if (!options_.enabled || !options_.persist) {
+        return {};
+    }
+    loadedFile_.clear();
+    savedHash_.reset();
+    if (!stateDirectory.is_absolute()) {
+        return storageError("Clipboard state directory must be absolute");
+    }
+    const auto path = stateDirectory / "clipboard.json";
+    const auto file = os::openFileForRead(path);
+    if (!file) {
+        if (file.error().systemError != ENOENT) {
+            return std::unexpected(file.error());
+        }
+        entries_.clear();
+        bytes_ = 0;
+        loadedFile_ = path;
+        return {};
+    }
+    struct stat status {};
+    if (::fstat(file->get(), &status) != 0 || status.st_uid != ::geteuid() || (status.st_mode & 0077) != 0) {
+        return storageError("Clipboard history permissions are unsafe");
+    }
+    const auto raw = os::readFileBounded(file->get(), maxFileBytes);
+    if (!raw) {
+        // Keep oversized or unreadable files in place and prevent a subsequent save.
+        return std::unexpected(raw.error());
+    }
+    auto digest = os::hashContent(*raw);
+    if (!digest) {
+        return std::unexpected(digest.error());
+    }
+    auto invalidFile = [&]() -> Result<void> {
+        const auto now = std::chrono::system_clock::now();
+        const auto stamp = std::format("{:%Y%m%dT%H%M%SZ}-{}",
+            std::chrono::floor<std::chrono::seconds>(now), now.time_since_epoch().count());
+        auto archived = os::archiveInvalid(path, stamp, std::string_view(*raw), {maxFileBytes, 2});
+        if (!archived) {
+            return std::unexpected(archived.error());
+        }
+        loadedFile_ = path;
+        savedHash_ = *digest;
+        return storageError("Invalid clipboard history was preserved");
+    };
+
+    auto document = core::detail::BoundedJson::parse(*raw, 4, 3 + 4 * maxHistoryEntries);
+    if (!document || !document->is_object() || document->size() != 2 ||
+        !document->contains("schemaVersion") || !(*document)["schemaVersion"].is_number_integer() ||
+        (*document)["schemaVersion"] != 1 || !document->contains("entries") ||
+        !(*document)["entries"].is_array() || (*document)["entries"].size() > maxHistoryEntries) {
+        return invalidFile();
+    }
+    ClipboardHistory restored(options_);
+    const auto& entries = (*document)["entries"];
+    for (auto entry = entries.rbegin(); entry != entries.rend(); ++entry) {
+        if (!validEntry(*entry)) {
+            return invalidFile();
+        }
+        const auto kind = (*entry)["kind"] == "text" ? HistoryKind::Text : HistoryKind::Png;
+        const auto& encoded = (*entry)["bytes"].get_ref<const std::string&>();
+        auto payload = decode(encoded, kind == HistoryKind::Text ? maxHistoryText : maxHistoryImage);
+        if (!payload || (kind == HistoryKind::Png && !payload->starts_with(pngSignature))) {
+            return invalidFile();
+        }
+        if ((kind == HistoryKind::Png && !options_.images) || options_.maxEntries == 0 ||
+            payload->size() > options_.maxBytes) {
+            continue;
+        }
+        auto inserted = restored.insert(kind, std::move(*payload));
+        if (!inserted) {
+            return std::unexpected(inserted.error());
+        }
+        if (*inserted) {
+            restored.entries_.front().pinned = (*entry)["pinned"].get<bool>();
+        }
+    }
+    loadedFile_ = path;
+    savedHash_ = *digest;
+    entries_ = std::move(restored.entries_);
+    bytes_ = restored.bytes_;
+    return {};
+} catch (const std::bad_alloc&) {
+    return fail(ErrorCode::CORE_003, "Clipboard history allocation failed");
+}
+
+Result<void> ClipboardHistory::save() try {
+    if (!options_.enabled || !options_.persist) {
+        return {};
+    }
+    if (loadedFile_.empty()) {
+        return storageError("Load clipboard history before saving");
+    }
+    json entries = json::array();
+    for (const auto& entry : entries_) {
+        entries.push_back({{"kind", entry.kind == HistoryKind::Text ? "text" : "png"},
+                           {"pinned", entry.pinned}, {"bytes", encode(entry.bytes)}});
+    }
+    const auto raw = json{{"schemaVersion", 1}, {"entries", std::move(entries)}}.dump();
+    auto digest = os::hashContent(raw);
+    if (!digest) {
+        return std::unexpected(digest.error());
+    }
+    auto saved = os::writeIfBaseHashMatches(loadedFile_, raw, savedHash_, maxFileBytes);
+    if (saved || saved.error().outcome == ErrorOutcome::DurabilityUncertain) {
+        savedHash_ = *digest;
+    }
+    return saved;
+} catch (const std::bad_alloc&) {
+    return fail(ErrorCode::CORE_003, "Clipboard history allocation failed");
+}
+
+} // namespace jgt::clipboard

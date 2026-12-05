@@ -6,6 +6,7 @@ if(NOT WAYLAND_PROTOCOL_DIR)
 endif()
 
 add_library(jgt_platform_wayland STATIC
+    src/clipboard.cpp
     src/display.cpp
     src/seat.cpp
     src/surface.cpp
@@ -20,6 +21,8 @@ foreach(protocol IN ITEMS xdg-shell viewporter presentation-time)
     jgt_wayland_protocol(jgt_platform_wayland
         "${WAYLAND_PROTOCOL_DIR}/stable/${protocol}/${protocol}.xml" "${protocol}")
 endforeach()
+jgt_wayland_protocol(jgt_platform_wayland
+    "${WAYLAND_PROTOCOL_DIR}/staging/ext-data-control/ext-data-control-v1.xml" ext-data-control)
 set(linux_dmabuf "${WAYLAND_PROTOCOL_DIR}/stable/linux-dmabuf/linux-dmabuf-v1.xml")
 if(NOT EXISTS "${linux_dmabuf}")
     set(linux_dmabuf "${WAYLAND_PROTOCOL_DIR}/unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml")

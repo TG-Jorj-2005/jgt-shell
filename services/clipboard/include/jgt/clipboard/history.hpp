@@ -1,0 +1,78 @@
+#pragma once
+
+#include <array>
+#include <filesystem>
+#include <list>
+#include <optional>
+#include <string_view>
+
+#include <jgt/platform/clipboard.hpp>
+
+namespace jgt::clipboard {
+
+inline constexpr std::string_view secretMime = "application/x-jgt-secret";
+inline constexpr std::string_view passwordManagerHint = "x-kde-passwordManagerHint";
+inline constexpr std::size_t maxHintBytes = 64;
+inline constexpr std::size_t maxHistoryEntries = 50;
+inline constexpr std::size_t maxHistoryText = 256 * 1024;
+inline constexpr std::size_t maxHistoryImage = 4 * 1024 * 1024;
+inline constexpr std::size_t maxHistoryBytes = 64 * 1024 * 1024;
+
+struct HistoryOptions {
+    bool enabled = false;
+    bool images = false;
+    std::size_t maxEntries = maxHistoryEntries;
+    std::size_t maxBytes = 16 * 1024 * 1024;
+    bool persist = false;
+};
+
+enum class HistoryKind { Text, Png };
+
+struct CapturePlan {
+    std::uint64_t generation;
+    HistoryKind kind;
+    std::string_view mime;
+    std::size_t maxBytes;
+    bool checkHint;
+
+    // When a hint is offered, the caller must read it before requesting the payload.
+    // A missing value means the probe failed.
+    bool mayRead(std::optional<std::string_view> hint) const noexcept;
+};
+
+struct HistoryEntry {
+    std::string id;
+    HistoryKind kind;
+    std::string bytes;
+    bool pinned = false;
+};
+
+class ClipboardHistory {
+public:
+    explicit ClipboardHistory(HistoryOptions options = {}) noexcept;
+
+    std::optional<CapturePlan> plan(const platform::ClipboardSelection&) const noexcept;
+    // Revalidate the generation and the original selection metadata at admission.
+    Result<bool> record(const platform::ClipboardSelection& selection,
+                        std::uint64_t generation, std::optional<std::string_view> hint,
+                        std::string payload);
+    bool pin(std::string_view id, bool pinned) noexcept;
+    bool erase(std::string_view id) noexcept;
+    std::vector<std::string> searchText(std::string_view query, std::size_t maxResults) const;
+    // Load before saving. Call on a worker and move the restored model to the owning thread.
+    Result<void> load(const std::filesystem::path& stateDirectory);
+    Result<void> save();
+    const std::list<HistoryEntry>& entries() const noexcept { return entries_; }
+    std::size_t bytes() const noexcept { return bytes_; }
+
+private:
+    Result<bool> insert(HistoryKind kind, std::string payload);
+
+    HistoryOptions options_;
+    std::list<HistoryEntry> entries_;
+    std::size_t bytes_ = 0;
+    std::filesystem::path loadedFile_;
+    std::optional<std::array<unsigned char, 32>> savedHash_;
+};
+
+} // namespace jgt::clipboard

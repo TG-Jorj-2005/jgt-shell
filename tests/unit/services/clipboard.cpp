@@ -1,0 +1,138 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <jgt/clipboard/history.hpp>
+#include <jgt/os/atomic_file.hpp>
+
+#include "../os/test_directory.hpp"
+
+namespace {
+
+using namespace jgt::clipboard;
+using jgt::platform::ClipboardSelection;
+
+ClipboardSelection selection(std::initializer_list<std::string> mimes = {"text/plain"}) {
+    return ClipboardSelection{1, true, true, mimes};
+}
+
+} // namespace
+
+TEST_CASE("Clipboard history gates reads on opt-in and secret hints", "[unit][clipboard]") {
+    CHECK_FALSE(ClipboardHistory{}.plan(selection()));
+    ClipboardHistory history({.enabled = true});
+    CHECK_FALSE(history.plan(selection({"text/plain", std::string(secretMime)})));
+
+    const auto hinted = selection({"text/plain", std::string(passwordManagerHint)});
+    const auto capture = history.plan(hinted);
+    REQUIRE(capture);
+    CHECK(capture->checkHint);
+    CHECK_FALSE(capture->mayRead(std::nullopt));
+    CHECK_FALSE(capture->mayRead("secret"));
+    CHECK_FALSE(capture->mayRead(std::string(maxHintBytes + 1, 'a')));
+    CHECK_FALSE(history.record(hinted, 1, "secret", "private-marker").value());
+    CHECK_FALSE(history.record(hinted, 2, "public", "stale-marker").value());
+    CHECK(history.record(hinted, 1, "public", "visible").value());
+    CHECK(history.searchText("marker", 10).empty());
+}
+
+TEST_CASE("Clipboard history rejects incomplete offers and bounds data by type", "[unit][clipboard]") {
+    ClipboardHistory history({.enabled = true});
+    auto invalid = selection();
+    invalid.complete = false;
+    CHECK_FALSE(history.plan(invalid));
+    invalid.complete = true;
+    invalid.mimeTypes.resize(jgt::platform::maxClipboardMimeTypes + 1, "application/test");
+    CHECK_FALSE(history.plan(invalid));
+    invalid.mimeTypes = {"text/plain", std::string(jgt::platform::maxClipboardMimeBytes + 1, 'a')};
+    CHECK_FALSE(history.plan(invalid));
+    const auto text = selection();
+    CHECK_FALSE(history.record(text, 1, std::nullopt, std::string(maxHistoryText + 1, 'a')).value());
+    CHECK(history.record(text, 1, std::nullopt, std::string(maxHistoryText, 'a')).value());
+
+    const auto png = selection({"image/png"});
+    CHECK_FALSE(history.plan(png));
+    ClipboardHistory images({.enabled = true, .images = true});
+    REQUIRE(images.plan(png));
+    CHECK(images.plan(png)->maxBytes == maxHistoryImage);
+    CHECK_FALSE(images.record(png, 1, std::nullopt, "not a PNG").value());
+    CHECK_FALSE(images.record(png, 1, std::nullopt,
+                              "\x89PNG\r\n\x1a\n" + std::string(maxHistoryImage, 'a')).value());
+    CHECK(images.record(png, 1, std::nullopt, "\x89PNG\r\n\x1a\n").value());
+    CHECK(images.searchText("PNG", 1).empty());
+}
+
+TEST_CASE("Clipboard history deduplicates and evicts old unpinned entries", "[unit][clipboard]") {
+    ClipboardHistory history({.enabled = true, .maxEntries = 2, .maxBytes = 9});
+    const auto text = selection();
+    auto record = [&](std::string value) {
+        return history.record(text, 1, std::nullopt, std::move(value)).value();
+    };
+    REQUIRE(record("first"));
+    const auto first = history.entries().front().id;
+    REQUIRE(history.pin(first, true));
+    REQUIRE(record("next"));
+    REQUIRE_FALSE(record("first"));
+    CHECK(history.entries().front().id == first);
+    CHECK(history.bytes() == 9);
+    REQUIRE(record("last"));
+    REQUIRE(history.entries().size() == 2);
+    CHECK(history.searchText("next", 1).empty());
+    CHECK(history.searchText("first", 1) == std::vector<std::string>{first});
+    CHECK_FALSE(record("cannot"));
+    CHECK(history.entries().front().bytes == "last");
+    CHECK(history.bytes() == 9);
+    REQUIRE(history.erase(first));
+    CHECK(history.bytes() == 4);
+    CHECK(history.searchText("", 0).empty());
+}
+
+TEST_CASE("Clipboard history only persists when opted in and writes private files", "[unit][clipboard]") {
+    jgt::test::TempDirectory temp;
+    const auto path = temp.path / "clipboard.json";
+    ClipboardHistory transient({.enabled = true});
+    REQUIRE(transient.load(temp.path));
+    REQUIRE(transient.record(selection(), 1, std::nullopt, "transient").value());
+    REQUIRE(transient.save());
+    CHECK_FALSE(std::filesystem::exists(path));
+
+    const HistoryOptions options{.enabled = true, .persist = true};
+    ClipboardHistory first(options);
+    REQUIRE(first.load(temp.path));
+    const std::string binaryText("line\0data", 9);
+    REQUIRE(first.record(selection(), 1, std::nullopt, binaryText).value());
+    REQUIRE(first.pin(first.entries().front().id, true));
+    REQUIRE(first.save());
+    CHECK(std::filesystem::status(path).permissions() ==
+          (std::filesystem::perms::owner_read | std::filesystem::perms::owner_write));
+
+    ClipboardHistory restored(options);
+    REQUIRE(restored.load(temp.path));
+    REQUIRE(restored.entries().size() == 1);
+    CHECK(restored.entries().front().bytes == binaryText);
+    CHECK(restored.entries().front().pinned);
+    CHECK(restored.entries().front().id == first.entries().front().id);
+
+    REQUIRE(first.record(selection(), 1, std::nullopt, "new copy").value());
+    REQUIRE(first.save());
+    CHECK_FALSE(restored.save());
+}
+
+TEST_CASE("Clipboard history preserves a corrupt file before allowing recovery", "[unit][clipboard]") {
+    jgt::test::TempDirectory temp;
+    const auto path = temp.path / "clipboard.json";
+    constexpr auto corrupt = R"({"schemaVersion":1,"entries":[{"kind":"text","pinned":false,"bytes":"xx"}]})";
+    REQUIRE(jgt::os::atomicWrite(path, corrupt));
+    ClipboardHistory history({.enabled = true, .persist = true});
+    REQUIRE_FALSE(history.load(temp.path));
+    CHECK(history.entries().empty());
+    REQUIRE(jgt::os::readFileBounded(path, 8192).value() == corrupt);
+    auto archived = std::filesystem::path{};
+    for (const auto& entry : std::filesystem::directory_iterator(temp.path)) {
+        if (entry.path().filename().string().starts_with("clipboard.json.invalid-")) {
+            archived = entry.path();
+        }
+    }
+    REQUIRE_FALSE(archived.empty());
+    CHECK(jgt::os::readFileBounded(archived, 8192).value() == corrupt);
+    REQUIRE(history.save());
+    CHECK(jgt::os::readFileBounded(archived, 8192).value() == corrupt);
+}

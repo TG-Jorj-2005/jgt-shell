@@ -1,0 +1,5 @@
+add_library(jgt_services_clipboard STATIC src/history.cpp src/storage.cpp)
+target_include_directories(jgt_services_clipboard PUBLIC include)
+target_link_libraries(jgt_services_clipboard PUBLIC jgt_platform_api PRIVATE jgt_platform_os)
+jgt_set_warnings(jgt_services_clipboard)
+jgt_enable_sanitizers(jgt_services_clipboard)

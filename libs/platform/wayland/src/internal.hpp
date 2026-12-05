@@ -85,6 +85,7 @@ using Handle = std::unique_ptr<T, Delete<T>>;
 
 struct Connection;
 struct Seat;
+class Clipboard;
 
 struct OutputBinding {
     Connection& connection;
@@ -191,6 +192,7 @@ struct Connection {
     std::map<std::uint32_t, std::uint32_t Capabilities::*> globals;
     std::map<std::uint32_t, std::unique_ptr<OutputBinding>> outputs;
     std::map<std::uint32_t, std::unique_ptr<Seat>> seats;
+    std::unique_ptr<Clipboard> clipboard;
     std::unordered_map<wl_surface*, std::weak_ptr<Surface>> surfaces;
     std::unordered_map<wl_buffer*, std::shared_ptr<Buffer>> busyBuffers;
     std::size_t shmBytes = 0;

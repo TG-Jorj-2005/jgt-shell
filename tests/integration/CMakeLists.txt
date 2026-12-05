@@ -148,3 +148,17 @@ jgt_enable_sanitizers(jgt_pipewire_integration)
 add_test(NAME pipewire_private
     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/pipewire/run_private.sh" $<TARGET_FILE:jgt_pipewire_integration>)
 set_tests_properties(pipewire_private PROPERTIES LABELS "integration;pipewire" SKIP_RETURN_CODE 77 TIMEOUT 30)
+
+find_program(JGT_WL_COPY wl-copy)
+find_program(JGT_WL_PASTE wl-paste)
+if(JGT_WL_COPY AND JGT_WL_PASTE)
+    add_executable(jgt_clipboard_smoke clipboard_smoke.cpp)
+    target_link_libraries(jgt_clipboard_smoke PRIVATE jgt_platform_wayland jgt_services_clipboard jgt_diagnostics)
+    jgt_set_warnings(jgt_clipboard_smoke)
+    jgt_enable_sanitizers(jgt_clipboard_smoke)
+    add_test(NAME clipboard_smoke COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+        $<TARGET_FILE:jgt_clipboard_smoke> "${JGT_WL_COPY}" "${JGT_WL_PASTE}")
+else()
+    add_test(NAME clipboard_smoke COMMAND sh -c "echo 'SKIP: wl-copy or wl-paste unavailable'; exit 77")
+endif()
+set_tests_properties(clipboard_smoke PROPERTIES LABELS "integration;wayland" SKIP_RETURN_CODE 77 TIMEOUT 15)

@@ -16,6 +16,7 @@
 
 namespace jgt::diagnostics { class Logger; }
 namespace jgt::os { class EventLoop; class MemoryLedger; class XdgPaths; }
+namespace jgt::platform { class ClipboardPort; }
 
 namespace jgt::wayland {
 namespace detail { struct Connection; struct Surface; struct Buffer; }
@@ -198,6 +199,7 @@ public:
     Result<void> run();
     const core::Observable<Capabilities>& capabilities() const noexcept;
     const core::Observable<std::vector<Output>>& outputs() const noexcept;
+    platform::ClipboardPort& clipboard() noexcept;
     std::optional<dev_t> mainDevice() const noexcept;
     // Startup is asynchronous. Create surfaces after capabilities become Available.
     Result<std::unique_ptr<LayerSurface>> createLayer(const LayerSurfaceSpec& spec);

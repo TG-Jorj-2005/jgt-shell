@@ -736,6 +736,19 @@
       "action": "Shorten or simplify the expression.",
       "recovery": "Stop evaluation.",
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-CLIPBOARD-001",
+      "area": "CLIPBOARD",
+      "number": 1,
+      "severity": "warning",
+      "subsystem": "Clipboard",
+      "title": "Clipboard history storage was rejected",
+      "impact": "The stored clipboard history is unavailable.",
+      "causes": "Invalid history format, unsafe permissions or an invalid state directory.",
+      "action": "Check the state directory and verify that clipboard.json is owned by your user and has mode 0600.",
+      "recovery": "Preserve the rejected file and keep the in-memory history available.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
     }
   ]
 }

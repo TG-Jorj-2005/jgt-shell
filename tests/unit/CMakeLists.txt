@@ -22,6 +22,7 @@ add_executable(jgt_unit_tests
     os/memory_pressure.cpp
     os/worker_pool.cpp
     os/xdg.cpp
+    services/clipboard.cpp
     services/power.cpp
     config/config.cpp
     theme/theme.cpp
@@ -38,8 +39,10 @@ add_executable(jgt_unit_tests
 )
 target_link_libraries(jgt_unit_tests PRIVATE
     jgt_core jgt_diagnostics jgt_platform_os jgt_config jgt_theme jgt_ipc jgt_platform_wayland
-    jgt_render_gles jgt_engine jgt_desktop jgt_extensions jgt_services Catch2::Catch2WithMain Fontconfig::Fontconfig
-    PNG::PNG JPEG::JPEG PkgConfig::JGT_TEST_WEBP PkgConfig::JGT_TEST_SYSTEMD jgt_shell_egl_vendor jgt_services_launcher
+    jgt_render_gles jgt_engine jgt_desktop jgt_extensions jgt_services
+    jgt_services_clipboard jgt_services_launcher
+    Catch2::Catch2WithMain Fontconfig::Fontconfig
+    PNG::PNG JPEG::JPEG PkgConfig::JGT_TEST_WEBP PkgConfig::JGT_TEST_SYSTEMD jgt_shell_egl_vendor
 )
 target_include_directories(jgt_unit_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/services"
