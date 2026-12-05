@@ -188,6 +188,8 @@ public:
     Result<std::unique_ptr<LayerSurface>> createLayer(const LayerSurfaceSpec& spec);
     Result<std::unique_ptr<ShmBuffer>> createShm(Size size, const os::MemoryLedger* ledger = nullptr);
     std::size_t shmBytes() const noexcept;
+    // Called when a compositor release frees SHM after the client dropped its buffer.
+    void onShmReclaimed(std::move_only_function<void()> callback);
     void onInput(std::move_only_function<void(std::span<const InputEvent>)> callback);
     Result<void> setCursor(std::uint64_t seat, Cursor cursor);
 

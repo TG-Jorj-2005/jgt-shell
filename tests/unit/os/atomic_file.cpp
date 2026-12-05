@@ -188,6 +188,11 @@ TEST_CASE("Invalid archives are bounded, deduplicated and pruned", "[unit]") {
     const auto foreign = temp.path / "config.json.invalid-00000000T000000Z-0";
     fs::create_symlink(temp.path / "elsewhere", foreign);
 
+    const auto notes = temp.path / "config.json.invalid-0-notes";
+    const auto malformed = temp.path / "config.json.invalid-20990101T000000X-1";
+    REQUIRE(atomicWrite(notes, "note"));
+    REQUIRE(atomicWrite(malformed, "v7"));
+
     // Only the newest `keep` regular archives remain.
     for (int index = 4; index <= 7; ++index) {
         const auto stamp = "20260101T000000Z-" + std::to_string(index);
@@ -196,11 +201,15 @@ TEST_CASE("Invalid archives are bounded, deduplicated and pruned", "[unit]") {
         REQUIRE(written);
         CHECK(*written == ArchiveOutcome::Archived);
     }
-    CHECK(archives() == std::vector<std::string>{"config.json.invalid-20260101T000000Z-5",
+    CHECK(archives() == std::vector<std::string>{"config.json.invalid-0-notes",
+                                                 "config.json.invalid-20260101T000000Z-5",
                                                  "config.json.invalid-20260101T000000Z-6",
-                                                 "config.json.invalid-20260101T000000Z-7"});
+                                                 "config.json.invalid-20260101T000000Z-7",
+                                                 "config.json.invalid-20990101T000000X-1"});
     CHECK(readFileBounded(temp.path / "config.json.invalid-20260101T000000Z-7", 64) == "v7");
     CHECK(fs::is_symlink(fs::symlink_status(foreign)));
+    CHECK(readFileBounded(notes, 64) == "note");
+    CHECK(readFileBounded(malformed, 64) == "v7");
 
     CHECK_FALSE(archiveInvalid(source, "20260101T000000Z-8", std::nullopt, {.maxCopyBytes = 4, .keep = 0}));
     CHECK_FALSE(archiveInvalid(source, "bad/name", std::string_view("other"), policy));

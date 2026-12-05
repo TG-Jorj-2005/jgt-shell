@@ -111,6 +111,7 @@ struct Background {
     std::optional<ReservedImage> image;
     std::uint64_t settledGeneration = 0;
     std::uint64_t requestedGeneration = 0;
+    bool budgetBlocked = false;
     os::RequestHandle decode;
     core::Subscription changes;
 };
@@ -197,6 +198,7 @@ private:
     Result<void> render(View&);
     Result<void> ensureRenderer(View&);
     Result<void> wallpaper(Output&);
+    void retryBlankWallpapers();
     void requestImage(Output&, std::uint64_t generation, wayland::Size, Color);
     os::WorkerProfile workerProfile() const noexcept;
     Result<void> ensureWorkers();
@@ -428,6 +430,7 @@ Result<void> Shell::run() {
     outputsChanged_ = std::move(*outputs);
     capabilitiesChanged_ = std::move(*capabilities);
     display_->onInput([this](auto events) { handleInputs(events); });
+    display_->onShmReclaimed([this] { retryBlankWallpapers(); });
     tick();
     const auto dispatched = failure_ ? Result<void>{std::unexpected(*failure_)} : display_->run();
     if (options_.stats) {
@@ -453,6 +456,7 @@ void Shell::shutdown() {
     compositorStatus_.cancel();
     compositor_.reset();
     display_->onInput({});
+    display_->onShmReclaimed({});
     textureTick_.cancel();
     textures_.reset();
     if (workers_) {
@@ -549,12 +553,14 @@ Result<void> Shell::syncOutputs() {
         return {};
     }
     bool changed = false;
+    bool removed = false;
     for (auto it = outputs_.begin(); it != outputs_.end();) {
         auto match = std::ranges::find(*discovered, it->identity.id, &wayland::Output::id);
         if (match == discovered->end()) {
             removeOutput(*it);
             it = outputs_.erase(it);
             changed = true;
+            removed = true;
         } else {
             desktopChanged_ |= it->identity.name != match->name;
             it->identity = *match;
@@ -568,6 +574,9 @@ Result<void> Shell::syncOutputs() {
             }
             changed = true;
         }
+    }
+    if (removed) {
+        retryBlankWallpapers();
     }
     if (changed) {
         if (compositor_) {
@@ -930,6 +939,20 @@ void Shell::requestImage(Output& output, std::uint64_t generation, wayland::Size
     }
 }
 
+void Shell::retryBlankWallpapers() {
+    bool retry = false;
+    for (auto& output : outputs_) {
+        auto& background = output.background;
+        if (background.budgetBlocked && !background.buffer && background.settledGeneration != 0) {
+            background.settledGeneration = 0;
+            retry = true;
+        }
+    }
+    if (retry) {
+        schedule();
+    }
+}
+
 Result<void> Shell::wallpaper(Output& output) {
     auto& background = output.background;
     auto& surface = *background.surface;
@@ -969,12 +992,17 @@ Result<void> Shell::wallpaper(Output& output) {
     if (!buffer && buffer.error().code == ErrorCode::RES_002 && background.image) {
         log(ModuleId::Desktop, buffer.error().code);
         background.image.reset();
+        if (background.buffer && background.buffer->size() == state.pixels) {
+            background.settledGeneration = state.generation;
+            return {};
+        }
         buffer = display_->createShm(solidSize, &*decodeLedger_);
     }
     if (!buffer) {
         if (buffer.error().code == ErrorCode::RES_002) {
             log(ModuleId::Desktop, buffer.error().code);
             // Keep the previous backdrop if even the solid fill exceeds the budget.
+            background.budgetBlocked = !background.buffer;
             background.settledGeneration = state.generation;
             return {};
         }
@@ -989,9 +1017,14 @@ Result<void> Shell::wallpaper(Output& output) {
     if (auto committed = surface.commitShm(**buffer, state.generation); !committed) {
         return committed;
     }
+    const bool replaced = static_cast<bool>(background.buffer);
     background.buffer = std::move(*buffer);
     background.image.reset();
+    background.budgetBlocked = false;
     background.settledGeneration = state.generation;
+    if (replaced) {
+        retryBlankWallpapers();
+    }
     ++stats_.framesRendered;
     return {};
 }
@@ -1001,7 +1034,8 @@ void Shell::ready() {
         return;
     }
     ready_ = std::ranges::all_of(outputs_, [](const auto& output) {
-        return output.bar.submitted && output.background.settledGeneration != 0;
+        return output.bar.submitted &&
+               (output.background.settledGeneration != 0 || output.background.budgetBlocked);
     });
     if (ready_ && std::getenv("NOTIFY_SOCKET")) {
         if (sd_notify(0, "READY=1") < 0) {

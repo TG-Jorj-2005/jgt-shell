@@ -210,11 +210,17 @@ Result<void> Connection::dispatch() {
     if (failure) {
         return result();
     }
+    const auto previousShmBytes = shmBytes;
     if (wl_display_dispatch_pending(native.get()) < 0) {
         return connectionError();
     }
     if (failure || !ready) {
         return result();
+    }
+    if (shmBytes < previousShmBytes) {
+        if (auto callback = shmReclaimed) {
+            (*callback)();
+        }
     }
     if (std::exchange(outputsChanged, false)) {
         std::vector<Output> snapshot;
@@ -490,6 +496,10 @@ const core::Observable<Capabilities>& Display::capabilities() const noexcept {
 
 const core::Observable<std::vector<Output>>& Display::outputs() const noexcept {
     return impl_->outputPublication.observable();
+}
+
+void Display::onShmReclaimed(std::move_only_function<void()> callback) {
+    impl_->shmReclaimed = callback ? std::make_shared<core::Task>(std::move(callback)) : nullptr;
 }
 
 void Display::onInput(std::move_only_function<void(std::span<const InputEvent>)> callback) {

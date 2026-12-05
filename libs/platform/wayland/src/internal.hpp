@@ -199,6 +199,7 @@ struct Connection {
     Handle<wl_callback> startupSync;
     core::TimerHandle startupTimer;
     core::WatchHandle watch;
+    std::shared_ptr<core::Task> shmReclaimed;
     using InputCallback = std::move_only_function<void(std::span<const InputEvent>)>;
     std::shared_ptr<InputCallback> input;
     std::vector<InputEvent> events;

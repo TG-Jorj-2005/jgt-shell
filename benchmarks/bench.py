@@ -14,6 +14,7 @@ import select
 import shutil
 import signal
 import socket
+from stat import S_ISCHR
 import statistics
 import subprocess
 import sys
@@ -209,7 +210,7 @@ def sleep_until(deadline):
     time.sleep(max(0, deadline - time.monotonic()))
 
 
-def render_node(dev=Path("/dev/dri"), drm=Path("/sys/class/drm"), explicit=None):
+def render_node(dev=Path("/dev/dri"), sysfs=Path("/sys"), explicit=None):
     """Return (node, driver, boot_vga) for the private compositor.
 
     Use the explicitly requested node, or else the boot-VGA render node. Never fall back to the
@@ -217,21 +218,35 @@ def render_node(dev=Path("/dev/dri"), drm=Path("/sys/class/drm"), explicit=None)
     (ADR-0016). Without a boot-VGA node and without an explicit choice, return (None, None, False).
     """
     if explicit is not None:
-        node = Path(explicit)
-        if not re.fullmatch(r"renderD[0-9]+", node.name) or not node.exists():
-            raise SystemExit(f"--render-node must name an existing DRM render node, not {explicit}")
-        boot = read(drm / node.name / "device/boot_vga").strip() == "1"
+        invalid = f"--render-node requires an existing DRM render character device ({explicit})"
+        try:
+            node = Path(explicit).resolve(strict=True)
+            status = os.stat(node)
+            if not S_ISCHR(status.st_mode):
+                raise SystemExit(invalid)
+            device_number = f"{os.major(status.st_rdev)}:{os.minor(status.st_rdev)}"
+            identity = (sysfs / "dev/char" / device_number).resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise SystemExit(invalid) from error
+        if not re.fullmatch(r"renderD[0-9]+", identity.name):
+            raise SystemExit(invalid)
+        device = identity / "device"
+        boot = read(device / "boot_vga").strip() == "1"
     else:
+        drm = sysfs / "class/drm"
         nodes = sorted((node for node in entries(dev) if re.fullmatch(r"renderD[0-9]+", node.name)),
                        key=lambda node: int(node.name[7:]))
         node = next((node for node in nodes if read(drm / node.name / "device/boot_vga").strip() == "1"), None)
         if node is None:
             return None, None, False
+        device = drm / node.name / "device"
         boot = True
     try:
-        driver = (drm / node.name / "device/driver").readlink().name
+        driver = (device / "driver").readlink().name
     except OSError:
         driver = None
+    if explicit is not None and driver == "nvidia":
+        raise SystemExit("--render-node requires a Mesa-compatible device for the private compositor (driver: nvidia)")
     return node, driver, boot
 
 
@@ -1025,20 +1040,47 @@ def self_test():
         write_summary(path, summary)
         rendered = read(path / "summary.md")
         assert invalid["status"] in rendered and "| stacks | 27 | 7 | 10 | 8 | 2 |" in rendered
-        for name in ("renderD128", "renderD129"):
-            (path / name / "device").mkdir(parents=True)
+        dev = path / "dev"
+        sysfs = path / "sys"
+        fake_chars = sysfs / "dev/char"
+        fake_chars.mkdir(parents=True)
+        drm = sysfs / "class/drm"
+        drm.mkdir(parents=True)
+        directory = dev / "renderD128"
+        directory.mkdir(parents=True)
+        alias = directory / "renderD128"
+        alias.symlink_to("/dev/zero")
+        (dev / "renderD129").symlink_to("/dev/zero")
+        non_render = dev / "card0"
+        non_render.symlink_to("/dev/null")
+        for node, name in ((alias, "renderD129"), (non_render, "card0")):
+            identity = sysfs / "devices" / name
+            (identity / "device").mkdir(parents=True)
+            (drm / name).symlink_to(identity)
+            number = os.stat(node).st_rdev
+            (fake_chars / f"{os.major(number)}:{os.minor(number)}").symlink_to(identity)
         # No boot-VGA node: refuse rather than take the first (possibly discrete) node.
-        assert render_node(path, path) == (None, None, False)
-        assert render_node(path, path, explicit=path / "renderD128") == (path / "renderD128", None, False)
-        try:
-            render_node(path, path, explicit=path / "card0")
-            raise AssertionError("a non-render node was accepted")
-        except SystemExit:
-            pass
-        device = path / "renderD129/device"
+        assert render_node(dev, sysfs) == (None, None, False)
+        for invalid_node in (directory, non_render):
+            try:
+                render_node(dev, sysfs, explicit=invalid_node)
+            except SystemExit as error:
+                assert "DRM render character device" in str(error)
+            else:
+                raise AssertionError(f"invalid render node was accepted: {invalid_node.name}")
+        device = drm / "renderD129/device"
         (device / "boot_vga").write_text("1\n")
         (device / "driver").symlink_to("/sys/bus/pci/drivers/test_driver")
-        assert render_node(path, path) == (path / "renderD129", "test_driver", True)
+        assert render_node(dev, sysfs) == (dev / "renderD129", "test_driver", True)
+        assert render_node(dev, sysfs, explicit=alias) == (Path("/dev/zero").resolve(), "test_driver", True)
+        (device / "driver").unlink()
+        (device / "driver").symlink_to("/sys/bus/pci/drivers/nvidia")
+        try:
+            render_node(dev, sysfs, explicit=alias)
+        except SystemExit as error:
+            assert "nvidia" in str(error)
+        else:
+            raise AssertionError("a proprietary NVIDIA render node was accepted")
     print("PASS statistics, invalid-run summary, and render-node selection")
     server = FakeNiri(OUTPUT, WIDTH, HEIGHT, APP_IDS)
     try:

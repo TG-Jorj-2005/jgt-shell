@@ -185,7 +185,13 @@ Result<void> publish(PendingFile& pending, UniqueFd& file, const char* name, uns
     return pending.replace(name, flags);
 }
 
-Result<void> writeAt(int directory, const char* name, std::string_view contents, unsigned flags = 0) {
+struct FileIdentity {
+    dev_t device;
+    ino_t inode;
+};
+
+Result<void> writeAt(int directory, const char* name, std::string_view contents,
+                     unsigned flags = 0, FileIdentity* identity = nullptr) {
     PendingFile pending(directory);
     auto file = pending.create();
     if (!file) {
@@ -202,7 +208,37 @@ Result<void> writeAt(int directory, const char* name, std::string_view contents,
         }
         contents.remove_prefix(static_cast<std::size_t>(count));
     }
+    if (identity) {
+        struct stat status {};
+        if (::fstat(file->get(), &status) < 0) {
+            return storageError("Could not inspect temporary storage file", errno);
+        }
+        *identity = {status.st_dev, status.st_ino};
+    }
     return publish(pending, *file, name, flags);
+}
+
+constexpr std::string_view truncatedSuffix = "-truncated";
+
+bool validArchiveStamp(std::string_view stamp) noexcept {
+    if (stamp.size() < 18 || stamp[8] != 'T' || stamp[15] != 'Z' || stamp[16] != '-') {
+        return false;
+    }
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    return std::ranges::all_of(stamp.substr(0, 8), digit) &&
+           std::ranges::all_of(stamp.substr(9, 6), digit) &&
+           std::ranges::all_of(stamp.substr(17), digit);
+}
+
+bool isArchiveName(std::string_view name, std::string_view prefix) noexcept {
+    if (!name.starts_with(prefix)) {
+        return false;
+    }
+    name.remove_prefix(prefix.size());
+    if (name.ends_with(truncatedSuffix)) {
+        name.remove_suffix(truncatedSuffix.size());
+    }
+    return validArchiveStamp(name);
 }
 
 constexpr std::string_view backupPrefix = "backup-";
@@ -364,6 +400,9 @@ Result<ArchiveOutcome> archiveInvalid(const fs::path& path, std::string_view sta
     if (policy.keep == 0) {
         return storageError("Archive retention must keep at least one archive");
     }
+    if (!validArchiveStamp(stamp)) {
+        return storageError("Invalid archive filename");
+    }
     const auto file = locate(path);
     if (!file) {
         return std::unexpected(file.error());
@@ -408,9 +447,12 @@ Result<ArchiveOutcome> archiveInvalid(const fs::path& path, std::string_view sta
         bytes.resize(filled);
     }
 
-    // List this file's own archives. Names embed a UTC timestamp and nanoseconds, so name
-    // order is creation order. Symlinks, other users' files and special files are ignored.
-    std::vector<std::string> archives;
+    // Sort this file's UTC-stamped archives by name. Ignore symlinks, other users' files and special files.
+    struct Archive {
+        std::string name;
+        FileIdentity identity{};
+    };
+    std::vector<Archive> archives;
     {
         UniqueFd listing(::dup(dir));
         if (!listing) {
@@ -431,22 +473,21 @@ Result<ArchiveOutcome> archiveInvalid(const fs::path& path, std::string_view sta
                 break;
             }
             const std::string_view name(entry->d_name);
-            if (!name.starts_with(prefix)) {
+            if (!isArchiveName(name, prefix)) {
                 continue;
             }
             struct stat status {};
             if (::fstatat(dir, entry->d_name, &status, AT_SYMLINK_NOFOLLOW) == 0 &&
                 S_ISREG(status.st_mode) && status.st_uid == ::geteuid()) {
-                archives.emplace_back(name);
+                archives.push_back({std::string(name), {status.st_dev, status.st_ino}});
             }
         }
     }
-    std::ranges::sort(archives);
+    std::ranges::sort(archives, {}, &Archive::name);
 
-    constexpr std::string_view truncatedSuffix = "-truncated";
     auto outcome = ArchiveOutcome::Archived;
-    if (!archives.empty() && archives.back().ends_with(truncatedSuffix) == truncated) {
-        const auto newest = readAt(dir, archives.back().c_str(), policy.maxCopyBytes);
+    if (!archives.empty() && archives.back().name.ends_with(truncatedSuffix) == truncated) {
+        const auto newest = readAt(dir, archives.back().name.c_str(), policy.maxCopyBytes);
         if (newest && *newest == bytes) {
             outcome = ArchiveOutcome::Duplicate;
         }
@@ -456,21 +497,35 @@ Result<ArchiveOutcome> archiveInvalid(const fs::path& path, std::string_view sta
         if (truncated) {
             name += truncatedSuffix;
         }
-        if (!validStorageName(name)) {
-            return storageError("Invalid archive filename");
+        archives.reserve(archives.size() + 1);
+        auto entry = std::ranges::lower_bound(archives, name, {}, &Archive::name);
+        if (entry == archives.end() || entry->name != name) {
+            entry = archives.insert(entry, Archive{std::move(name)});
         }
-        if (auto written = writeAt(dir, name.c_str(), bytes, RENAME_NOREPLACE); !written) {
+        if (auto written = writeAt(dir, entry->name.c_str(), bytes, RENAME_NOREPLACE,
+                                   &entry->identity); !written) {
             return std::unexpected(written.error());
         }
-        archives.push_back(std::move(name));
-        std::ranges::sort(archives);
     }
 
+    // After publication, pruning uses only the existing records and filesystem calls.
     if (archives.size() <= policy.keep) {
         return outcome;
     }
     for (std::size_t index = 0; index + policy.keep < archives.size(); ++index) {
-        if (::unlinkat(dir, archives[index].c_str(), 0) < 0 && errno != ENOENT) {
+        const auto& archive = archives[index];
+        struct stat status {};
+        if (::fstatat(dir, archive.name.c_str(), &status, AT_SYMLINK_NOFOLLOW) < 0) {
+            if (errno == ENOENT) {
+                continue;
+            }
+            return storageError("Could not inspect archive before pruning", errno, DurabilityUncertain);
+        }
+        if (!S_ISREG(status.st_mode) || status.st_uid != ::geteuid() ||
+            status.st_dev != archive.identity.device || status.st_ino != archive.identity.inode) {
+            continue;
+        }
+        if (::unlinkat(dir, archive.name.c_str(), 0) < 0 && errno != ENOENT) {
             return storageError("Archive was written but pruning failed", errno, DurabilityUncertain);
         }
     }
