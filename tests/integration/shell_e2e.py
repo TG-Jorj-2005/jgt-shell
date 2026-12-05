@@ -356,6 +356,7 @@ def assert_settled_idle(expect, seconds=3.0):
 
 
 def hotplug(sway, expect):
+    before = expect(lambda item: rendered_outputs(item, {OUTPUT}), "original output before hotplug")
     sway.command("create_output")
     added = wait_for(lambda _: set(sway.outputs()) - {OUTPUT}, "new Sway output", 5)
     assert len(added) == 1 and next(iter(added)).startswith("HEADLESS-"), added
@@ -364,8 +365,11 @@ def hotplug(sway, expect):
     # ADR-0014: every retained wallpaper shm byte is charged to the aggregate image ledger.
     assert memory["image_ledger_used_bytes"] >= memory["wallpaper_shm_bytes"] > 0, memory
     sway.command("output", added.pop(), "unplug")
-    expect(lambda item: rendered_outputs(item, {OUTPUT}), "only the original output after unplug")
+    after = expect(lambda item: rendered_outputs(item, {OUTPUT}), "only the original output after unplug")
     assert set(sway.outputs()) == {OUTPUT}, "the new output was not removed from Sway"
+    # Sway arranges the original output again without changing its size or scale.
+    assert before["wallpaper_rebuilds"] == both["wallpaper_rebuilds"] == after["wallpaper_rebuilds"], (
+        before["wallpaper_rebuilds"], both["wallpaper_rebuilds"], after["wallpaper_rebuilds"])
 
 
 def add_scaled_output(sway, timeout):

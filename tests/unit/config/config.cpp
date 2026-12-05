@@ -40,6 +40,7 @@ TEST_CASE("Config defaults and typed settings", "[unit][config]") {
     CHECK(loaded->valid());
     CHECK(loaded->source == Source::Defaults);
     CHECK(loaded->snapshot.theme == "jgt-dark");
+    CHECK(loaded->snapshot.graphics.eglVendor == EglVendor::Auto);
     CHECK_FALSE(loaded->revision);
     CHECK_FALSE(fs::exists(paths.path(os::XdgDir::Config)));
 
@@ -75,6 +76,16 @@ TEST_CASE("Config defaults and typed settings", "[unit][config]") {
     REQUIRE(parsed.issues.size() == 1);
     CHECK(parsed.issues[0].pointer == "/unrecognized~1key~0");
     CHECK(parsed.issues[0].warning);
+}
+
+TEST_CASE("Config accepts the EGL vendor policy choices", "[unit][config]") {
+    const auto automatic = validate(R"({"schemaVersion":1,"graphics":{"eglVendor":"auto"}})");
+    REQUIRE(automatic.valid());
+    CHECK(automatic.snapshot.graphics.eglVendor == EglVendor::Auto);
+    const auto system = validate(R"({"schemaVersion":1,"graphics":{"eglVendor":"system"}})");
+    REQUIRE(system.valid());
+    CHECK(system.snapshot.graphics.eglVendor == EglVendor::System);
+    CHECK_FALSE(validate(R"({"schemaVersion":1,"graphics":{"eglVendor":"nvidia"}})").valid());
 }
 
 TEST_CASE("Config rejects corrupt, oversized, deeply nested and unsupported inputs", "[unit][config]") {

@@ -6,6 +6,7 @@
 #include <filesystem>
 
 #include <jgt/os/xdg.hpp>
+#include <jgt/os/unique_fd.hpp>
 
 namespace jgt::wayland::detail {
 namespace {
@@ -35,6 +36,20 @@ constexpr wl_output_listener outputListener{
 constexpr wl_shm_listener shmListener{[](void*, wl_shm*, std::uint32_t) {}};
 constexpr xdg_wm_base_listener xdgListener{listen<Connection, &Connection::ping>};
 constexpr wp_presentation_listener presentationListener{listen<Connection, &Connection::clock>};
+using DmabufFeedback = zwp_linux_dmabuf_feedback_v1;
+constexpr zwp_linux_dmabuf_v1_listener dmabufListener{
+    [](void*, zwp_linux_dmabuf_v1*, std::uint32_t) {},
+    [](void*, zwp_linux_dmabuf_v1*, std::uint32_t, std::uint32_t, std::uint32_t) {}};
+constexpr zwp_linux_dmabuf_feedback_v1_listener dmabufFeedbackListener{
+    .done = [](void* data, DmabufFeedback*) { static_cast<DmabufMainDevice*>(data)->done(); },
+    .format_table = [](void*, DmabufFeedback*, int fd, std::uint32_t) { const os::UniqueFd table(fd); },
+    .main_device = [](void* data, DmabufFeedback*, wl_array* device) {
+        static_cast<DmabufMainDevice*>(data)->receive(device ? device->data : nullptr, device ? device->size : 0);
+    },
+    .tranche_done = [](void*, DmabufFeedback*) {},
+    .tranche_target_device = [](void*, DmabufFeedback*, wl_array*) {},
+    .tranche_formats = [](void*, DmabufFeedback*, wl_array*) {},
+    .tranche_flags = [](void*, DmabufFeedback*, std::uint32_t) {}};
 
 } // namespace
 
@@ -51,6 +66,8 @@ Connection::~Connection() {
     busyBuffers.clear();
     seats.clear();
     outputs.clear();
+    dmabufFeedback.reset();
+    dmabuf.reset();
     singlePixel.reset();
     cursorShape.reset();
     presentation.reset();
@@ -315,6 +332,17 @@ void Connection::global(std::uint32_t name, const char* interface, std::uint32_t
         }
     } else if (type == wp_single_pixel_buffer_manager_v1_interface.name) {
         add(singlePixel, wp_single_pixel_buffer_manager_v1_interface, &Capabilities::singlePixelBuffer, 1);
+    } else if (type == zwp_linux_dmabuf_v1_interface.name) {
+        constexpr auto feedbackVersion = ZWP_LINUX_DMABUF_V1_GET_DEFAULT_FEEDBACK_SINCE_VERSION;
+        if (bindProxy(dmabuf, registry.get(), zwp_linux_dmabuf_v1_interface, name, version,
+                      feedbackVersion, feedbackVersion)) {
+            zwp_linux_dmabuf_v1_add_listener(dmabuf.get(), &dmabufListener, this);
+            dmabufGlobal = name;
+            dmabufFeedback.reset(zwp_linux_dmabuf_v1_get_default_feedback(dmabuf.get()));
+            if (dmabufFeedback) {
+                zwp_linux_dmabuf_feedback_v1_add_listener(dmabufFeedback.get(), &dmabufFeedbackListener, &mainDevice);
+            }
+        }
     } else if (type == wl_output_interface.name) {
         auto output = std::make_unique<OutputBinding>(OutputBinding{.connection = *this,
             .proxy = {}, .pending = {}, .current = {}});
@@ -336,7 +364,12 @@ void Connection::global(std::uint32_t name, const char* interface, std::uint32_t
 }
 
 void Connection::removed(std::uint32_t name) {
-    if (const auto found = outputs.find(name); found != outputs.end()) {
+    if (dmabufGlobal == name) {
+        dmabufFeedback.reset();
+        dmabuf.reset();
+        dmabufGlobal.reset();
+        mainDevice = {};
+    } else if (const auto found = outputs.find(name); found != outputs.end()) {
         const auto id = found->second->pending.id;
         for (const auto& [nativeSurface, weak] : surfaces) {
             if (auto surface = weak.lock(); surface && surface->output == id) {
@@ -443,6 +476,8 @@ namespace jgt::wayland {
 
 Display::Display(std::shared_ptr<detail::Connection> impl) : impl_(std::move(impl)) {}
 Display::~Display() = default;
+
+std::optional<dev_t> Display::mainDevice() const noexcept { return impl_->mainDevice.current(); }
 
 Result<std::unique_ptr<Display>> Display::connect(os::EventLoop& loop, diagnostics::Logger& logger,
                                                  const os::XdgPaths& paths) try {

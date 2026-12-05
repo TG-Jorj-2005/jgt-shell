@@ -171,8 +171,9 @@ bool paint(gles::Renderer& renderer, wayland::LayerSurface& layer) {
 } // namespace
 
 int main(int argc, char** argv) {
-    const bool expectFailure = argc == 2 && std::string_view(argv[1]) == "--expect-init-failure";
-    if (argc != 1 && !expectFailure) {
+    const bool expectFailure = argc == 3 && std::string_view(argv[2]) == "--expect-init-failure";
+    if ((argc != 2 && !expectFailure) || std::string_view(argv[1]).empty() ||
+        std::getenv("__EGL_VENDOR_LIBRARY_FILENAMES")) {
         return 64;
     }
     const auto* isolated = std::getenv("JGT_HEADLESS_SWAY_RUNTIME");
@@ -243,10 +244,16 @@ int main(int argc, char** argv) {
             }
             gles::RendererOptions options;
             options.textureBudgetBytes = 4;
+            options.vendorLibraryFile = argv[1];
             options.shaderDiagnostic = [](const Error& error, std::string_view log) {
                 std::cerr << error.message << '\n' << log;
             };
-            auto createdRenderer = gles::Renderer::create(*layer, std::move(options));
+            gles::VendorPinResult pinResult;
+            auto createdRenderer = gles::Renderer::create(*layer, std::move(options), &pinResult);
+            if (pinResult != gles::VendorPinResult::Applied || std::getenv("__EGL_VENDOR_LIBRARY_FILENAMES")) {
+                stop("GLES initialization did not apply and clear the vendor pin");
+                return;
+            }
             if (expectFailure) {
                 complete = !createdRenderer && createdRenderer.error().code == ErrorCode::GPU_001;
                 if (!complete) {

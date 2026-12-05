@@ -1,4 +1,5 @@
 #include <limits>
+#include <sys/sysmacros.h>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -32,4 +33,27 @@ TEST_CASE("Wayland keymap size must be bounded and backed by the file", "[unit][
     CHECK_FALSE(validKeymapSize(1024, 1023));
     CHECK(validKeymapSize(1024 * 1024, 1024 * 1024));
     CHECK_FALSE(validKeymapSize(1024 * 1024 + 1, 1024 * 1024 + 1));
+}
+
+TEST_CASE("Wayland dmabuf feedback publishes one complete native main device", "[unit][wayland]") {
+    const dev_t render = makedev(226, 128);
+    const dev_t card = makedev(226, 1);
+    DmabufMainDevice feedback;
+    feedback.receive(&render, sizeof(render));
+    CHECK_FALSE(feedback.current());
+    feedback.done();
+    CHECK(feedback.current() == render);
+
+    feedback.receive(&card, sizeof(card) - 1);
+    CHECK(feedback.current() == render);
+    feedback.done();
+    CHECK_FALSE(feedback.current());
+
+    feedback.receive(&render, sizeof(render));
+    feedback.receive(&card, sizeof(card));
+    feedback.done();
+    CHECK_FALSE(feedback.current());
+    feedback.receive(&card, sizeof(card));
+    feedback.done();
+    CHECK(feedback.current() == card);
 }

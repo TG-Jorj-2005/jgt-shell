@@ -104,10 +104,10 @@
       "number": 6,
       "severity": "warning",
       "subsystem": "GPU selection",
-      "title": "graphics.eglVendor = mesa was refused because the main device's kernel driver is nvidia, not Mesa-served",
-      "impact": "The system vendor order stays in use.",
-      "action": "Set graphics.eglVendor back to system, or use the pin only on Mesa-driven machines.",
-      "recovery": "Continue with the system vendor order; never force a GPU.",
+      "title": "graphics.eglVendor = mesa could not be applied",
+      "impact": "EGL uses the system vendor selection.",
+      "action": "Check the EGL selection reason in Doctor. Choose system to leave selection to EGL.",
+      "recovery": "Continue with the system vendor selection.",
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
     },
     {

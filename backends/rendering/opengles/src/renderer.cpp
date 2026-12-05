@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <utility>
 
 #include <jgt/wayland/egl_window_bridge.hpp>
 
@@ -17,6 +18,7 @@
 #include "gl_objects.hpp"
 #include "quad_frag.hpp"
 #include "quad_vert.hpp"
+#include "vendor_pin.hpp"
 
 namespace jgt::gles {
 namespace {
@@ -252,7 +254,7 @@ struct Renderer::Impl {
     std::uint64_t nextTexture = 1;
     std::uint64_t nextFrame = 1;
 
-    Result<void> init();
+    Result<void> init(const std::filesystem::path& vendorLibraryFile = {}, VendorPinResult* = nullptr);
     Result<void> makeSurface(Target& target);
     Result<void> makeCurrent(Target* target);
     Result<void> resourcesCurrent();
@@ -402,7 +404,8 @@ void Renderer::Impl::shutdown() noexcept {
     counters = {};
 }
 
-Result<void> Renderer::Impl::init() {
+Result<void> Renderer::Impl::init(const std::filesystem::path& vendorLibraryFile, VendorPinResult* pinResult) {
+    VendorPin pin(vendorLibraryFile);
     const auto* clientExtensions = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
     display = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, nativeDisplay, nullptr);
     if (display == EGL_NO_DISPLAY && extension(clientExtensions, "EGL_EXT_platform_base") &&
@@ -412,6 +415,12 @@ Result<void> Renderer::Impl::init() {
         if (extDisplay && createWindowExt) {
             display = extDisplay(EGL_PLATFORM_WAYLAND_EXT, nativeDisplay, nullptr);
         }
+    }
+    // GLVND reads the vendor list once, at the first EGL call above. Clear the pin before
+    // eglInitialize, which starts driver threads that may call getenv concurrently.
+    pin.clear();
+    if (pinResult) {
+        *pinResult = pin.result;
     }
     if (display == EGL_NO_DISPLAY) {
         return eglError("Could not obtain an EGL display for the Wayland connection");
@@ -642,15 +651,20 @@ Result<void> Renderer::Impl::createPipeline() {
 Renderer::Renderer(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Renderer::~Renderer() = default;
 
-Result<std::unique_ptr<Renderer>> Renderer::create(wayland::Surface& first, RendererOptions options) try {
+Result<std::unique_ptr<Renderer>> Renderer::create(
+    wayland::Surface& first, RendererOptions options, VendorPinResult* pinResult) try {
+    if (pinResult) {
+        *pinResult = VendorPinResult::NotRequested;
+    }
     auto window = wayland::EglWindowBridge::create(first);
     if (!window) {
         return std::unexpected(window.error());
     }
+    auto vendorLibraryFile = std::exchange(options.vendorLibraryFile, {});
     auto impl = std::make_unique<Impl>(std::move(options));
     impl->nativeDisplay = (*window)->display();
     impl->targets.emplace(impl->nextTarget++, std::make_unique<Target>(first, std::move(*window)));
-    if (auto ready = impl->init(); !ready) {
+    if (auto ready = impl->init(vendorLibraryFile, pinResult); !ready) {
         return std::unexpected(ready.error());
     }
     return std::unique_ptr<Renderer>(new Renderer(std::move(impl)));

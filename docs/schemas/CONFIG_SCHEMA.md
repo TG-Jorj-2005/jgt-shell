@@ -123,7 +123,7 @@ This is a Draft 2020-12 proposal for the schema shipped at `config/schemas/confi
       "type": "object", "additionalProperties": false,
       "properties": {
         "softwareRendering": {"enum": ["notify", "refuse", "allow"], "default": "notify"},
-        "eglVendor": {"enum": ["system", "mesa"], "default": "system"}
+        "eglVendor": {"enum": ["auto", "system", "mesa"], "default": "auto"}
       }
     },
     "render": {
@@ -390,7 +390,9 @@ This is a Draft 2020-12 proposal for the schema shipped at `config/schemas/confi
 ## Defaults, limits, and runtime validation
 
 - Treat theme IDs, the example default theme, and schema bounds beyond the lead decisions as proposed. Native starts with the fields' annotated defaults except where a runtime default is specified here. An omitted object is equivalent to an empty object, including monitor subobjects before inheritance. `qalc` starts disabled even if its provider object only sets a timeout. Other implemented built-in providers are enabled by default subject to backend availability. The clipboard provider requires enabled history and a supported backend.
-- `graphics.softwareRendering`: with a software renderer, `notify` runs in forced Lite and reports JGT-GPU-005 with an indicator; `refuse` exits with an actionable report; `allow` is for tests and CI. `graphics.eglVendor = mesa` is accepted only when the main device's kernel driver is Mesa-served; on `nvidia` it is refused with JGT-GPU-006 and `system` stays in effect. It never reaches child environments. `render.partialRedraw` stays off until Phase 3 shows pixel equivalence and a measured benefit ([ADR-0004](../adr/0004-renderer.md), [ADR-0016](../adr/0016-gpu-selection.md)).
+- With a software renderer, `graphics.softwareRendering = notify` runs in forced Lite and reports JGT-GPU-005 with an indicator. `refuse` exits with an actionable report. `allow` is for tests and CI.
+- `graphics.eglVendor` defaults to `auto`, which pins Mesa when the compositor's linux-dmabuf v4+ main device maps to an allowlisted Mesa driver. `mesa` permits other identified drivers except proprietary NVIDIA drivers. Either policy leaves EGL selection to the system if the driver cannot be identified, the Mesa vendor manifest is unavailable, or the user's environment sets a vendor or PRIME override. `system` always uses EGL's system selection. Product children inherit no Mesa pin. [ADR-0016](../adr/0016-gpu-selection.md)
+- `render.partialRedraw` stays off until Phase 3 shows pixel equivalence and a measured benefit. [ADR-0004](../adr/0004-renderer.md)
 - Profile budgets must match [PERFORMANCE.md](../../PERFORMANCE.md): Lite/Balanced/Ultra textures 16/32/64 MiB, atlas 1+2 / 2+4 / 4+8 MiB, in-flight decode 24/48/96 MiB, worker caps 2/3/4, clipboard total 16/32/64 MiB. `custom` values are clamped to the Ultra caps.
 - Writes: every JGT writer holds `flock` on `<config dir>/.lock`, commits only if the on-disk hash equals its base hash, and otherwise fails with JGT-CONFIG-004. A version becomes last-known-good only after it validated, applied and the shell stayed healthy for 10 s.
 - Config is limited to 1 MiB prior to parsing. Proposed SAX nesting limit is 32 for arrays and objects. Require UTF-8 JSON with unique member names, finite representable numbers, and no NUL inside strings. Reject unknown core keys with JSON pointer and diagnostic code. Future schema versions require a supported reader and are preserved unchanged. Reject unrecognized extension structures and validate referenced packs separately under their versioned schemas.
@@ -448,7 +450,7 @@ The example uses a sparse override for a fictional monitor key. It demonstrates 
     },
     "energy": {"mode": "balanced", "autoSwitch": true, "onAc": "balanced", "onBattery": "eco"}
   },
-  "graphics": {"softwareRendering": "notify", "eglVendor": "system"},
+  "graphics": {"softwareRendering": "notify", "eglVendor": "auto"},
   "render": {"partialRedraw": false},
   "bar": {
     "enabled": true,

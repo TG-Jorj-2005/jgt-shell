@@ -48,6 +48,20 @@ expect_field(TYPE BOOLEAN shellReachable)
 expect_field(GET OFF shellReachable)
 expect_field(TYPE ARRAY checks)
 
+# Check the variable before the child can clear it itself.
+file(WRITE "${root}/bin/jgt-gpu-probe" [=[#!/bin/sh
+if [ "${__EGL_VENDOR_LIBRARY_FILENAMES+x}" = x ]; then
+    exit 23
+fi
+printf '%s\n' '{"schemaVersion":1,"status":"ok","softwareRenderer":false}'
+]=])
+file(CHMOD "${root}/bin/jgt-gpu-probe" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+list(APPEND environment "__EGL_VENDOR_LIBRARY_FILENAMES=${root}/fixture-mesa.json")
+run_cli(1 doctor --json)
+if(NOT output MATCHES "Graphics probe completed")
+    fail_test("Doctor did not complete the guarded child probe.\n${output}")
+endif()
+
 run_cli(0 config validate)
 if(NOT output MATCHES "Configuration is valid")
     fail_test("Valid config did not produce the expected validation output.\n${output}")

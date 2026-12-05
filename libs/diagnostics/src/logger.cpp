@@ -357,18 +357,24 @@ void Logger::write(const LogRecord& record) noexcept {
             appendField(app);
             text += ',';
         }
+        const auto appendGraphics = [&](std::string_view name, std::string_view value) {
+            std::format_to(std::back_inserter(text), "\"{}\":", name);
+            appendField(value, 256);
+            text += ',';
+        };
         if (const auto& graphics = record.fields.graphics; graphics && record.module == ModuleId::Graphics) {
-            const auto appendGraphics = [&](std::string_view name, std::string_view value) {
-                std::format_to(std::back_inserter(text), "\"{}\":", name);
-                appendField(value, 256);
-                text += ',';
-            };
             appendGraphics("egl_vendor", graphics->eglVendor);
             appendGraphics("egl_version", graphics->eglVersion);
             appendGraphics("gl_vendor", graphics->glVendor);
             appendGraphics("gl_renderer", graphics->glRenderer);
             appendGraphics("gl_version", graphics->glVersion);
             text += graphics->software ? "\"software\":true," : "\"software\":false,";
+        }
+        if (const auto& selection = record.fields.vendorSelection; selection && record.module == ModuleId::Graphics) {
+            appendGraphics("egl_policy", selection->policy);
+            appendGraphics("main_device_driver", selection->mainDeviceDriver);
+            appendGraphics("egl_selected_vendor", selection->vendor);
+            appendGraphics("egl_selection_reason", selection->reason);
         }
         if (record.module == ModuleId::Graphics && record.fields.shaderDiagnostic) {
             text += "\"shader_diagnostic\":";

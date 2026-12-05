@@ -8,6 +8,7 @@ requirement that the retained wallpaper shm bytes are charged to the image ledge
 """
 import json
 import numbers
+import os
 import sys
 
 
@@ -22,9 +23,14 @@ def percentiles(block, with_max):
     return ok and (not with_max or number(block.get("max")))
 
 
-def valid(stats):
+def valid(stats, settled):
     gs = stats.get("graphics_stack")
     mem = stats.get("memory_attribution")
+    trim = stats.get("last_malloc_trim")
+    calls = stats.get("malloc_trim_calls")
+    egl = stats.get("egl_selection")
+    glibc = "CS_GNU_LIBC_VERSION" in os.confstr_names and os.confstr("CS_GNU_LIBC_VERSION")
+    expected_calls = {int(bool(glibc))} if settled else {0, 1}
     return (isinstance(stats.get("draw_calls"), int) and stats["draw_calls"] >= 1
             and isinstance(stats.get("frames_rendered"), int) and stats["frames_rendered"] >= 3
             and isinstance(stats.get("frames_skipped_idle"), int) and stats["frames_skipped_idle"] >= 0
@@ -34,6 +40,14 @@ def valid(stats):
             and isinstance(gs, dict) and all(isinstance(gs.get(k), str) and gs[k] for k in
                                              ("egl_vendor", "egl_version", "gl_vendor", "gl_renderer", "gl_version"))
             and isinstance(gs.get("software"), bool)
+            and isinstance(egl, dict) and egl.get("policy") == "auto" and egl.get("vendor") == "system"
+            and egl.get("reason") == "user-environment" and isinstance(egl.get("main_device_driver"), str)
+            and isinstance(stats.get("wallpaper_buffer_released"), int) and stats["wallpaper_buffer_released"] >= 0
+            and stats.get("wallpaper_rebuilds") == 0
+            and calls in expected_calls
+            and ((calls == 0 and trim is None)
+                 or (calls == 1 and isinstance(trim, dict) and number(trim.get("mono_us"))
+                     and isinstance(trim.get("released"), bool)))
             and isinstance(mem, dict) and number(mem.get("gpu_texture_bytes")) and number(mem.get("glyph_atlas_r8_bytes"))
             # ADR-0014: retained wallpaper shm must be charged to the aggregate image ledger.
             and isinstance(mem.get("wallpaper_shm_bytes"), int) and mem["wallpaper_shm_bytes"] >= 1
@@ -47,7 +61,7 @@ def main():
             line = line.strip()
             if line.startswith('{"draw_calls"'):
                 try:
-                    if valid(json.loads(line)):
+                    if valid(json.loads(line), len(sys.argv) > 2 and sys.argv[2] == "settled"):
                         return 0
                 except json.JSONDecodeError:
                     pass

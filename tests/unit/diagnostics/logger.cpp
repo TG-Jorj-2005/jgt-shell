@@ -112,7 +112,8 @@ TEST_CASE("Logger fan-out redacts embedded driver paths and excludes window titl
     const auto redirected = ::dup2(::fileno(captured), STDERR_FILENO);
     logger.write({.module = ModuleId::Graphics, .code = {}, .fields = {
         .id = {}, .count = {}, .durationMicroseconds = {}, .systemError = {}, .appId = title,
-        .graphics = GraphicsFields{driver, driver, driver, driver, driver}, .shaderDiagnostic = driver}});
+        .graphics = GraphicsFields{driver, driver, driver, driver, driver}, .shaderDiagnostic = driver,
+        .vendorSelection = VendorSelectionFields{"auto", driver, "mesa", "mesa-driver"}}});
     std::fflush(stderr);
     const auto restored = ::dup2(saved, STDERR_FILENO);
     ::close(saved);
@@ -138,6 +139,7 @@ TEST_CASE("Logger fan-out redacts embedded driver paths and excludes window titl
     CHECK(records.front().find(title) == std::string::npos);
     CHECK(records.front().find("private-window-title-marker") == std::string::npos);
     CHECK(records.front().find("Driver build@~/private-driver-marker") != std::string::npos);
+    CHECK(records.front().find(R"("main_device_driver":"Driver build@~/private-driver-marker")") != std::string::npos);
 }
 
 TEST_CASE("Journald is used only when stderr is the JOURNAL_STREAM", "[unit]") {

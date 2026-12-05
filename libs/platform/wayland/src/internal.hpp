@@ -8,6 +8,7 @@
 
 #include "cursor-shape-client-protocol.h"
 #include "fractional-scale-client-protocol.h"
+#include "linux-dmabuf-client-protocol.h"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wshadow"
 #include "presentation-time-client-protocol.h"
@@ -68,6 +69,8 @@ JGT_PROXY_DELETER(wp_fractional_scale_manager_v1, wp_fractional_scale_manager_v1
 JGT_PROXY_DELETER(wp_presentation, wp_presentation_destroy);
 JGT_PROXY_DELETER(wp_cursor_shape_manager_v1, wp_cursor_shape_manager_v1_destroy);
 JGT_PROXY_DELETER(wp_single_pixel_buffer_manager_v1, wp_single_pixel_buffer_manager_v1_destroy);
+JGT_PROXY_DELETER(zwp_linux_dmabuf_v1, zwp_linux_dmabuf_v1_destroy);
+JGT_PROXY_DELETER(zwp_linux_dmabuf_feedback_v1, zwp_linux_dmabuf_feedback_v1_destroy);
 JGT_PROXY_DELETER(wp_cursor_shape_device_v1, wp_cursor_shape_device_v1_destroy);
 JGT_PROXY_DELETER(xkb_context, xkb_context_unref);
 JGT_PROXY_DELETER(xkb_state, xkb_state_unref);
@@ -159,6 +162,7 @@ struct Buffer {
     std::size_t bytes = 0;
     std::byte* address = nullptr;
     bool busy = false;
+    std::move_only_function<void() noexcept> onRelease;
 };
 
 struct Connection {
@@ -178,6 +182,10 @@ struct Connection {
     Handle<wp_presentation> presentation;
     Handle<wp_cursor_shape_manager_v1> cursorShape;
     Handle<wp_single_pixel_buffer_manager_v1> singlePixel;
+    Handle<zwp_linux_dmabuf_v1> dmabuf;
+    Handle<zwp_linux_dmabuf_feedback_v1> dmabufFeedback;
+    std::optional<std::uint32_t> dmabufGlobal;
+    DmabufMainDevice mainDevice;
     std::map<std::uint32_t, std::uint32_t Capabilities::*> globals;
     std::map<std::uint32_t, std::unique_ptr<OutputBinding>> outputs;
     std::map<std::uint32_t, std::unique_ptr<Seat>> seats;

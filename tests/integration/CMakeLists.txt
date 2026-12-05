@@ -29,15 +29,15 @@ jgt_enable_sanitizers(jgt_gles_smoke)
 set(mesa_vendor /usr/share/glvnd/egl_vendor.d/50_mesa.json)
 if(EXISTS "${mesa_vendor}")
     add_test(NAME gles_smoke COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
-        "${CMAKE_COMMAND}" -E env LIBGL_ALWAYS_SOFTWARE=1
-        "__EGL_VENDOR_LIBRARY_FILENAMES=${mesa_vendor}" $<TARGET_FILE:jgt_gles_smoke>)
+        "${CMAKE_COMMAND}" -E env --unset=__EGL_VENDOR_LIBRARY_FILENAMES LIBGL_ALWAYS_SOFTWARE=1
+        $<TARGET_FILE:jgt_gles_smoke> "${mesa_vendor}")
 else()
     add_test(NAME gles_smoke COMMAND "${CMAKE_COMMAND}" -E echo "SKIP: Mesa glvnd vendor file unavailable")
     set_tests_properties(gles_smoke PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
 endif()
 add_test(NAME gles_init_failure COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
-    "${CMAKE_COMMAND}" -E env LIBGL_ALWAYS_SOFTWARE=1 __EGL_VENDOR_LIBRARY_FILENAMES=/nonexistent.json
-    $<TARGET_FILE:jgt_gles_smoke> --expect-init-failure)
+    "${CMAKE_COMMAND}" -E env --unset=__EGL_VENDOR_LIBRARY_FILENAMES LIBGL_ALWAYS_SOFTWARE=1
+    $<TARGET_FILE:jgt_gles_smoke> "${CMAKE_CURRENT_BINARY_DIR}/absent-vendor.json" --expect-init-failure)
 set_tests_properties(gles_smoke gles_init_failure PROPERTIES LABELS "integration;gpu"
     SKIP_RETURN_CODE 77 TIMEOUT 20)
 

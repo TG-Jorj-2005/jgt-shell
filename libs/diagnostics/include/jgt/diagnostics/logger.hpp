@@ -30,6 +30,13 @@ struct GraphicsFields {
     bool software = false;
 };
 
+struct VendorSelectionFields {
+    std::string_view policy;
+    std::string_view mainDeviceDriver;
+    std::string_view vendor;
+    std::string_view reason;
+};
+
 struct LogFields {
     std::optional<std::uint64_t> id;
     std::optional<std::uint64_t> count;
@@ -38,6 +45,7 @@ struct LogFields {
     std::optional<std::string_view> appId;
     std::optional<GraphicsFields> graphics{};
     std::optional<std::string_view> shaderDiagnostic{};
+    std::optional<VendorSelectionFields> vendorSelection{};
 };
 
 struct LogRecord {

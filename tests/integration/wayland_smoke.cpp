@@ -39,6 +39,7 @@ int main() {
     std::unique_ptr<ShmBuffer> buffer;
     core::Subscription surfaceChanges;
     bool complete = false;
+    unsigned releases = 0;
     auto stop = [&](const char* reason) {
         std::cerr << reason << '\n';
         (*loop)->stop();
@@ -80,6 +81,12 @@ int main() {
                     return;
                 }
                 buffer = std::move(*shm);
+                buffer->onRelease([&]() noexcept {
+                    ++releases;
+                    if (complete) {
+                        (*loop)->stop();
+                    }
+                });
                 std::ranges::fill(buffer->writablePixels(), std::byte{0xff});
                 if (!layer->commitShm(*buffer, layer->current().generation) ||
                     !buffer->busy() || !buffer->writablePixels().empty()) {
@@ -91,7 +98,9 @@ int main() {
                 surfaceChanges.cancel();
                 layer.reset();
                 buffer.reset();
-                (*loop)->stop();
+                if (!complete || releases != 0) {
+                    (*loop)->stop();
+                }
             }
         });
         if (!sub) {
@@ -105,6 +114,7 @@ int main() {
         return 1;
     }
     const auto ran = (*display)->run();
+    const bool reclaimed = releases == 1 && (*display)->shmBytes() == 0;
     surfaceChanges.cancel();
     layer.reset();
     buffer.reset();
@@ -112,5 +122,5 @@ int main() {
     if (!ran) {
         std::cerr << ran.error().message << '\n';
     }
-    return ran && complete ? 0 : 1;
+    return ran && complete && reclaimed ? 0 : 1;
 }

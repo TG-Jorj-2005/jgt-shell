@@ -17,11 +17,11 @@ Evidence: `wayland-globals.txt`, `egl-gles-probe.txt`, `memory-floor.txt`, `glvn
 - When `EGL_EXT_device_query` and DRM node information are available, compare EGL and Wayland device identities.
 - Emit `JGT-GPU-004` for a confirmed mismatch. Report unknown when either identity is unavailable.
 - Avoid forced dGPU selection and NVIDIA telemetry tools such as NVML and `nvidia-smi`. Never read `/proc/driver/nvidia`.
-- Keep vendor choice at the system default in normal startup.
-- Offer `graphics.eglVendor` = `system` (default) or `mesa`. `mesa` sets `__EGL_VENDOR_LIBRARY_FILENAMES` to the Mesa vendor file before the first EGL call (or in the unit file).
-- Allow `mesa` only when the main device's kernel driver is Mesa-served (for example i915, xe, amdgpu, radeon, nouveau or virtio_gpu). Refuse it with `JGT-GPU-006` when the driver is `nvidia`.
-- Remove the variable from every child environment, so applications launched from the shell keep the system vendor order and PRIME offload keeps working.
-- Decide default-on in Phase 3, after tests with outputs on both GPUs (here eDP-1 is on Intel; HDMI-A-3 and eDP-2 are NVIDIA connectors), across runtime power states, and on NVIDIA-only and AMD machines when available.
+- **Decision (2026-12-05)**. Default to `graphics.eglVendor = auto` subject to Phase 3 review. Resolve the compositor's default linux-dmabuf v4+ feedback device through sysfs. `auto` pins Mesa for explicitly allowlisted kernel drivers. `mesa` also permits identified drivers outside the allowlist, with both policies refusing the NVIDIA proprietary drivers. Missing feedback, unresolved drivers, unavailable Mesa manifests and any explicit override in `__EGL_VENDOR_LIBRARY_FILENAMES`, `__EGL_VENDOR_LIBRARY_DIRS`, `__NV_PRIME_RENDER_OFFLOAD` or `DRI_PRIME` leave selection to EGL. `system` always leaves selection to EGL.
+- Find the Mesa vendor manifest in GLVND's standard directories and pass its path to the OpenGL ES backend. Apply the pin in the shell process just before the backend's first EGL call. Clear the backend-managed variable right after display discovery and before `eglInitialize`. GLVND reads the vendor list once at the first EGL call, and `eglInitialize` starts driver threads that may call `getenv` concurrently. Strip the variable from every product child environment.
+- Record policy, main device driver, selected vendor mode and reason in status, Doctor and the startup log. Report `JGT-GPU-006` when an explicit Mesa request fails a guard, with explicit user environment overrides treated as intentional.
+
+Challenge: Keep `system` as the default if paired isolated runs on hybrid, NVIDIA-only or AMD configurations show a renderer or output regression with `auto`. Include external outputs and runtime power states in the comparison.
 
 ## Test-harness exception (pending owner acceptance, 2026-12-05)
 

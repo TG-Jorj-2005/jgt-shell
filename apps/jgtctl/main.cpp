@@ -1,6 +1,7 @@
 #include "gpu_probe.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdlib>
 #include <iostream>
@@ -55,6 +56,7 @@ bool unavailable(const Error& error) {
 struct Report {
     int exit = Ok;
     Json reachable = nullptr;
+    Json vendorSelection = nullptr;
     Json checks = Json::array();
 
     void check(std::string_view module, int severity, std::string message,
@@ -73,6 +75,7 @@ struct Report {
     int print(bool json) const {
         if (json) {
             std::cout << Json{{"schemaVersion", 1}, {"exitCode", exit}, {"shellReachable", reachable},
+                              {"egl_selection", vendorSelection},
                               {"build", {{"version", build::version}, {"revision", build::revision},
                                          {"describe", build::description}, {"dirty", build::dirty},
                                          {"build_type", build::type}}},
@@ -163,6 +166,37 @@ void checkIpc(Report& report, const Result<Json>& status) {
     }
 }
 
+std::string vendorSelectionDetail(Report& report, const Json& status) {
+    const auto selection = status.find("egl_selection");
+    if (selection == status.end() || !selection->is_object()) {
+        return {};
+    }
+    const auto token = [&](const char* key) -> std::string_view {
+        const auto value = selection->find(key);
+        return value != selection->end() && value->is_string() ?
+            std::string_view(value->get_ref<const std::string&>()) : std::string_view{};
+    };
+    const auto policy = token("policy");
+    const auto driver = token("main_device_driver");
+    const auto vendor = token("vendor");
+    const auto reason = token("reason");
+    constexpr std::array reasons{"pending", "system-policy", "user-environment",
+        "feedback-unavailable", "driver-unknown", "nvidia-driver", "driver-not-allowlisted",
+        "mesa-manifest-unavailable", "mesa-driver", "mesa-policy", "environment-update-failed"};
+    const bool pending = reason == "pending" && selection->contains("vendor") && (*selection)["vendor"].is_null();
+    if ((policy != "auto" && policy != "system" && policy != "mesa") ||
+        (!pending && vendor != "system" && vendor != "mesa") ||
+        driver.empty() || driver.size() > 64 ||
+        driver.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != driver.npos ||
+        std::ranges::find(reasons, reason) == reasons.end()) {
+        return {};
+    }
+    report.vendorSelection = {{"policy", policy}, {"main_device_driver", driver},
+        {"vendor", pending ? Json(nullptr) : Json(vendor)}, {"reason", reason}};
+    return "EGL policy " + std::string(policy) + ", main device driver " + std::string(driver) +
+        ", vendor " + std::string(pending ? "pending" : vendor) + ", " + std::string(reason);
+}
+
 bool checkLiveGraphics(Report& report, const Result<Json>& status) {
     if (!status || !status->is_object()) {
         return false;
@@ -187,7 +221,7 @@ bool checkLiveGraphics(Report& report, const Result<Json>& status) {
         code.reset();
     }
     report.check("graphics", name == "Failed" ? Errors : name == "Ready" ? Ok : Warning,
-        "Shell graphics health is " + name, code);
+        "Shell graphics health is " + name, code, vendorSelectionDetail(report, *status));
     auto& check = report.checks.back();
     check["health"] = name;
     const auto recovery = graphics->find("recovery");

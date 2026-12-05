@@ -20,6 +20,11 @@ foreach(protocol IN ITEMS xdg-shell viewporter presentation-time)
     jgt_wayland_protocol(jgt_platform_wayland
         "${WAYLAND_PROTOCOL_DIR}/stable/${protocol}/${protocol}.xml" "${protocol}")
 endforeach()
+set(linux_dmabuf "${WAYLAND_PROTOCOL_DIR}/stable/linux-dmabuf/linux-dmabuf-v1.xml")
+if(NOT EXISTS "${linux_dmabuf}")
+    set(linux_dmabuf "${WAYLAND_PROTOCOL_DIR}/unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml")
+endif()
+jgt_wayland_protocol(jgt_platform_wayland "${linux_dmabuf}" linux-dmabuf)
 foreach(protocol IN ITEMS fractional-scale cursor-shape single-pixel-buffer)
     jgt_wayland_protocol(jgt_platform_wayland
         "${WAYLAND_PROTOCOL_DIR}/staging/${protocol}/${protocol}-v1.xml" "${protocol}")

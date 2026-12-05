@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <functional>
 #include <memory>
 
@@ -14,7 +15,11 @@ struct RendererOptions {
     // Called synchronously on startup shader failure with a bounded driver log.
     // The string view is borrowed for the call.
     std::move_only_function<void(const Error&, std::string_view)> shaderDiagnostic;
+    // Optional vendor manifest used only during the initial display initialization.
+    std::filesystem::path vendorLibraryFile{};
 };
+
+enum class VendorPinResult { NotRequested, Applied, UserOverride, EnvironmentUpdateFailed };
 
 struct RendererInfo {
     std::string_view renderer;
@@ -30,7 +35,8 @@ struct RendererInfo {
 class Renderer final : public engine::RenderBackend {
 public:
     // Initializes EGL and attaches the first configured target.
-    static Result<std::unique_ptr<Renderer>> create(wayland::Surface&, RendererOptions = {});
+    static Result<std::unique_ptr<Renderer>> create(
+        wayland::Surface&, RendererOptions = {}, VendorPinResult* = nullptr);
     ~Renderer() override;
 
     // Idempotent for a surface already attached to this renderer.

@@ -12,7 +12,7 @@ enum class Profile { Auto, Lite, Balanced, Ultra, Custom };
 enum class Energy { Eco, Balanced, Performance };
 enum class Edge { Top, Bottom, Left, Right };
 enum class SoftwareRendering { Notify, Refuse, Allow };
-enum class EglVendor { System, Mesa };
+enum class EglVendor { Auto, System, Mesa };
 enum class Verbosity { Trace, Debug, Info, Warn, Error };
 
 struct ConfigSnapshot {
@@ -34,7 +34,7 @@ struct ConfigSnapshot {
     } wallpaper;
     struct Graphics {
         SoftwareRendering softwareRendering = SoftwareRendering::Notify;
-        EglVendor eglVendor = EglVendor::System;
+        EglVendor eglVendor = EglVendor::Auto;
     } graphics;
     struct Render {
         bool partialRedraw = false;

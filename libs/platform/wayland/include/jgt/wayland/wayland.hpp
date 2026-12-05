@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <sys/types.h>
 #include <vector>
 
 #include <jgt/core/observable.hpp>
@@ -128,6 +129,8 @@ public:
     Size size() const noexcept;
     std::span<std::byte> writablePixels() noexcept;
     bool busy() const noexcept;
+    // Called on the loop thread on release, even if the client drops its handle.
+    void onRelease(std::move_only_function<void() noexcept> callback);
 
 private:
     friend class Display;
@@ -151,6 +154,9 @@ public:
     // Discard the frame tracking armed for an unsuccessful EGL presentation.
     void cancelPresentation() noexcept;
     Result<void> commitShm(ShmBuffer& buffer, std::uint64_t generation);
+    // Acknowledge and commit with the existing shm attachment. The caller
+    // must retain the buffer and verify that its surface geometry is unchanged.
+    Result<void> commitRetainedShm(std::uint64_t generation);
 
 protected:
     explicit Surface(std::shared_ptr<detail::Surface> impl);
@@ -186,6 +192,7 @@ public:
     Result<void> run();
     const core::Observable<Capabilities>& capabilities() const noexcept;
     const core::Observable<std::vector<Output>>& outputs() const noexcept;
+    std::optional<dev_t> mainDevice() const noexcept;
     // Startup is asynchronous. Create surfaces after capabilities become Available.
     Result<std::unique_ptr<LayerSurface>> createLayer(const LayerSurfaceSpec& spec);
     Result<std::unique_ptr<ShmBuffer>> createShm(Size size, const os::MemoryLedger* ledger = nullptr);

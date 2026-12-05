@@ -282,7 +282,10 @@ Buffer::~Buffer() {
 
 void Buffer::released() {
     busy = false;
-    connection.busyBuffers.erase(proxy.get());
+    auto storage = connection.busyBuffers.extract(proxy.get());
+    if (storage && onRelease) {
+        onRelease();
+    }
 }
 
 } // namespace jgt::wayland::detail
@@ -294,6 +297,9 @@ ShmBuffer::ShmBuffer(std::shared_ptr<detail::Connection> owner, std::shared_ptr<
 ShmBuffer::~ShmBuffer() = default;
 Size ShmBuffer::size() const noexcept { return impl_->size; }
 bool ShmBuffer::busy() const noexcept { return impl_->busy; }
+void ShmBuffer::onRelease(std::move_only_function<void() noexcept> callback) {
+    impl_->onRelease = std::move(callback);
+}
 
 std::span<std::byte> ShmBuffer::writablePixels() noexcept {
     if (impl_->busy) {
@@ -324,6 +330,23 @@ Result<void> Surface::acceptConfigure(std::uint32_t serial) {
     surface.state.configureSerial.reset();
     surface.state.configured = true;
     surface.changed = true;
+    return {};
+}
+
+Result<void> Surface::commitRetainedShm(std::uint64_t generation) {
+    auto& surface = *impl_;
+    const auto& state = surface.state;
+    if (surface.connection.failure || surface.egl || !surface.submitted ||
+        state.closed || state.generation != generation) {
+        return detail::invalid("Wayland surface is stale or has no committed shm buffer");
+    }
+    if (state.configureSerial) {
+        if (auto accepted = acceptConfigure(*state.configureSerial); !accepted) {
+            return accepted;
+        }
+    }
+    surface.dirty = false;
+    wl_surface_commit(surface.native.get());
     return {};
 }
 

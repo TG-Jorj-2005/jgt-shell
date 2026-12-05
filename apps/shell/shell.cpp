@@ -1,4 +1,5 @@
 #include "shell.hpp"
+#include "egl_vendor.hpp"
 #include "wallpaper.hpp"
 
 #include <algorithm>
@@ -122,12 +123,25 @@ struct View {
     bool mapped() const { return submitted && surface && !surface->current().closed; }
 };
 
+struct WallpaperGeometry {
+    explicit WallpaperGeometry(const wayland::SurfaceState& state)
+        : logical(state.logical), pixels(state.pixels), scale120(state.scale120), fractional(state.fractional) {}
+
+    wayland::Size logical;
+    wayland::Size pixels;
+    std::uint32_t scale120;
+    bool fractional;
+
+    bool operator==(const WallpaperGeometry&) const = default;
+};
+
 struct Background {
     std::unique_ptr<wayland::LayerSurface> surface;
     std::unique_ptr<wayland::ShmBuffer> buffer;
     std::optional<ReservedImage> image;
     std::uint64_t settledGeneration = 0;
-    std::uint64_t requestedGeneration = 0;
+    std::optional<WallpaperGeometry> committedGeometry;
+    std::optional<WallpaperGeometry> requestedGeometry;
     bool budgetBlocked = false;
     os::RequestHandle decode;
     core::Subscription changes;
@@ -148,18 +162,29 @@ struct Stats {
     std::uint64_t drawCalls = 0;
     std::size_t textureBytes = 0;
     std::uint64_t framesSkippedIdle = 0;
+    std::uint64_t wallpaperBufferReleased = 0;
+    std::uint64_t wallpaperRebuilds = 0;
+    std::uint64_t mallocTrimCalls = 0;
+    std::optional<core::MonoTime> lastMallocTrim;
+    bool mallocTrimReleased = false;
     FrameSamples frameCpu;
     FrameSamples presentedIntervals;
 
     ipc::Json json() const {
+        const auto trim = lastMallocTrim ? ipc::Json{
+            {"mono_us", duration_cast<microseconds>(lastMallocTrim->time_since_epoch()).count()},
+            {"released", mallocTrimReleased}} : ipc::Json(nullptr);
         return {{"frames_rendered", framesRendered}, {"draw_calls", drawCalls},
-                {"texture_bytes", textureBytes}};
+                {"texture_bytes", textureBytes}, {"malloc_trim_calls", mallocTrimCalls},
+                {"last_malloc_trim", trim}};
     }
 
     ipc::Json exitJson(bool hasPresentation) const {
         auto result = json();
         result["frame_cpu_us"] = frameCpu.json(true);
         result["frames_skipped_idle"] = framesSkippedIdle;
+        result["wallpaper_buffer_released"] = wallpaperBufferReleased;
+        result["wallpaper_rebuilds"] = wallpaperRebuilds;
         result["presented_interval_us"] = hasPresentation ? presentedIntervals.json()
                                                          : ipc::Json(nullptr);
         return result;
@@ -222,21 +247,27 @@ private:
     void graphicsPresented();
     Result<void> wallpaper(Output&);
     void retryBlankWallpapers();
-    void requestImage(Output&, std::uint64_t generation, wayland::Size, Color);
+    void requestImage(Output&, std::uint64_t generation, WallpaperGeometry, Color);
     os::WorkerProfile workerProfile() const noexcept;
     Result<void> ensureWorkers();
     Result<void> startIpc();
     ipc::Json status() const;
     ipc::Json graphicsStack() const;
     ipc::Json graphicsHealth() const;
+    ipc::Json vendorSelection() const;
     ipc::Json memoryAttribution() const;
+    void noteMemoryBurst();
+    void scheduleMemoryTrim();
+#ifdef __GLIBC__
+    bool memoryTrimSettled() const;
+#endif
     void ready();
     bool configHealthy() const;
     void scheduleConfigPromotion();
 
     const Options& options_;
     const os::XdgPaths& paths_;
-    config::ConfigSnapshot config_;
+    const config::ConfigSnapshot config_;
     config::Revision configRevision_;
     desktop::Style style_;
     diagnostics::Logger& logger_;
@@ -259,7 +290,12 @@ private:
     os::RequestHandle configPromotion_;
     std::optional<Error> failure_;
     diagnostics::HealthReport graphics_;
+    std::optional<EglVendorSelection> vendorSelection_;
     Stats stats_;
+#ifdef __GLIBC__
+    core::TimerHandle memoryTrim_;
+    bool memoryTrimPending_ = true;
+#endif
     const wayland::InputEvent* press_ = nullptr; // Borrows the current dispatched press.
     bool lite_;
     bool queued_ = false;
@@ -336,12 +372,16 @@ Result<void> Shell::startIpc() {
 ipc::Json Shell::status() const {
     using ipc::Json;
     auto details = Json::array();
+    std::size_t retainedWallpapers = 0;
+    std::size_t awaitingWallpaperRelease = 0;
     for (const auto& output : outputs_) {
         const auto& bar = static_cast<const desktop::Bar&>(output.bar.scene->node());
         const auto clock = bar.clockBounds();
         const auto& barState = output.bar.surface->current();
         const bool background = output.background.buffer &&
             !output.background.surface->current().closed;
+        retainedWallpapers += background;
+        awaitingWallpaperRelease += background && output.background.buffer->busy();
         const auto surfaces = static_cast<int>(background) + output.bar.mapped() +
             output.dock.mapped() + output.popup.mapped();
         details.push_back({{"name", output.identity.name}, {"surfaces", surfaces},
@@ -359,10 +399,21 @@ ipc::Json Shell::status() const {
     return {{"ready", ready_}, {"outputs", outputs_.size()}, {"output_details", std::move(details)},
         {"compositor_available", static_cast<bool>(snapshot_)}, {"safe_mode", options_.safeMode},
         {"lite", lite_}, {"render", stats_.json()}, {"graphics_stack", graphicsStack()},
-        {"graphics_health", graphicsHealth()},
+        {"graphics_health", graphicsHealth()}, {"egl_selection", vendorSelection()},
+        {"wallpaper_buffer_released", stats_.wallpaperBufferReleased},
+        {"wallpaper_rebuilds", stats_.wallpaperRebuilds},
+        {"wallpaper_buffers_retained", retainedWallpapers},
+        {"wallpaper_buffers_awaiting_release", awaitingWallpaperRelease},
         {"memory_attribution", memoryAttribution()}, {"niri", {{"link", linkName(link)},
             {"workspaces", snapshot_ && !snapshot_->workspacesStale ? snapshot_->workspaces.size() : 0},
             {"windows", snapshot_ && !snapshot_->windowsStale ? snapshot_->windows.size() : 0}}}};
+}
+
+ipc::Json Shell::vendorSelection() const {
+    return {{"policy", vendorPolicyName(config_.graphics.eglVendor)},
+        {"main_device_driver", vendorSelection_ ? vendorSelection_->driver : "unknown"},
+        {"vendor", vendorSelection_ ? ipc::Json(vendorSelection_->vendor()) : ipc::Json(nullptr)},
+        {"reason", vendorSelection_ ? vendorSelection_->reason : "pending"}};
 }
 
 ipc::Json Shell::graphicsStack() const {
@@ -489,6 +540,7 @@ Result<void> Shell::run() {
         const auto caps = display_->capabilities().snapshot().value;
         auto stats = stats_.exitJson(caps && caps->presentation);
         stats["graphics_stack"] = graphicsStack();
+        stats["egl_selection"] = vendorSelection();
         stats["memory_attribution"] = memoryAttribution();
         std::cerr << stats.dump() << '\n';
     }
@@ -512,6 +564,9 @@ void Shell::shutdown() {
     display_->onInput({});
     display_->onShmReclaimed({});
     textureTick_.cancel();
+#ifdef __GLIBC__
+    memoryTrim_.cancel();
+#endif
     textures_.reset();
     if (workers_) {
         workers_->stopAccepting();
@@ -641,6 +696,7 @@ Result<void> Shell::syncOutputs() {
         retryBlankWallpapers();
     }
     if (changed) {
+        noteMemoryBurst();
         metadataChanged_ = true;
         desktopChanged_ = true;
         diagnostics::LogFields fields;
@@ -807,17 +863,42 @@ void Shell::togglePopup(Output& output) {
 
 Result<void> Shell::ensureRenderer(View& view) {
     if (!renderer_) {
-        if (config_.graphics.eglVendor == config::EglVendor::Mesa) {
-            // The Wayland backend does not expose a main device to authorize pinning.
-            log(ModuleId::Graphics, ErrorCode::GPU_006);
+        const auto policy = config_.graphics.eglVendor;
+        const bool first = !vendorSelection_;
+        if (first) {
+            vendorSelection_ = selectEglVendor(policy, display_->mainDevice());
         }
-        auto created = gles::Renderer::create(*view.surface, {
+        gles::RendererOptions options{
             .shaderDiagnostic = [this](const Error& error, std::string_view detail) {
                 diagnostics::LogFields fields;
                 fields.shaderDiagnostic = detail;
                 logger_.write({.level = diagnostics::Level::Error, .module = ModuleId::Graphics,
                     .code = error.code, .operation = diagnostics::Operation::Initialize, .fields = fields});
-            }});
+            }};
+        if (first) {
+            options.vendorLibraryFile = vendorSelection_->mesaJson;
+        }
+        gles::VendorPinResult pinResult;
+        auto created = gles::Renderer::create(*view.surface, std::move(options), &pinResult);
+        if (first) {
+            auto& selection = *vendorSelection_;
+            if (pinResult == gles::VendorPinResult::UserOverride) {
+                selection.reason = "user-environment";
+                selection.mesaJson.clear();
+            } else if (pinResult == gles::VendorPinResult::EnvironmentUpdateFailed) {
+                selection.reason = "environment-update-failed";
+                selection.mesaJson.clear();
+            }
+            const bool refused = policy == config::EglVendor::Mesa && selection.mesaJson.empty() &&
+                selection.reason != "user-environment";
+            diagnostics::LogFields fields;
+            fields.vendorSelection = diagnostics::VendorSelectionFields{
+                vendorPolicyName(policy), selection.driver, selection.vendor(), selection.reason};
+            logger_.write({.level = refused ? diagnostics::Level::Warn : diagnostics::Level::Info,
+                .module = ModuleId::Graphics,
+                .code = refused ? std::optional{ErrorCode::GPU_006} : std::nullopt,
+                .operation = diagnostics::Operation::Initialize, .fields = fields});
+        }
         if (!created) {
             return std::unexpected(created.error());
         }
@@ -1064,22 +1145,26 @@ Result<void> Shell::ensureWorkers() {
     return {};
 }
 
-void Shell::requestImage(Output& output, std::uint64_t generation, wayland::Size size, Color color) {
+void Shell::requestImage(Output& output, std::uint64_t generation, WallpaperGeometry geometry, Color color) {
     auto& background = output.background;
-    background.requestedGeneration = generation;
+    background.requestedGeometry = geometry;
     if (auto workers = ensureWorkers(); !workers) {
         log(ModuleId::Desktop, workers.error().code);
         return;
     }
+    noteMemoryBurst();
     auto request = workers_->submit<ReservedImage>({{background.surface->id(), 0}, generation},
         core::deadlineAfter(seconds(3)), os::JobPriority::Interactive, 0,
-        [path = std::filesystem::path(*config_.wallpaper.path), size, backgroundColor = argb(color),
+        [path = std::filesystem::path(*config_.wallpaper.path), size = geometry.pixels, backgroundColor = argb(color),
          ledger = *decodeLedger_](os::CancellationToken token) {
             return decodeWallpaper(path, size, backgroundColor, ledger, token);
-        }, [this, &background, generation](Result<ReservedImage> pixels) {
+        }, [this, &background, geometry](Result<ReservedImage> pixels) {
             background.decode.cancel();
+            noteMemoryBurst();
             const auto& state = background.surface->current();
-            if (state.closed || state.generation != generation) {
+            schedule();
+            if (state.closed || WallpaperGeometry(state) != geometry) {
+                background.requestedGeometry.reset();
                 return;
             }
             if (pixels) {
@@ -1087,7 +1172,6 @@ void Shell::requestImage(Output& output, std::uint64_t generation, wayland::Size
             } else {
                 log(ModuleId::Desktop, pixels.error().code);
             }
-            schedule();
         });
     if (request) {
         background.decode = std::move(*request);
@@ -1114,7 +1198,19 @@ Result<void> Shell::wallpaper(Output& output) {
     auto& background = output.background;
     auto& surface = *background.surface;
     const auto& state = surface.current();
-    if (state.closed || background.settledGeneration == state.generation) {
+    if (state.closed || (background.settledGeneration == state.generation &&
+                         (background.buffer || background.budgetBlocked))) {
+        return {};
+    }
+    const WallpaperGeometry geometry(state);
+    if (background.buffer && background.committedGeometry == geometry) {
+        if (auto committed = surface.commitRetainedShm(state.generation); !committed) {
+            return committed;
+        }
+        background.decode.cancel();
+        background.image.reset();
+        background.requestedGeometry.reset();
+        background.settledGeneration = state.generation;
         return {};
     }
     if (state.configureSerial) {
@@ -1129,10 +1225,10 @@ Result<void> Shell::wallpaper(Output& output) {
 
     const auto color = desktop::parseColor(config_.wallpaper.color).value_or(style_.color("background"));
     if (config_.wallpaper.path && !options_.safeMode) {
-        if (background.requestedGeneration != state.generation) {
+        if (background.requestedGeometry != geometry) {
             background.decode.cancel();
             background.image.reset();
-            requestImage(output, state.generation, state.pixels, color);
+            requestImage(output, state.generation, geometry, color);
         }
         if (background.decode) {
             return {};
@@ -1150,6 +1246,7 @@ Result<void> Shell::wallpaper(Output& output) {
         log(ModuleId::Desktop, buffer.error().code);
         background.image.reset();
         if (background.buffer && background.buffer->size() == state.pixels) {
+            background.requestedGeometry.reset();
             background.settledGeneration = state.generation;
             return {};
         }
@@ -1160,6 +1257,7 @@ Result<void> Shell::wallpaper(Output& output) {
             log(ModuleId::Desktop, buffer.error().code);
             // Keep the previous backdrop if even the solid fill exceeds the budget.
             background.budgetBlocked = !background.buffer;
+            background.requestedGeometry.reset();
             background.settledGeneration = state.generation;
             return {};
         }
@@ -1171,19 +1269,65 @@ Result<void> Shell::wallpaper(Output& output) {
     } else {
         std::memcpy(pixels.data(), background.image->image.pixels.data(), pixels.size());
     }
+    (*buffer)->onRelease([this]() noexcept { ++stats_.wallpaperBufferReleased; });
     if (auto committed = surface.commitShm(**buffer, state.generation); !committed) {
         return committed;
     }
-    const bool replaced = static_cast<bool>(background.buffer);
+    const bool rebuilt = background.committedGeometry.has_value();
     background.buffer = std::move(*buffer);
+    background.committedGeometry = geometry;
     background.image.reset();
+    background.requestedGeometry.reset();
     background.budgetBlocked = false;
     background.settledGeneration = state.generation;
-    if (replaced) {
+    if (rebuilt) {
+        ++stats_.wallpaperRebuilds;
         retryBlankWallpapers();
     }
     ++stats_.framesRendered;
     return {};
+}
+
+void Shell::noteMemoryBurst() {
+#ifdef __GLIBC__
+    memoryTrim_.cancel();
+    memoryTrimPending_ = true;
+#endif
+}
+
+#ifdef __GLIBC__
+bool Shell::memoryTrimSettled() const {
+    return ready_ && !topologyChanged_ && std::ranges::all_of(outputs_, [](const auto& output) {
+        const auto& background = output.background;
+        const auto& state = background.surface->current();
+        return state.closed || (!background.decode && background.settledGeneration == state.generation &&
+            output.bar.surface->current().frames != 0);
+    });
+}
+#endif
+
+void Shell::scheduleMemoryTrim() {
+#ifdef __GLIBC__
+    if (!memoryTrimPending_ || memoryTrim_ || !memoryTrimSettled()) {
+        return;
+    }
+    auto timer = loop_.after(milliseconds(200), [this] {
+        memoryTrim_.cancel();
+        if (!memoryTrimSettled()) {
+            return;
+        }
+        memoryTrimPending_ = false;
+        stats_.mallocTrimReleased = ::malloc_trim(0) != 0;
+        stats_.lastMallocTrim = core::monoNow();
+        ++stats_.mallocTrimCalls;
+    });
+    if (timer) {
+        memoryTrim_ = std::move(*timer);
+    } else {
+        memoryTrimPending_ = false;
+        log(ModuleId::Core, timer.error().code);
+    }
+#endif
 }
 
 void Shell::ready() {
@@ -1312,6 +1456,7 @@ void Shell::pump() {
         }
     }
     ready();
+    scheduleMemoryTrim();
     scheduleConfigPromotion();
     if (options_.frameLimit && stats_.framesRendered >= *options_.frameLimit && !frameExit_) {
         auto timer = loop_.after(milliseconds(1), [this] { loop_.stop(); });

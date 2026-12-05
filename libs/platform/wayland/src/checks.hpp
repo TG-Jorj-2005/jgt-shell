@@ -1,7 +1,9 @@
 #pragma once
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
+#include <utility>
 
 #include <jgt/wayland/wayland.hpp>
 
@@ -32,5 +34,30 @@ constexpr bool validKeymapSize(std::uint32_t requested, std::int64_t fileSize) n
     return requested > 1 && requested <= 1024 * 1024 &&
            fileSize >= static_cast<std::int64_t>(requested);
 }
+
+// A feedback cycle publishes exactly one native dev_t, and only on done.
+class DmabufMainDevice {
+public:
+    void receive(const void* data, std::size_t size) noexcept {
+        if (!received_ && data && size == sizeof(dev_t)) {
+            std::memcpy(&pending_.emplace(), data, size);
+        } else {
+            pending_.reset();
+        }
+        received_ = true;
+    }
+
+    void done() noexcept {
+        current_ = std::exchange(pending_, std::nullopt);
+        received_ = false;
+    }
+
+    std::optional<dev_t> current() const noexcept { return current_; }
+
+private:
+    bool received_ = false;
+    std::optional<dev_t> pending_;
+    std::optional<dev_t> current_;
+};
 
 } // namespace jgt::wayland::detail

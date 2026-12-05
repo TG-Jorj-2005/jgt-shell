@@ -15,8 +15,8 @@ Evidence: `wayland-globals.txt`, `niri-outputs.json`, `peer-codex-qml-audit.md`.
 - Commit a memfd-backed `wl_shm` buffer on a background layer surface after configure and acknowledgement.
 - Retain the compositor-facing buffer until `wl_buffer.release`. Track the lifetime of the buffer handle and client backing storage explicitly.
 - After `wl_buffer.release` the compositor no longer reads the buffer, and the client may free it; the compositor's own copy serves repaints.
-- The client must rebuild, by re-decoding from the source file, on every configure (size or scale change), output hotplug and compositor restart.
-- ASSUMPTION A-1: niri releases shm buffers early. Observe it in Phase 3. If it does not, keep the buffer (about 7.9 MiB for 1920×1080 at four bytes per pixel).
+- Rebuild on size, scale or wallpaper configuration changes and when no retained buffer is available. Acknowledge and commit unchanged geometry with the retained attachment. Decode and build an initial buffer for each new output or compositor session.
+- ASSUMPTION A-1: niri releases shm buffers early. Observe release timing in Phase 3 while retaining the last committed buffer per output (about 7.9 MiB for 1920×1080 at four bytes per pixel). Same-size, same-scale configures of a retained wallpaper leave the rebuild counter unchanged.
 - Budget wallpaper pixels across all outputs in the aggregate ledger. Measure both processes (shell PSS, niri PSS and DRM fdinfo) to show that memory moves rather than disappears.
 - Use a 1×1 shm buffer with a viewporter destination for solid fills. Fall back to a correctly sized shm fill if viewporter is missing.
 - Defer transitions, which the spec makes optional: none in Lite, and a crossfade in Balanced/Ultra only after the static path passes its Phase 3 checks.
@@ -43,6 +43,7 @@ Keep portable retention as the initial baseline. Compare it with post-release de
 ## Verification
 
 - Phase 3 gate. Test release timing, repaint after release, fractional resize, hotplug and compositor restart, measuring both processes' memory.
+- `jgtctl status` exposes cumulative `wallpaper_buffer_released` events and successful post-initial buffer builds in `wallpaper_rebuilds`. Compare `wallpaper_buffers_retained` with `wallpaper_buffers_awaiting_release` to identify the current buffers still held by the compositor. The Phase 3 observation build keeps the last committed buffer per output under the portable retention baseline.
 - Exercise corrupt input, empty collections and hotplug. Verify fallback and count shm bytes and GL resources per output.
 - Phase 9 gate. Repeat suspend/resume and hotplug checks before broadening the validated fast path.
 

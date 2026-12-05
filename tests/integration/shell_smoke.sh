@@ -22,13 +22,13 @@ else
     "$shell" --stats-on-exit 2>"$log" &
     pid=$!
     trap 'kill "$pid" 2>/dev/null || true' EXIT
-    sleep 1
+    sleep 2
     if ! kill -TERM "$pid" || ! wait "$pid"; then
         cat "$log" >&2
         exit 1
     fi
     trap - EXIT
-    if ! python3 -I "$check" "$log"; then
+    if ! python3 -I "$check" "$log" settled; then
         cat "$log" >&2
         exit 1
     fi

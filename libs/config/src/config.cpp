@@ -178,7 +178,7 @@ void fields(const Json& json, ConfigSnapshot& out, Validator& v) {
             } else if (group == "graphics" && key == "softwareRendering") {
                 v.choice(item, pointer, out.graphics.softwareRendering, {"notify", "refuse", "allow"});
             } else if (group == "graphics" && key == "eglVendor") {
-                v.choice(item, pointer, out.graphics.eglVendor, {"system", "mesa"});
+                v.choice(item, pointer, out.graphics.eglVendor, {"auto", "system", "mesa"});
             } else if (group == "render" && key == "partialRedraw") {
                 v.flag(item, pointer, out.render.partialRedraw);
             } else if (group == "diagnostics" && (key == "moduleLevels" || key == "verbosity")) {
