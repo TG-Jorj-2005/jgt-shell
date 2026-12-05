@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <iostream>
 #include <list>
 #include <type_traits>
@@ -31,12 +32,58 @@ using WallClock = system_clock;
 
 constexpr std::size_t mib = 1024 * 1024;
 
+class FrameSamples {
+public:
+    void add(double microseconds) {
+        max_ = std::max(max_.value_or(microseconds), microseconds);
+        if (values_.size() < capacity) {
+            values_.push_back(microseconds);
+        } else {
+            values_[next_] = microseconds;
+            next_ = (next_ + 1) % capacity;
+        }
+    }
+
+    ipc::Json json(bool includeMax = false) const {
+        auto sorted = values_;
+        std::ranges::sort(sorted);
+        const auto percentile = [&](std::size_t percent) -> ipc::Json {
+            if (sorted.empty()) {
+                return nullptr;
+            }
+            return sorted[(percent * sorted.size() + 99) / 100 - 1];
+        };
+        ipc::Json result{{"p50", percentile(50)}, {"p95", percentile(95)}, {"p99", percentile(99)},
+                         {"samples", sorted.size()}};
+        if (includeMax) {
+            result["max"] = max_ ? ipc::Json(*max_) : ipc::Json(nullptr);
+        }
+        return result;
+    }
+
+private:
+    static constexpr std::size_t capacity = 8192;
+    std::vector<double> values_;
+    std::size_t next_ = 0;
+    std::optional<double> max_;
+};
+
+std::optional<nanoseconds> threadCpuTime() {
+    timespec stamp{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &stamp) != 0) {
+        return {};
+    }
+    return seconds(stamp.tv_sec) + nanoseconds(stamp.tv_nsec);
+}
+
 struct View {
     std::unique_ptr<wayland::Surface> surface;
     std::unique_ptr<SceneRoot> scene;
     std::optional<TargetId> target;
     std::uint64_t generation = 0;
     bool submitted = false;
+    std::uint64_t presented = 0;
+    std::optional<wayland::PresentationSample> lastPresentation;
     core::Subscription changes;
 };
 
@@ -63,10 +110,40 @@ struct Stats {
     std::uint64_t framesRendered = 0;
     std::uint64_t drawCalls = 0;
     std::size_t textureBytes = 0;
+    std::uint64_t framesSkippedIdle = 0;
+    FrameSamples frameCpu;
+    FrameSamples presentedIntervals;
 
     ipc::Json json() const {
         return {{"frames_rendered", framesRendered}, {"draw_calls", drawCalls},
                 {"texture_bytes", textureBytes}};
+    }
+
+    ipc::Json exitJson(bool hasPresentation) const {
+        auto result = json();
+        result["frame_cpu_us"] = frameCpu.json(true);
+        result["frames_skipped_idle"] = framesSkippedIdle;
+        result["presented_interval_us"] = hasPresentation ? presentedIntervals.json()
+                                                         : ipc::Json(nullptr);
+        return result;
+    }
+
+    void recordPresentation(View& view, const wayland::SurfaceState& state) {
+        if (state.presented == view.presented || !state.lastPresentation) {
+            return;
+        }
+        const auto& sample = *state.lastPresentation;
+        const auto& previous = view.lastPresentation;
+        if (state.presented - view.presented == 1 && previous &&
+            sample.clockId == previous->clockId && sample.seconds >= previous->seconds) {
+            const auto interval = static_cast<double>(sample.seconds - previous->seconds) * 1e6 +
+                (static_cast<double>(sample.nanoseconds) - previous->nanoseconds) / 1e3;
+            if (interval > 0) {
+                presentedIntervals.add(interval);
+            }
+        }
+        view.presented = state.presented;
+        view.lastPresentation = sample;
     }
 };
 
@@ -242,7 +319,8 @@ Result<void> Shell::run() {
     tick();
     const auto dispatched = failure_ ? Result<void>{std::unexpected(*failure_)} : display_->run();
     if (options_.stats) {
-        std::cerr << stats_.json().dump() << '\n';
+        const auto caps = display_->capabilities().snapshot().value;
+        std::cerr << stats_.exitJson(caps && caps->presentation).dump() << '\n';
     }
     if (failure_) {
         return std::unexpected(*failure_);
@@ -583,6 +661,9 @@ Result<void> Shell::render(View& view) {
     }
     auto& surface = *view.surface;
     const auto& state = surface.current();
+    if (options_.stats) {
+        stats_.recordPresentation(view, state);
+    }
     if (state.configureSerial) {
         if (auto accepted = surface.acceptConfigure(*state.configureSerial); !accepted) {
             return accepted;
@@ -597,6 +678,9 @@ Result<void> Shell::render(View& view) {
         scene.redraw();
     }
     if (!scene.needsFrame()) {
+        if (options_.stats) {
+            ++stats_.framesSkippedIdle;
+        }
         return {};
     }
     surface.requestRedraw();
@@ -616,6 +700,7 @@ Result<void> Shell::render(View& view) {
     const auto damage = scene.damage();
     const auto damageHint = config_.render.partialRedraw && damage
         ? std::span<const LogicalRect>(&*damage, 1) : std::span<const LogicalRect>{};
+    const auto cpuStart = options_.stats ? threadCpuTime() : std::nullopt;
     auto frame = renderer_->beginFrame(*view.target, {{state.pixels.width, state.pixels.height},
         scale, damageHint, {}, state.generation, now});
     if (!frame) {
@@ -638,9 +723,13 @@ Result<void> Shell::render(View& view) {
         return draw;
     }
     const auto shown = renderer_->present(std::move(*frame));
+    const auto cpuEnd = cpuStart ? threadCpuTime() : std::nullopt;
     atlas_->endFrame();
     if (!shown) {
         return std::unexpected(shown.error());
+    }
+    if (cpuStart && cpuEnd) {
+        stats_.frameCpu.add(duration<double, std::micro>(*cpuEnd - *cpuStart).count());
     }
     const auto counters = renderer_->stats();
     stats_.drawCalls += counters.drawCalls;
