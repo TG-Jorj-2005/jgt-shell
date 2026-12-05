@@ -26,3 +26,18 @@ target_include_directories(jgt_unit_tests PRIVATE
 jgt_set_warnings(jgt_unit_tests)
 jgt_enable_sanitizers(jgt_unit_tests)
 catch_discover_tests(jgt_unit_tests PROPERTIES LABELS unit TIMEOUT 20)
+
+add_executable(jgt_niri_protocol_tests niri/protocol.cpp)
+target_link_libraries(jgt_niri_protocol_tests PRIVATE jgt_compositor_niri Catch2::Catch2WithMain)
+target_include_directories(jgt_niri_protocol_tests PRIVATE
+    "${PROJECT_SOURCE_DIR}/backends/compositors/niri/src")
+jgt_set_warnings(jgt_niri_protocol_tests)
+jgt_enable_sanitizers(jgt_niri_protocol_tests)
+catch_discover_tests(jgt_niri_protocol_tests PROPERTIES LABELS unit TIMEOUT 20)
+
+add_executable(jgt_niri_adapter_tests niri/adapter.cpp)
+target_link_libraries(jgt_niri_adapter_tests PRIVATE
+    jgt_compositor_niri jgt_platform_os Catch2::Catch2WithMain)
+jgt_set_warnings(jgt_niri_adapter_tests)
+jgt_enable_sanitizers(jgt_niri_adapter_tests)
+catch_discover_tests(jgt_niri_adapter_tests PROPERTIES LABELS integration TIMEOUT 20)

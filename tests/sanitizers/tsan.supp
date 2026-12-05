@@ -1,0 +1,13 @@
+# ThreadSanitizer suppressions for uninstrumented system libraries only.
+#
+# Pango starts GLib worker threads while it initialises its fontconfig font map. GLib, GObject,
+# Pango and fontconfig are distribution builds without TSan instrumentation, so TSan cannot see
+# their internal synchronisation and reports allocator races (g_malloc/g_free) between those
+# threads. JGT code never appears on the racing thread. called_from_lib ignores only the
+# interceptors invoked from these libraries; races in JGT code are still reported.
+called_from_lib:libglib-2.0.so.0
+called_from_lib:libgobject-2.0.so.0
+called_from_lib:libpango-1.0.so.0
+called_from_lib:libpangoft2-1.0.so.0
+called_from_lib:libpangocairo-1.0.so.0
+called_from_lib:libfontconfig.so.1

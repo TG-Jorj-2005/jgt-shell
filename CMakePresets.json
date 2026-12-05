@@ -380,6 +380,9 @@
       },
       "execution": {
         "noTestsAction": "error"
+      },
+      "environment": {
+        "TSAN_OPTIONS": "suppressions=${sourceDir}/tests/sanitizers/tsan.supp halt_on_error=1 second_deadlock_stack=1"
       }
     },
     {
@@ -390,6 +393,9 @@
       },
       "execution": {
         "noTestsAction": "error"
+      },
+      "environment": {
+        "TSAN_OPTIONS": "suppressions=${sourceDir}/tests/sanitizers/tsan.supp halt_on_error=1 second_deadlock_stack=1"
       }
     },
     {
@@ -400,6 +406,9 @@
       },
       "execution": {
         "noTestsAction": "error"
+      },
+      "environment": {
+        "TSAN_OPTIONS": "suppressions=${sourceDir}/tests/sanitizers/tsan.supp halt_on_error=1 second_deadlock_stack=1"
       }
     }
   ]
