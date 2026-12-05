@@ -35,6 +35,7 @@ Package T1, the module framework, is implemented and tested. [Task 3 plan](docs/
   - Facts arrive as a plain `PolicyFacts` value; the `CapabilityManager` aggregation is not built yet. Energy mode is an input, and Eco limits are not applied yet.
 - **`jgt_platform_os` memory pressure.** `MemoryPressureMonitor` arms the PSI trigger `some 150000 2000000` through the loop's `Priority` (`EPOLLPRI`) interest. It samples `avg10` at 1 Hz only while in Reduce. On `EACCES`, `ENOENT` or `EINVAL` it falls back to 10 s MemAvailable sampling. The parsers take string views and are tested on fixtures.
 - **`jgt_extensions` (new target, `extensions/`).** Provides `WidgetDescriptor` and `WidgetRegistry`. The registry refuses a widget with a typed reason (unknown widget, unavailable service or capability, or factory failure) before invoking its factory. The `LauncherProvider` interface carries bounded, cancellable, deadline-scoped queries. Providers arrive in T7.
+- **`jgt_services`.** Connects session and system D-Bus to the core event loop with cancellable calls, typed properties, owner tracking and bounded reconnects. `PowerService` publishes UPower battery data and power-profiles-daemon state independently and changes profiles only through its explicit action.
 - The shell does not instantiate these yet. Integration happens when service and desktop modules are added in T3 to T6.
 
 ## 1. Layers and dependency rules

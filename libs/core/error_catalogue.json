@@ -377,6 +377,32 @@
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
     },
     {
+      "id": "JGT-DBUS-003",
+      "area": "DBUS",
+      "number": 3,
+      "severity": "warning",
+      "subsystem": "D-Bus data",
+      "title": "A D-Bus payload failed validation",
+      "causes": "A provider returned a different signature or a value outside the supported bounds.",
+      "impact": "The affected update is rejected.",
+      "action": "Check the provider and its interface version.",
+      "recovery": "Keep unvalidated values out of the service model.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-DBUS-004",
+      "area": "DBUS",
+      "number": 4,
+      "severity": "warning",
+      "subsystem": "D-Bus calls",
+      "title": "A D-Bus operation could not complete",
+      "causes": "The request was invalid, the provider refused it, or the reply deadline expired.",
+      "impact": "The requested read or action could not be confirmed.",
+      "action": "Check the provider and retry an explicit action only when the target is available.",
+      "recovery": "Wait for a verified provider and fresh state before accepting dependent actions.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
       "id": "JGT-CONFIG-001",
       "area": "CONFIG",
       "number": 1,

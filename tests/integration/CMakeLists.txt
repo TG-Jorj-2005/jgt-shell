@@ -9,6 +9,8 @@ add_test(NAME jgtctl_link_isolation
             -P "${CMAKE_CURRENT_SOURCE_DIR}/jgtctl-link.cmake")
 set_tests_properties(jgtctl_offline jgtctl_link_isolation PROPERTIES LABELS integration TIMEOUT 20)
 
+add_subdirectory(dbus)
+
 add_executable(jgt_wayland_smoke wayland_smoke.cpp)
 target_link_libraries(jgt_wayland_smoke PRIVATE jgt_platform_wayland jgt_diagnostics)
 jgt_set_warnings(jgt_wayland_smoke)
