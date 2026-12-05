@@ -55,7 +55,7 @@ The machine-readable catalogue defines the stable codes used by the C++ enum, Do
 
 Events use the stable code, module, operation and `recovery{attempt,result}` where applicable. Check Doctor for current health and the local journal or diagnostic history for transitions. A crash or watchdog termination may leave the supervisor as the only source of the final result.
 
-When journald is unavailable, the shell writes redacted records to `shell.jsonl` under `$XDG_STATE_HOME/jgt-shell/logs`. It keeps up to three rotated files alongside the active file, with a 5 MiB limit per file.
+The shell sends structured records to journald only when its stderr is the journal stream named by `JOURNAL_STREAM`, as under `jgt-shell.service`. Started any other way, or when journald is unavailable, it writes records to stderr and redacted records to `shell.jsonl` under `$XDG_STATE_HOME/jgt-shell/logs`. It keeps up to three rotated files alongside the active file, with a 5 MiB limit per file.
 
 ## Doctor and recovery commands
 

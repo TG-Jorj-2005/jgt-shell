@@ -140,6 +140,25 @@ TEST_CASE("Logger fan-out redacts embedded driver paths and excludes window titl
     CHECK(records.front().find("Driver build@~/private-driver-marker") != std::string::npos);
 }
 
+TEST_CASE("Journald is used only when stderr is the JOURNAL_STREAM", "[unit]") {
+    const jgt::test::EnvironmentVariable stream("JOURNAL_STREAM");
+    struct stat status {};
+    REQUIRE(::fstat(STDERR_FILENO, &status) == 0);
+    const auto device = static_cast<unsigned long long>(status.st_dev);
+    const auto inode = static_cast<unsigned long long>(status.st_ino);
+
+    stream.unset();
+    CHECK_FALSE(stderrIsJournal());
+    stream.set(std::to_string(device) + ":" + std::to_string(inode));
+    CHECK(stderrIsJournal());
+    stream.set(std::to_string(device) + ":" + std::to_string(inode + 1));
+    CHECK_FALSE(stderrIsJournal());
+    stream.set(std::to_string(device) + ":" + std::to_string(inode) + "x");
+    CHECK_FALSE(stderrIsJournal());
+    stream.set("garbage");
+    CHECK_FALSE(stderrIsJournal());
+}
+
 TEST_CASE("Logger file fallback rotates four private files and refuses symlinks", "[unit]") {
     namespace fs = std::filesystem;
     const jgt::test::TempDirectory temp;

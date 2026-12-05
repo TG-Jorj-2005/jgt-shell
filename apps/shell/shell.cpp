@@ -1330,7 +1330,9 @@ Result<void> run(const Options& options) {
     if (!paths) {
         return std::unexpected(paths.error());
     }
-    diagnostics::Logger logger({.journalSink = true, .stateFileFallback = true});
+    // Structured journald records replace stderr only when stderr already is the journal.
+    const bool journal = diagnostics::stderrIsJournal();
+    diagnostics::Logger logger({.stderrSink = !journal, .journalSink = journal, .stateFileFallback = true});
     config::ConfigSnapshot config;
     config::Revision revision;
     if (!options.safeMode) {

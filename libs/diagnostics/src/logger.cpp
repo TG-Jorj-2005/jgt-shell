@@ -11,6 +11,7 @@
 #include <mutex>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <jgt/core/time.hpp>
 #include <jgt/os/atomic_file.hpp>
@@ -259,6 +260,25 @@ std::string redactHome(std::string_view text, std::string_view home) {
 
 Logger::Logger(LoggerOptions options) : state_(std::make_unique<State>(options)) {}
 Logger::~Logger() = default;
+
+bool stderrIsJournal() noexcept {
+    const auto* stream = std::getenv("JOURNAL_STREAM");
+    if (!stream) {
+        return false;
+    }
+    unsigned long long device = 0;
+    unsigned long long inode = 0;
+    char trailing = 0;
+    if (std::sscanf(stream, "%llu:%llu%c", &device, &inode, &trailing) != 2) {
+        return false;
+    }
+    struct stat status {};
+    if (::fstat(STDERR_FILENO, &status) != 0) {
+        return false;
+    }
+    return static_cast<unsigned long long>(status.st_dev) == device &&
+        static_cast<unsigned long long>(status.st_ino) == inode;
+}
 
 std::optional<ModuleId> moduleId(std::string_view name) noexcept {
     const auto found = std::ranges::find(moduleNames, name);

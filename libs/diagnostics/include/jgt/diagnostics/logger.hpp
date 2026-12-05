@@ -60,6 +60,10 @@ struct LoggerOptions {
 };
 
 std::string redactHome(std::string_view text, std::string_view home);
+// True when stderr is the journal stream named by JOURNAL_STREAM ("dev:inode"), as
+// under a systemd unit. Only then should records go to journald, so a shell started
+// from a terminal, the compositor or a test harness never writes to the user journal.
+bool stderrIsJournal() noexcept;
 std::optional<ModuleId> moduleId(std::string_view name) noexcept;
 Level levelFor(Severity severity) noexcept;
 
