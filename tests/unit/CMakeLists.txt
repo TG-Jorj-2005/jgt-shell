@@ -14,6 +14,9 @@ add_executable(jgt_unit_tests
     core/token_bucket.cpp
     diagnostics/logger.cpp
     extensions/widgets.cpp
+    launcher/applications.cpp
+    launcher/calculator.cpp
+    launcher/desktop_entry.cpp
     os/atomic_file.cpp
     os/event_loop.cpp
     os/memory_pressure.cpp
@@ -36,7 +39,7 @@ add_executable(jgt_unit_tests
 target_link_libraries(jgt_unit_tests PRIVATE
     jgt_core jgt_diagnostics jgt_platform_os jgt_config jgt_theme jgt_ipc jgt_platform_wayland
     jgt_render_gles jgt_engine jgt_desktop jgt_extensions jgt_services Catch2::Catch2WithMain Fontconfig::Fontconfig
-    PNG::PNG JPEG::JPEG PkgConfig::JGT_TEST_WEBP PkgConfig::JGT_TEST_SYSTEMD jgt_shell_egl_vendor
+    PNG::PNG JPEG::JPEG PkgConfig::JGT_TEST_WEBP PkgConfig::JGT_TEST_SYSTEMD jgt_shell_egl_vendor jgt_services_launcher
 )
 target_include_directories(jgt_unit_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/services"
