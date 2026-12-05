@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <thread>
 #include <sys/socket.h>
@@ -179,7 +180,7 @@ struct Fixture {
     std::unique_ptr<os::EventLoop> loop = os::EventLoop::create().value();
     FakeNiri fake{*loop};
     std::vector<ErrorCode> reports;
-    std::vector<TimerHandle> timers;
+    std::deque<TimerHandle> timers; // GCC 16 -O3 warns on vector relocation of handles.
     std::unique_ptr<CompositorAdapter> adapter;
     bool timedOut = false;
 

@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <future>
 #include <map>
@@ -155,7 +156,7 @@ struct CacheTest {
     std::unique_ptr<os::EventLoop> loop;
     std::unique_ptr<os::WorkerPool> workers;
     std::unique_ptr<TextureCache> cache;
-    std::vector<os::RequestHandle> requests;
+    std::deque<os::RequestHandle> requests; // GCC 16 -O3 warns on vector relocation of handles.
     std::size_t cap = 4096;
     bool scheduled = false;
     bool done = false;
