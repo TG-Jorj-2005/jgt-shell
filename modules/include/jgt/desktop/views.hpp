@@ -3,7 +3,9 @@
 #include <chrono>
 #include <map>
 
+#include <jgt/config/config.hpp>
 #include <jgt/engine/widgets.hpp>
+#include <jgt/extensions/widget_registry.hpp>
 #include <jgt/platform/compositor.hpp>
 #include <jgt/theme/theme.hpp>
 
@@ -34,17 +36,35 @@ std::chrono::system_clock::duration untilClockBoundary(
     std::chrono::system_clock::time_point now, bool seconds);
 std::chrono::year_month_day localDate(std::chrono::system_clock::time_point now);
 
+enum class PrivacyState { Unknown, None, Active };
+PrivacyState capturePrivacy(const platform::CompositorSnapshot*);
+
+struct RefusedBarWidget {
+    std::string_view id;
+    extensions::WidgetRefusalReason reason;
+};
+
 class Bar final : public engine::Container {
 public:
-    Bar(const engine::TextShaper&, Style, IntentSink);
+    static Result<std::unique_ptr<Bar>> create(const engine::TextShaper&, Style, IntentSink,
+                                               const config::ConfigSnapshot::Bar& = {});
     void update(const platform::CompositorSnapshot*, std::string_view output);
-    void setTime(std::chrono::system_clock::time_point now, bool seconds);
+    void setTime(std::chrono::system_clock::time_point now);
+    bool hasClock() const noexcept { return clock_ != nullptr; }
+    std::span<const std::string_view> widgets() const noexcept { return widgets_; }
+    std::span<const RefusedBarWidget> refused() const noexcept { return refused_; }
+    std::optional<PrivacyState> privacyState() const noexcept { return privacyState_; }
+    bool privacyVisible() const noexcept { return privacy_ && privacy_->visible(); }
     engine::LogicalRect clockBounds() const noexcept;
     std::size_t workspaceCount() const noexcept;
     float appLabelWidth() const noexcept;
     bool pressClock(engine::LogicalPoint);
 
 private:
+    Bar(const engine::TextShaper&, Style, IntentSink, const config::ConfigSnapshot::Bar&);
+    Result<void> build(std::span<const config::BarWidget> order);
+    std::unique_ptr<engine::Node> makeWidget(config::BarWidget);
+    void updateWorkspaces(const platform::CompositorSnapshot*, std::string_view output);
     struct Pill {
         platform::WorkspaceId id;
         std::uint32_t index;
@@ -55,10 +75,16 @@ private:
     const engine::TextShaper& shaper_;
     Style style_;
     IntentSink emit_;
-    engine::Box* workspaces_;
-    engine::Button* clockButton_;
-    engine::Label* clock_;
-    engine::Label* app_;
+    bool showDate_;
+    bool showSeconds_;
+    engine::Box* workspaces_ = nullptr;
+    engine::Button* clockButton_ = nullptr;
+    engine::Label* clock_ = nullptr;
+    engine::Label* app_ = nullptr;
+    engine::Label* privacy_ = nullptr;
+    std::optional<PrivacyState> privacyState_;
+    std::vector<std::string_view> widgets_;
+    std::vector<RefusedBarWidget> refused_;
     std::vector<Pill> pills_;
 };
 
@@ -82,7 +108,7 @@ private:
 
 class Dock final : public engine::Container {
 public:
-    Dock(const engine::TextShaper&, Style, IntentSink);
+    Dock(const engine::TextShaper&, Style, IntentSink, bool vertical = false);
     void update(const std::vector<DockApp>&);
     std::size_t appCount() const noexcept;
 

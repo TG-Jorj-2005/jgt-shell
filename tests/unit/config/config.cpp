@@ -88,6 +88,108 @@ TEST_CASE("Config accepts the EGL vendor policy choices", "[unit][config]") {
     CHECK_FALSE(validate(R"({"schemaVersion":1,"graphics":{"eglVendor":"nvidia"}})").valid());
 }
 
+TEST_CASE("Config merges only present monitor settings and replaces arrays", "[unit][config]") {
+    const auto parsed = validate(R"({
+        "schemaVersion":1,
+        "bar":{"enabled":false,"position":"bottom","height":52.5,"widthPercent":85,
+               "marginX":16,"edgeMargin":8,"maxWidth":960,"radius":6,
+               "reserveSpace":false,"showDate":false,"showSeconds":true,
+               "widgetOrder":["workspaces","privacy","clock"]},
+        "dock":{"position":"top","autoHide":false,"iconSize":48,"hideDelayMs":200,
+                "triggerSize":3.5,"showRunning":false,"groupWindows":false,
+                "pinnedApps":["x.desktop","y.desktop"]},
+        "wallpaper":{"path":"/image.png","color":"#202020"},
+        "monitors":{
+            "DP-1":{"bar":{"enabled":true,"height":40,"showSeconds":false,"widgetOrder":["clock"]},
+                    "dock":{"enabled":false,"autoHide":true,"pinnedApps":[]},
+                    "wallpaper":{"path":null}},
+            "A|B|123":{"bar":{"position":"top","showDate":true},"wallpaper":{"backgroundColor":"#abcdef"}},
+            "e.d/p~1":{"bar":{},"dock":{}}
+        }
+    })");
+    REQUIRE(parsed.valid());
+    const auto base = parsed.snapshot.effective("absent");
+    CHECK(base.bar.widthPercent == 85);
+    CHECK(base.bar.marginX == 16);
+    CHECK(base.bar.edgeMargin == 8);
+    CHECK(base.bar.maxWidth == 960);
+    CHECK(base.bar.radius == 6);
+    CHECK_FALSE(base.bar.reserveSpace);
+    CHECK(base.dock.position == Edge::Top);
+    CHECK(base.dock.iconSize == 48);
+    CHECK(base.dock.hideDelayMs == 200);
+    CHECK(base.dock.triggerSize == 3.5);
+    CHECK_FALSE(base.dock.showRunning);
+    CHECK_FALSE(base.dock.groupWindows);
+    CHECK(parsed.snapshot.effective("e.d/p~1") == base);
+
+    auto expected = base;
+    expected.bar.enabled = true;
+    expected.bar.height = 40;
+    expected.bar.showSeconds = false;
+    expected.bar.widgetOrder = {BarWidget::Clock};
+    expected.dock.enabled = false;
+    expected.dock.autoHide = true;
+    expected.dock.pinnedApps.clear();
+    expected.wallpaper.path.reset();
+    CHECK(parsed.snapshot.effective("DP-1") == expected);
+
+    expected = base;
+    expected.bar.position = Edge::Top;
+    expected.bar.showDate = true;
+    expected.wallpaper.color = "#abcdef";
+    CHECK(parsed.snapshot.effective("A|B|123") == expected);
+}
+
+TEST_CASE("Config enforces bar, dock and monitor bounds at their JSON pointers", "[unit][config]") {
+    const auto minimum = validate(R"({"schemaVersion":1,
+        "bar":{"height":32,"widthPercent":30,"marginX":0,"edgeMargin":0,"maxWidth":400,"radius":0,"widgetOrder":[]},
+        "dock":{"iconSize":24,"hideDelayMs":0,"triggerSize":1}})");
+    REQUIRE(minimum.valid());
+    CHECK(minimum.snapshot.bar.widgetOrder.empty());
+    CHECK(validate(R"({"schemaVersion":1,
+        "bar":{"height":96,"widthPercent":100,"marginX":400,"edgeMargin":200,"maxWidth":7680,"radius":24},
+        "dock":{"iconSize":96,"hideDelayMs":5000.0,"triggerSize":20}})").valid());
+    const auto bad = validate(R"({"schemaVersion":1,
+        "bar":{"height":31.9,"widthPercent":101,"marginX":401,"edgeMargin":-1,"maxWidth":399,"radius":24.1},
+        "dock":{"iconSize":23.9,"hideDelayMs":350.5,"triggerSize":21,"surprise":false},
+        "monitors":{"A/B~C":{"bar":{"widgetOrder":["clock","clock","not-a-widget"]},"other":{}},"":{}}})");
+    REQUIRE_FALSE(bad.valid());
+    for (const auto* pointer : {"/bar/height", "/bar/widthPercent", "/bar/marginX", "/bar/edgeMargin",
+                                "/bar/maxWidth", "/bar/radius", "/dock/iconSize", "/dock/hideDelayMs",
+                                "/dock/triggerSize", "/dock/surprise", "/monitors/",
+                                "/monitors/A~1B~0C/bar/widgetOrder/1", "/monitors/A~1B~0C/bar/widgetOrder/2",
+                                "/monitors/A~1B~0C/other"}) {
+        CHECK(std::ranges::any_of(bad.issues, [pointer](const auto& issue) {
+            return issue.pointer == pointer && !issue.warning;
+        }));
+    }
+
+    constexpr auto all = R"(["branding","workspaces","focusedApp","media","tray","network","bluetooth",
+                             "audio","battery","clock","notifications","power","privacy"])";
+    const auto oversizedOrder = validate(std::string(R"({"schemaVersion":1,"bar":{"widgetOrder":)") + all + "}}");
+    REQUIRE_FALSE(oversizedOrder.valid());
+    CHECK(oversizedOrder.issues.front().pointer == "/bar/widgetOrder");
+    const auto defaults = validate(defaultJson).snapshot.bar.widgetOrder;
+    REQUIRE(defaults.size() == 12);
+    for (std::size_t i = 0; i < defaults.size(); ++i) {
+        CHECK(defaults[i] == static_cast<BarWidget>(i));
+    }
+
+    std::string monitors = R"({"schemaVersion":1,"monitors":{)";
+    for (int i = 0; i < 63; ++i) {
+        monitors += "\"DP-" + std::to_string(i) + "\":{},";
+    }
+    const auto limit = "\"" + std::string(512, 'x');
+    CHECK(validate(monitors + limit + "\":{}}}").valid());
+    const auto longKey = validate(monitors + limit + "x\":{}}}");
+    REQUIRE_FALSE(longKey.valid());
+    CHECK(longKey.issues.front().pointer == "/monitors/" + std::string(513, 'x'));
+    const auto tooMany = validate(monitors + limit + "\":{},\"extra\":{}}}");
+    REQUIRE_FALSE(tooMany.valid());
+    CHECK(tooMany.issues.front().pointer == "/monitors");
+}
+
 TEST_CASE("Config rejects corrupt, oversized, deeply nested and unsupported inputs", "[unit][config]") {
     CHECK_FALSE(validate("{").valid());
     CHECK_FALSE(validate(R"({"schemaVersion":1,"schemaVersion":1})").valid());

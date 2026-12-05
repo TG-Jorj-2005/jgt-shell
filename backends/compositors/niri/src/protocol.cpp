@@ -570,13 +570,21 @@ Result<std::vector<OutputInfo>> parseOutputs(std::string_view line) {
     }
     std::vector<OutputInfo> result;
     for (const auto& [name, entry] : outputs.items()) {
-        OutputInfo item{.name = {}, .make = {}, .model = {}};
+        OutputInfo item{};
         const auto& logical = field(entry, "logical");
         const auto& modes = field(entry, "modes");
+        const auto& serial = field(entry, "serial");
         std::optional<std::size_t> mode;
         if (!read(entry, "name", item.name) || item.name != name || !read(entry, "make", item.make) ||
             !read(entry, "model", item.model) || !modes.is_array() || !read(entry, "current_mode", mode)) {
             return malformed();
+        }
+        if (!serial.is_discarded() && !serial.is_null()) {
+            const auto* text = serial.get_ptr<const std::string*>();
+            if (!text || text->size() > 256 || text->find('\0') != text->npos) {
+                return malformed();
+            }
+            item.serial = *text;
         }
         for (std::size_t i = 0; i < modes.size(); ++i) {
             const auto& current = modes[i];

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <ctime>
 #include <fcntl.h>
 #include <set>
@@ -63,7 +64,8 @@ public:
     }
 
     template<class Callback>
-    void object(const Json& value, const Json::json_pointer& path, Callback member) {
+    void object(const Json& value, const Json::json_pointer& path, Callback member,
+                bool unknownWarning = true) {
         if (!value.is_object()) {
             issue(path.to_string());
             return;
@@ -71,7 +73,7 @@ public:
         for (const auto& [key, child] : value.items()) {
             const auto pointer = path / key;
             if (!member(key, child, pointer)) {
-                issue(pointer.to_string(), true);
+                issue(pointer.to_string(), unknownWarning);
             }
         }
     }
@@ -97,18 +99,218 @@ public:
             issue(path.to_string());
         }
     }
+    template<class Number>
+    void number(const Json& value, const Json::json_pointer& path, Number& out,
+                int min, int max) {
+        if (value.is_number()) {
+            const auto number = value.get<double>();
+            if (number >= min && number <= max &&
+                (!std::is_integral_v<Number> || std::trunc(number) == number)) {
+                out = static_cast<Number>(number);
+                return;
+            }
+        }
+        issue(path.to_string());
+    }
+
+    void edge(const Json& value, const Json::json_pointer& path, Edge& out) {
+        choice(value, path, out, {"top", "bottom", "left", "right"});
+    }
+
+    template<class Item, class Parse>
+    void array(const Json& value, const Json::json_pointer& path, std::vector<Item>& out,
+               std::size_t limit, Parse parse) {
+        if (!value.is_array() || value.size() > limit) {
+            issue(path.to_string());
+            return;
+        }
+        out.clear();
+        std::set<Item> seen;
+        for (std::size_t i = 0; i < value.size(); ++i) {
+            auto item = parse(value[i]);
+            if (item && seen.insert(*item).second) {
+                out.push_back(std::move(*item));
+            } else {
+                issue((path / i).to_string());
+            }
+        }
+    }
+
+    bool unsupported(std::string_view key, const Json::json_pointer& path,
+                     std::initializer_list<std::string_view> names) {
+        if (std::ranges::find(names, key) == names.end()) {
+            return false;
+        }
+        issue(path.to_string(), true);
+        return true;
+    }
+
 private:
     std::vector<Issue>& issues_;
     bool hasError_ = false;
 };
+
+template<class Set>
+bool barField(std::string_view key, const Json& item, const Json::json_pointer& path,
+              Validator& v, Set set) {
+    using Bar = ConfigSnapshot::Bar;
+    constexpr std::pair<std::string_view, bool Bar::*> flags[] = {
+        {"enabled", &Bar::enabled}, {"reserveSpace", &Bar::reserveSpace},
+        {"showDate", &Bar::showDate}, {"showSeconds", &Bar::showSeconds},
+    };
+    struct Bound { std::string_view key; double Bar::* member; int min, max; };
+    constexpr Bound bounds[] = {
+        {"height", &Bar::height, 32, 96}, {"widthPercent", &Bar::widthPercent, 30, 100},
+        {"marginX", &Bar::marginX, 0, 400}, {"edgeMargin", &Bar::edgeMargin, 0, 200},
+        {"maxWidth", &Bar::maxWidth, 400, 7680}, {"radius", &Bar::radius, 0, 24},
+    };
+    if (const auto flag = std::ranges::find(flags, key, &std::pair<std::string_view, bool Bar::*>::first);
+        flag != std::end(flags)) {
+        set(flag->second, [&](auto& value) { v.flag(item, path, value); });
+    } else if (const auto bound = std::ranges::find(bounds, key, &Bound::key);
+               bound != std::end(bounds)) {
+        set(bound->member, [&](auto& value) { v.number(item, path, value, bound->min, bound->max); });
+    } else if (key == "position") {
+        set(&Bar::position, [&](auto& value) { v.edge(item, path, value); });
+    } else if (key == "widgetOrder") {
+        set(&Bar::widgetOrder, [&](auto& value) {
+            v.array(item, path, value, 12, [](const Json& entry) -> std::optional<BarWidget> {
+                const auto* id = entry.get_ptr<const std::string*>();
+                if (!id) {
+                    return {};
+                }
+                const auto found = std::ranges::find(barWidgetIds, *id);
+                return found == barWidgetIds.end() ? std::nullopt :
+                    std::optional{static_cast<BarWidget>(found - barWidgetIds.begin())};
+            });
+        });
+    } else {
+        return v.unsupported(key, path, {"shadow", "showBranding", "showTray", "clockFormat",
+                                        "dateFormat", "titleMaxChars", "showAppName"});
+    }
+    return true;
+}
+
+template<class Set>
+bool dockField(std::string_view key, const Json& item, const Json::json_pointer& path,
+               Validator& v, Set set) {
+    using Dock = ConfigSnapshot::Dock;
+    constexpr std::pair<std::string_view, bool Dock::*> flags[] = {
+        {"enabled", &Dock::enabled}, {"autoHide", &Dock::autoHide},
+        {"showRunning", &Dock::showRunning}, {"groupWindows", &Dock::groupWindows},
+    };
+    if (const auto flag = std::ranges::find(flags, key, &std::pair<std::string_view, bool Dock::*>::first);
+        flag != std::end(flags)) {
+        set(flag->second, [&](auto& value) { v.flag(item, path, value); });
+    } else if (key == "position") {
+        set(&Dock::position, [&](auto& value) { v.edge(item, path, value); });
+    } else if (key == "iconSize") {
+        set(&Dock::iconSize, [&](auto& value) { v.number(item, path, value, 24, 96); });
+    } else if (key == "hideDelayMs") {
+        set(&Dock::hideDelayMs, [&](auto& value) { v.number(item, path, value, 0, 5000); });
+    } else if (key == "triggerSize") {
+        set(&Dock::triggerSize, [&](auto& value) { v.number(item, path, value, 1, 20); });
+    } else if (key == "pinnedApps") {
+        set(&Dock::pinnedApps, [&](auto& value) {
+            v.array(item, path, value, 128, [](const Json& entry) -> std::optional<std::string> {
+                const auto* id = entry.get_ptr<const std::string*>();
+                if (!id || !safeText(*id, 255) || id->find('/') != id->npos || *id == "." || *id == "..") {
+                    return {};
+                }
+                return *id;
+            });
+        });
+    } else {
+        return false;
+    }
+    return true;
+}
+
+template<class Set>
+bool wallpaperField(std::string_view key, const Json& item, const Json::json_pointer& path,
+                    Validator& v, Set set) {
+    using Wallpaper = ConfigSnapshot::Wallpaper;
+    const auto* string = item.get_ptr<const std::string*>();
+    if (key == "path" || key == "directory") {
+        set(&Wallpaper::path, [&](auto& value) {
+            if (item.is_null()) {
+                value.reset();
+            } else if (string && safeText(*string, 4096)) {
+                value = *string;
+            } else {
+                v.issue(path.to_string());
+            }
+        });
+    } else if (key == "color" || key == "backgroundColor") {
+        set(&Wallpaper::color, [&](auto& value) {
+            if (string && color(*string)) {
+                value = *string;
+            } else {
+                v.issue(path.to_string());
+            }
+        });
+    } else {
+        return v.unsupported(key, path, {"enabled", "intervalMinutes", "shuffle", "fadeMs",
+                                        "fillMode", "dynamicPalette", "collectionId"});
+    }
+    return true;
+}
+
+template<class Target>
+bool layoutGroup(std::string_view group, const Json& value, const Json::json_pointer& path,
+                 Target& out, Validator& v) {
+    auto parse = [&](auto& settings, auto field) {
+        v.object(value, path, [&](const auto& key, const Json& item, const auto& pointer) {
+            return field(key, item, pointer, v, [&](auto member, auto read) {
+                if constexpr (std::is_same_v<Target, ConfigSnapshot::MonitorOverride>) {
+                    read(settings.values.*member);
+                    settings.members.emplace_back(member);
+                } else {
+                    read(settings.*member);
+                }
+            });
+        }, false);
+    };
+    if (group == "bar") {
+        parse(out.bar, [](auto&&... args) { return barField(args...); });
+    } else if (group == "dock") {
+        parse(out.dock, [](auto&&... args) { return dockField(args...); });
+    } else if (group == "wallpaper") {
+        parse(out.wallpaper, [](auto&&... args) { return wallpaperField(args...); });
+    } else {
+        return false;
+    }
+    return true;
+}
 
 void fields(const Json& json, ConfigSnapshot& out, Validator& v) {
     v.object(json, Json::json_pointer{}, [&](const auto& group, const Json& value, const auto& path) {
         if (group == "schemaVersion") {
             return true;
         }
+        if (layoutGroup(group, value, path, out, v)) {
+            return true;
+        }
+        if (group == "monitors") {
+            if (!value.is_object() || value.size() > 64) {
+                v.issue(path.to_string());
+                return true;
+            }
+            for (const auto& [key, monitor] : value.items()) {
+                const auto at = path / key;
+                if (key.empty() || key.size() > 512 || key.find('\0') != key.npos) {
+                    v.issue(at.to_string());
+                    continue;
+                }
+                auto& override = out.monitors[key];
+                v.object(monitor, at, [&](const auto& name, const Json& section, const auto& pointer) {
+                    return layoutGroup(name, section, pointer, override, v);
+                }, false);
+            }
+            return true;
+        }
         constexpr std::string_view groups[] = {
-            "general", "profiles", "bar", "dock", "wallpaper", "graphics", "render",
+            "general", "profiles", "graphics", "render",
             "diagnostics", "accessibility"
         };
         if (std::ranges::find(groups, group) == std::end(groups)) {
@@ -134,47 +336,6 @@ void fields(const Json& json, ConfigSnapshot& out, Validator& v) {
                     }
                     return true;
                 });
-            } else if (group == "bar" && key == "position") {
-                v.choice(item, pointer, out.bar.position, {"top", "bottom", "left", "right"});
-            } else if (group == "bar" && key == "height") {
-                if (item.is_number() && item >= 32 && item <= 96) {
-                    out.bar.height = item.get<double>();
-                } else {
-                    v.issue(pointer.to_string());
-                }
-            } else if (group == "bar" && key == "showSeconds") {
-                v.flag(item, pointer, out.bar.showSeconds);
-            } else if (group == "dock" && key == "enabled") {
-                v.flag(item, pointer, out.dock.enabled);
-            } else if (group == "dock" && key == "pinnedApps") {
-                if (!item.is_array() || item.size() > 128) {
-                    v.issue(pointer.to_string());
-                } else {
-                    std::set<std::string> seen;
-                    for (std::size_t i = 0; i < item.size(); ++i) {
-                        const auto* id = item[i].get_ptr<const std::string*>();
-                        if (!id || !safeText(*id, 255) || id->find('/') != id->npos ||
-                            *id == "." || *id == ".." || !seen.insert(*id).second) {
-                            v.issue((pointer / i).to_string());
-                        } else {
-                            out.dock.pinnedApps.push_back(*id);
-                        }
-                    }
-                }
-            } else if (group == "wallpaper" && (key == "path" || key == "directory")) {
-                if (item.is_null()) {
-                    out.wallpaper.path.reset();
-                } else if (string && safeText(*string, 4096)) {
-                    out.wallpaper.path = *string;
-                } else {
-                    v.issue(pointer.to_string());
-                }
-            } else if (group == "wallpaper" && (key == "color" || key == "backgroundColor")) {
-                if (string && color(*string)) {
-                    out.wallpaper.color = *string;
-                } else {
-                    v.issue(pointer.to_string());
-                }
             } else if (group == "graphics" && key == "softwareRendering") {
                 v.choice(item, pointer, out.graphics.softwareRendering, {"notify", "refuse", "allow"});
             } else if (group == "graphics" && key == "eglVendor") {
@@ -241,6 +402,16 @@ Result<std::string> readLastKnownGood(const fs::path& state) {
 }
 
 } // namespace
+
+ConfigSnapshot::Layout ConfigSnapshot::effective(std::string_view monitorKey) const {
+    Layout result{bar, dock, wallpaper};
+    if (const auto found = monitors.find(monitorKey); found != monitors.end()) {
+        found->second.bar.apply(result.bar);
+        found->second.dock.apply(result.dock);
+        found->second.wallpaper.apply(result.wallpaper);
+    }
+    return result;
+}
 
 bool LoadedConfig::valid() const {
     return std::ranges::none_of(issues, [](const auto& issue) { return !issue.warning; });

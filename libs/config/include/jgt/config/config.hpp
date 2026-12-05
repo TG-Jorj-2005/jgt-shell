@@ -1,6 +1,8 @@
 #pragma once
 
+#include <array>
 #include <map>
+#include <variant>
 #include <vector>
 
 #include <jgt/os/atomic_file.hpp>
@@ -15,23 +17,85 @@ enum class SoftwareRendering { Notify, Refuse, Allow };
 enum class EglVendor { Auto, System, Mesa };
 enum class Verbosity { Trace, Debug, Info, Warn, Error };
 
+enum class BarWidget {
+    Branding, Workspaces, FocusedApp, Media, Tray, Network, Bluetooth,
+    Audio, Battery, Clock, Notifications, Power, Privacy,
+};
+inline constexpr std::array<std::string_view, 13> barWidgetIds{
+    "branding", "workspaces", "focusedApp", "media", "tray", "network", "bluetooth",
+    "audio", "battery", "clock", "notifications", "power", "privacy",
+};
+
+namespace detail {
+
+// Keep the values and the exact members present in the document together.
+template<class Settings, class... Types>
+struct SettingsOverride {
+    Settings values;
+    std::vector<std::variant<Types Settings::*...>> members;
+
+    void apply(Settings& base) const {
+        for (const auto& member : members) {
+            std::visit([&](auto field) { base.*field = values.*field; }, member);
+        }
+    }
+};
+
+} // namespace detail
+
 struct ConfigSnapshot {
     Profile profile = Profile::Auto;
     Energy energy = Energy::Balanced;
     std::string theme = "jgt-dark";
     struct Bar {
+        bool enabled = true;
         Edge position = Edge::Bottom;
         double height = 40;
+        double widthPercent = 92;
+        double marginX = 24;
+        double edgeMargin = 12;
+        double maxWidth = 1760;
+        double radius = 9;
+        bool reserveSpace = true;
+        bool showDate = true;
         bool showSeconds = false;
+        std::vector<BarWidget> widgetOrder{
+            BarWidget::Branding, BarWidget::Workspaces, BarWidget::FocusedApp, BarWidget::Media,
+            BarWidget::Tray, BarWidget::Network, BarWidget::Bluetooth, BarWidget::Audio,
+            BarWidget::Battery, BarWidget::Clock, BarWidget::Notifications, BarWidget::Power,
+        };
+        bool operator==(const Bar&) const = default;
     } bar;
     struct Dock {
         bool enabled = true;
+        Edge position = Edge::Bottom;
+        bool autoHide = true;
+        double iconSize = 40;
+        int hideDelayMs = 350;
+        double triggerSize = 2;
+        bool showRunning = true;
+        bool groupWindows = true;
         std::vector<std::string> pinnedApps;
+        bool operator==(const Dock&) const = default;
     } dock;
     struct Wallpaper {
         std::optional<std::string> path;
         std::string color = "#080808";
+        bool operator==(const Wallpaper&) const = default;
     } wallpaper;
+    struct Layout {
+        Bar bar;
+        Dock dock;
+        Wallpaper wallpaper;
+        bool operator==(const Layout&) const = default;
+    };
+    struct MonitorOverride {
+        detail::SettingsOverride<Bar, bool, Edge, double, std::vector<BarWidget>> bar;
+        detail::SettingsOverride<Dock, bool, Edge, double, int, std::vector<std::string>> dock;
+        detail::SettingsOverride<Wallpaper, std::optional<std::string>, std::string> wallpaper;
+    };
+    std::map<std::string, MonitorOverride, std::less<>> monitors;
+    Layout effective(std::string_view monitorKey) const;
     struct Graphics {
         SoftwareRendering softwareRendering = SoftwareRendering::Notify;
         EglVendor eglVendor = EglVendor::Auto;

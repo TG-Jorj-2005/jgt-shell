@@ -120,44 +120,175 @@ year_month_day localDate(system_clock::time_point now) {
     return year(local.tm_year + 1900) / (local.tm_mon + 1) / local.tm_mday;
 }
 
-Bar::Bar(const TextShaper& shaper, Style style, IntentSink emit)
-    : shaper_(shaper), style_(style), emit_(std::move(emit)) {
+namespace {
+
+using config::BarWidget;
+
+enum class BarSection { Left, Centre, Right };
+
+struct BarWidgetKind {
+    BarSection section;
+    std::string_view requiredService;
+};
+
+constexpr std::array<BarWidgetKind, config::barWidgetIds.size()> barKinds{{
+    {BarSection::Left, "branding"}, {BarSection::Left, {}}, {BarSection::Centre, {}},
+    {BarSection::Right, "media"}, {BarSection::Right, "tray"}, {BarSection::Right, "network"},
+    {BarSection::Right, "bluetooth"}, {BarSection::Right, "audio"}, {BarSection::Right, "battery"},
+    {BarSection::Right, {}}, {BarSection::Right, "notifications"}, {BarSection::Right, "power"},
+    {BarSection::Right, {}},
+}};
+
+// The registry creates modules. These built-ins own only a scene node and need
+// no subscriptions or separate lifecycle work before the bar adopts the node.
+class WidgetNode final : public core::Module {
+public:
+    explicit WidgetNode(std::string_view id) : id_(id) {}
+    core::ModuleDescriptor descriptor() const override {
+        core::ModuleDescriptor descriptor{};
+        descriptor.id = id_;
+        return descriptor;
+    }
+    Result<void> initialize() override { return {}; }
+    Result<void> activate() override { return {}; }
+    void deactivate() noexcept override {}
+    void shutdown() noexcept override {}
+    const core::Observable<core::HealthReport>& health() const noexcept override { return health_.observable(); }
+
+    std::unique_ptr<Node> node;
+
+private:
+    std::string_view id_;
+    core::Publisher<core::HealthReport> health_;
+};
+
+} // namespace
+
+PrivacyState capturePrivacy(const platform::CompositorSnapshot* snapshot) {
+    if (!snapshot || snapshot->castsStale) {
+        return PrivacyState::Unknown;
+    }
+    return std::ranges::any_of(snapshot->casts, &platform::CastInfo::active) ?
+        PrivacyState::Active : PrivacyState::None;
+}
+
+Result<std::unique_ptr<Bar>> Bar::create(const TextShaper& shaper, Style style, IntentSink emit,
+                                         const config::ConfigSnapshot::Bar& settings) try {
+    auto bar = std::unique_ptr<Bar>(new Bar(shaper, style, std::move(emit), settings));
+    if (auto built = bar->build(settings.widgetOrder); !built) {
+        return std::unexpected(built.error());
+    }
+    return bar;
+} catch (const std::bad_alloc&) {
+    return fail(ErrorCode::CORE_003, "Could not allocate bar");
+}
+
+Bar::Bar(const TextShaper& shaper, Style style, IntentSink emit,
+         const config::ConfigSnapshot::Bar& settings)
+    : shaper_(shaper), style_(style), emit_(std::move(emit)),
+      showDate_(settings.showDate), showSeconds_(settings.showSeconds) {
     setStyle(style_.panel());
     setClipToBounds(true);
+}
+
+Result<void> Bar::build(std::span<const BarWidget> order) {
+    extensions::WidgetRegistry registry;
+    for (std::size_t i = 0; i < barKinds.size(); ++i) {
+        const auto id = config::barWidgetIds[i];
+        const auto& kind = barKinds[i];
+        extensions::WidgetDescriptor descriptor{};
+        descriptor.id = id;
+        if (!kind.requiredService.empty()) {
+            descriptor.requiredServices.emplace_back(kind.requiredService);
+        }
+        if (auto added = registry.add(std::move(descriptor), [this, id, i]()
+                -> Result<std::unique_ptr<core::Module>> {
+                auto widget = std::make_unique<WidgetNode>(id);
+                widget->node = makeWidget(static_cast<BarWidget>(i));
+                if (!widget->node) {
+                    return fail(ErrorCode::EXT_001, "Bar widget implementation unavailable");
+                }
+                return widget;
+            }); !added) {
+            return added;
+        }
+    }
+
     const auto gap = style_.metric("spacing", "sm");
     auto row = std::make_unique<Box>();
     row->setSpacing(gap);
     row->setPadding({gap, 0, gap, 0});
     row->setAlignment(MainAlign::Start, CrossAlign::Center);
-
-    auto scroll = std::make_unique<ScrollView>(true);
-    auto workspaces = std::make_unique<Box>();
-    workspaces->setSpacing(style_.metric("spacing", "xs"));
-    workspaces_ = workspaces.get();
-    scroll->append(std::move(workspaces));
-    row->append(std::move(scroll));
-
-    auto app = label(shaper_, "Compositor unavailable", style_.label("body", "textMuted"));
-    app_ = app.get();
-    auto appSlot = centered(std::move(app));
-    appSlot->setFlexGrow(1);
-    row->append(std::move(appSlot));
-
-    auto clock = std::make_unique<Button>([this] { emit_(ToggleCalendar{}); });
-    clock->setStyle(style_.button());
-    clock->setPadding({gap, 0, gap, 0});
-    Constraints clockSize;
-    clockSize.min.height = style_.metric("geometry", "controlMin");
-    clock->setSizeLimits(clockSize);
-    auto clockLabel = label(shaper_, "", style_.label("label"));
-    clock_ = clockLabel.get();
-    clockButton_ = clock.get();
-    clock->append(std::move(clockLabel));
-    row->append(std::move(clock));
+    auto left = std::make_unique<Box>();
+    left->setAlignment(MainAlign::Start, CrossAlign::Center);
+    auto centre = std::make_unique<Stack>();
+    centre->setAlignment(CrossAlign::Center, CrossAlign::Center);
+    centre->setFlexGrow(1);
+    auto right = std::make_unique<Box>();
+    right->setAlignment(MainAlign::End, CrossAlign::Center);
+    right->setSpacing(1);
+    std::array<Node*, 3> sections{left.get(), centre.get(), right.get()};
+    for (const auto widget : order) {
+        const auto index = static_cast<std::size_t>(widget);
+        if (index >= barKinds.size()) {
+            return fail(ErrorCode::EXT_001, "Unknown bar widget kind");
+        }
+        const auto id = config::barWidgetIds[index];
+        auto instance = registry.create(id, {}, {});
+        if (!instance) {
+            refused_.push_back({id, instance.error().reason});
+            continue;
+        }
+        const auto section = static_cast<std::size_t>(barKinds[index].section);
+        auto& module = static_cast<WidgetNode&>(**instance);
+        sections[section]->append(std::move(module.node));
+        widgets_.push_back(id);
+    }
+    row->append(std::move(left));
+    row->append(std::move(centre));
+    row->append(std::move(right));
     append(std::move(row));
+    return {};
 }
 
-void Bar::update(const platform::CompositorSnapshot* snapshot, std::string_view output) {
+std::unique_ptr<Node> Bar::makeWidget(BarWidget widget) {
+    const auto gap = style_.metric("spacing", "sm");
+    switch (widget) {
+    case BarWidget::Workspaces: {
+        auto scroll = std::make_unique<ScrollView>(true);
+        auto workspaces = std::make_unique<Box>();
+        workspaces->setSpacing(style_.metric("spacing", "xs"));
+        workspaces_ = static_cast<Box*>(&scroll->append(std::move(workspaces)));
+        return scroll;
+    }
+    case BarWidget::FocusedApp: {
+        auto app = label(shaper_, "Compositor unavailable", style_.label("body", "textMuted"));
+        app_ = app.get();
+        return app;
+    }
+    case BarWidget::Clock: {
+        auto clock = std::make_unique<Button>([this] { emit_(ToggleCalendar{}); });
+        clock->setStyle(style_.button());
+        clock->setPadding({gap, 0, gap, 0});
+        Constraints size;
+        size.min.height = style_.metric("geometry", "controlMin");
+        clock->setSizeLimits(size);
+        clock_ = static_cast<Label*>(&clock->append(label(shaper_, "", style_.label("label"))));
+        clockButton_ = clock.get();
+        return clock;
+    }
+    case BarWidget::Privacy: {
+        auto privacy = label(shaper_, "Capture status unknown", style_.label("label", "textMuted"));
+        privacyState_ = PrivacyState::Unknown;
+        privacy_ = privacy.get();
+        return privacy;
+    }
+    default:
+        return {};
+    }
+}
+
+void Bar::updateWorkspaces(const platform::CompositorSnapshot* snapshot, std::string_view output) {
     std::vector<Pill> next;
     if (snapshot && !snapshot->workspacesStale) {
         for (const auto& workspace : snapshot->workspaces) {
@@ -185,36 +316,74 @@ void Bar::update(const platform::CompositorSnapshot* snapshot, std::string_view 
             workspaces_->append(std::move(button));
         }
     }
-
-    if (!snapshot) {
-        app_->setText("Compositor unavailable");
-        return;
-    }
-    const auto focused = std::ranges::find(snapshot->windows, true, &platform::WindowInfo::focused);
-    app_->setText(!snapshot->windowsStale && focused != snapshot->windows.end()
-                     ? focused->appId.value_or("") : "");
 }
 
-void Bar::setTime(system_clock::time_point now, bool showSeconds) {
+void Bar::update(const platform::CompositorSnapshot* snapshot, std::string_view output) {
+    if (workspaces_) {
+        updateWorkspaces(snapshot, output);
+    }
+    if (app_) {
+        if (!snapshot) {
+            app_->setText("Compositor unavailable");
+        } else {
+            const auto focused = std::ranges::find(snapshot->windows, true, &platform::WindowInfo::focused);
+            const auto onOutput = !snapshot->focusedOutput || *snapshot->focusedOutput == output;
+            app_->setText(onOutput && !snapshot->windowsStale && focused != snapshot->windows.end()
+                              ? focused->appId.value_or("") : "");
+        }
+    }
+    if (privacy_) {
+        const auto state = capturePrivacy(snapshot);
+        if (privacyState_ != state) {
+            privacyState_ = state;
+            privacy_->setVisible(state != PrivacyState::None);
+            if (state == PrivacyState::Active) {
+                privacy_->setStyle(style_.label("label", "danger"));
+                privacy_->setText("Screen capture active");
+            } else if (state == PrivacyState::Unknown) {
+                privacy_->setStyle(style_.label("label", "textMuted"));
+                privacy_->setText("Capture status unknown");
+            }
+        }
+    }
+}
+
+void Bar::setTime(system_clock::time_point now) {
+    if (!clock_) {
+        return;
+    }
     const auto time = localTime(now);
     std::array<char, 9> text{};
-    std::strftime(text.data(), text.size(), showSeconds ? "%H:%M:%S" : "%H:%M", &time);
-    clock_->setText(text.data());
+    std::strftime(text.data(), text.size(), showSeconds_ ? "%H:%M:%S" : "%H:%M", &time);
+    std::string clock(text.data());
+    if (showDate_) {
+        std::array<char, 128> date{};
+        if (std::strftime(date.data(), date.size(), "%a %e %b", &time)) {
+            clock += "  ";
+            clock += date.data();
+        }
+    }
+    clock_->setText(std::move(clock));
 }
 
 engine::LogicalRect Bar::clockBounds() const noexcept {
+    if (!clockButton_) {
+        return {};
+    }
     auto bounds = clockButton_->bounds();
-    bounds.x += clockButton_->parent()->bounds().x;
-    bounds.y += clockButton_->parent()->bounds().y;
+    for (auto* parent = clockButton_->parent(); parent && parent != this; parent = parent->parent()) {
+        bounds.x += parent->bounds().x;
+        bounds.y += parent->bounds().y;
+    }
     return bounds;
 }
 
 float Bar::appLabelWidth() const noexcept {
-    return hasDirty(app_->dirty(), DirtyFlags::Layout) ? 0 : app_->bounds().width;
+    return !app_ || hasDirty(app_->dirty(), DirtyFlags::Layout) ? 0 : app_->bounds().width;
 }
 
 std::size_t Bar::workspaceCount() const noexcept {
-    return hasDirty(workspaces_->dirty(), DirtyFlags::Layout) ? 0 : pills_.size();
+    return !workspaces_ || hasDirty(workspaces_->dirty(), DirtyFlags::Layout) ? 0 : pills_.size();
 }
 
 bool Bar::pressClock(engine::LogicalPoint point) {
@@ -279,12 +448,12 @@ std::vector<DockApp> DockModel::update(const platform::CompositorSnapshot* snaps
     return result;
 }
 
-Dock::Dock(const TextShaper& shaper, Style style, IntentSink emit)
+Dock::Dock(const TextShaper& shaper, Style style, IntentSink emit, bool vertical)
     : shaper_(shaper), style_(style), emit_(std::move(emit)) {
     setStyle(style_.panel());
     setClipToBounds(true);
-    auto scroll = std::make_unique<ScrollView>(true);
-    auto row = std::make_unique<Box>();
+    auto scroll = std::make_unique<ScrollView>(!vertical, vertical);
+    auto row = std::make_unique<Box>(vertical ? Direction::Column : Direction::Row);
     const auto gap = style_.metric("spacing", "xs");
     row->setSpacing(gap);
     row->setPadding({gap, gap, gap, gap});

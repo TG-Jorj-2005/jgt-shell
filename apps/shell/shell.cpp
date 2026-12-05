@@ -12,6 +12,7 @@
 #include <iostream>
 #include <limits>
 #include <list>
+#include <set>
 #include <type_traits>
 
 #ifdef __GLIBC__
@@ -23,6 +24,7 @@
 
 #include <jgt/config/config.hpp>
 #include <jgt/core/token_bucket.hpp>
+#include <jgt/desktop/monitor_key.hpp>
 #include <jgt/desktop/views.hpp>
 #include <jgt/diagnostics/health.hpp>
 #include <jgt/diagnostics/logger.hpp>
@@ -47,6 +49,51 @@ constexpr auto barKeyboardIdle = seconds(10);
 constexpr auto barKeyboardCooldown = seconds(30);
 constexpr int barFocusBurst = 8;
 constexpr auto barFocusRefill = seconds(2);
+
+std::string_view edgeName(config::Edge edge) {
+    switch (edge) {
+    case config::Edge::Top: return "top";
+    case config::Edge::Bottom: return "bottom";
+    case config::Edge::Left: return "left";
+    case config::Edge::Right: return "right";
+    }
+    return "bottom";
+}
+
+config::Edge barEdge(config::Edge edge) {
+    // Schema v1 uses bottom as the fallback until side bars are supported.
+    return edge == config::Edge::Top ? edge : config::Edge::Bottom;
+}
+
+std::string_view monitorKeyKindName(desktop::MonitorKeyKind kind) {
+    switch (kind) {
+    case desktop::MonitorKeyKind::Connector: return "connector";
+    case desktop::MonitorKeyKind::Edid: return "edid";
+    case desktop::MonitorKeyKind::EdidConnector: return "edid+connector";
+    }
+    return "connector";
+}
+
+std::string_view refusalName(extensions::WidgetRefusalReason reason) {
+    using enum extensions::WidgetRefusalReason;
+    switch (reason) {
+    case UnknownWidget: return "unknown-widget";
+    case ServiceUnavailable: return "service-unavailable";
+    case CapabilityUnavailable: return "capability-unavailable";
+    case FactoryFailed: return "factory-failed";
+    }
+    return "factory-failed";
+}
+
+std::string_view privacyName(desktop::PrivacyState state) {
+    using enum desktop::PrivacyState;
+    switch (state) {
+    case Active: return "active";
+    case None: return "none";
+    case Unknown: return "unknown";
+    }
+    return "unknown";
+}
 
 std::string_view linkName(CompositorLink link) {
     switch (link) {
@@ -175,12 +222,22 @@ std::string_view wallpaperState(const Background& background) {
 
 struct Output {
     wayland::Output identity;
-    std::uint32_t barScale120 = 0;
+    platform::OutputInfo monitor;
+    desktop::MonitorKeyKind monitorKeyKind = desktop::MonitorKeyKind::Connector;
+    config::ConfigSnapshot::Layout layout;
+    desktop::DockModel dockModel;
+    std::uint32_t primaryScale120 = 0;
     Background background;
     View bar;
     View dock;
     View popup;
     bool closePopup = false;
+
+    desktop::Bar* barNode() const {
+        return bar.scene ? &static_cast<desktop::Bar&>(bar.scene->node()) : nullptr;
+    }
+
+    const View& primaryView() const { return bar.surface ? bar : dock; }
 
     std::array<const wayland::Surface*, 3> startupSurfaces() const {
         return {bar.surface.get(), dock.surface.get(), background.surface.get()};
@@ -315,10 +372,14 @@ private:
     void pump();
     Result<void> syncOutputs();
     Result<void> addOutput(const wayland::Output&);
+    Result<void> createBackground(Output&);
+    Result<void> createBar(Output&);
+    Result<void> createDock(Output&);
+    Result<void> syncLayouts();
     void removeOutput(Output&);
     Result<void> observe(wayland::Surface&, core::Subscription&);
     void detach(View&);
-    void updateDesktop();
+    Result<void> updateDesktop();
     void tick();
     void handleInputs(std::span<const wayland::InputEvent>);
     void dispatch(View&, const wayland::InputEvent&, desktop::Bar*);
@@ -374,11 +435,11 @@ private:
     std::unique_ptr<os::WorkerPool> workers_;
     std::optional<os::MemoryLedger> decodeLedger_;
     std::unique_ptr<TextureCache> textures_;
-    desktop::DockModel dockModel_;
-    std::vector<desktop::DockApp> dockApps_;
+    std::set<std::string> ambiguousMonitorBases_;
     std::shared_ptr<const platform::CompositorSnapshot> snapshot_;
     core::Subscription outputsChanged_, capabilitiesChanged_, compositorState_, compositorStatus_;
     core::TimerHandle clock_, frameExit_, textureTick_, configHealthyTimer_;
+    std::optional<bool> clockSeconds_;
     core::TimerHandle barKeyboardTimer_;
     core::TokenBucket barFocusBudget_{barFocusBurst, barFocusRefill, core::monoNow()};
     Output* keyboardBar_ = nullptr; // Borrows the active entry in outputs_.
@@ -403,6 +464,7 @@ private:
     bool queued_ = false;
     bool topologyChanged_ = true;
     bool metadataChanged_ = false;
+    bool monitorLayoutsChanged_ = false;
     bool desktopChanged_ = true;
     bool ready_ = false;
 };
@@ -575,9 +637,20 @@ ipc::Json Shell::status() const {
     std::size_t retainedWallpapers = 0;
     std::size_t awaitingWallpaperRelease = 0;
     for (const auto& output : outputs_) {
-        const auto& bar = static_cast<const desktop::Bar&>(output.bar.scene->node());
-        const auto clock = bar.clockBounds();
-        const auto& barState = output.bar.surface->current();
+        const auto* bar = output.barNode();
+        const auto clock = bar ? bar->clockBounds() : LogicalRect{};
+        const auto barState = output.bar.surface ? output.bar.surface->current() : wayland::SurfaceState{};
+        auto widgets = Json::array();
+        auto refused = Json::array();
+        if (bar) {
+            for (const auto id : bar->widgets()) {
+                widgets.push_back(id);
+            }
+            for (const auto& widget : bar->refused()) {
+                refused.push_back({{"id", widget.id}, {"reason", refusalName(widget.reason)}});
+            }
+        }
+        const auto privacy = bar ? bar->privacyState() : std::nullopt;
         const bool background = output.background.buffer &&
             !output.background.surface->current().closed;
         retainedWallpapers += background;
@@ -586,10 +659,19 @@ ipc::Json Shell::status() const {
             output.dock.mapped() + output.popup.mapped();
         const auto* wallpaper = output.background.buffer.get();
         details.push_back({{"name", output.identity.name}, {"surfaces", surfaces},
+            {"monitor_key_kind", monitorKeyKindName(output.monitorKeyKind)},
+            {"bar_enabled", output.layout.bar.enabled},
+            {"bar_position", edgeName(barEdge(output.layout.bar.position))},
+            {"bar_requested_position", edgeName(output.layout.bar.position)},
+            {"bar_widgets", std::move(widgets)}, {"bar_refused", std::move(refused)},
+            {"bar_privacy", privacy ? Json(privacyName(*privacy)) : Json(nullptr)},
+            {"bar_privacy_visible", bar && bar->privacyVisible()},
             {"bar_keyboard", keyboardBar_ == &output ? "exclusive" : "none"},
             {"wallpaper_state", wallpaperState(output.background)},
             {"wallpaper_size", wallpaper ? Json{wallpaper->size().width, wallpaper->size().height} : Json(nullptr)},
-            {"popup_open", output.popup.mapped()}, {"workspaces", bar.workspaceCount()},
+            {"popup_open", output.popup.mapped()}, {"workspaces", bar ? bar->workspaceCount() : 0},
+            {"dock_enabled", output.layout.dock.enabled},
+            {"dock_position", edgeName(output.layout.dock.position)},
             {"dock_apps", output.dock.mapped() ?
                 static_cast<const desktop::Dock&>(output.dock.scene->node()).appCount() : 0},
             {"bar_frames", barState.frames}, {"bar_height", barState.logical.height},
@@ -597,7 +679,7 @@ ipc::Json Shell::status() const {
             {"bar_buffer_size", {barState.pixels.width, barState.pixels.height}},
             {"bar_last_swap_damage", lastSwapDamage(output.bar)},
             {"clock_bounds", {clock.x, clock.y, clock.width, clock.height}},
-            {"app_label_width", bar.appLabelWidth()}});
+            {"app_label_width", bar ? bar->appLabelWidth() : 0}});
     }
     const auto niriStatus = compositor_ ? compositor_->status().snapshot().value : nullptr;
     const auto link = niriStatus ? niriStatus->link : CompositorLink::Unavailable;
@@ -758,7 +840,7 @@ Result<void> Shell::run() {
     capabilitiesChanged_ = std::move(*capabilities);
     display_->onInput([this](auto events) { handleInputs(events); });
     display_->onShmReclaimed([this] { retryBlankWallpapers(); });
-    tick();
+    schedule();
     const auto dispatched = failure_ ? Result<void>{std::unexpected(*failure_)} : display_->run();
     if (options_.stats) {
         stats_.updateStartup();
@@ -809,16 +891,23 @@ void Shell::shutdown() {
 }
 
 Result<void> Shell::addOutput(const wayland::Output& identity) {
-    using wayland::Edge;
     auto& output = outputs_.emplace_back();
     output.identity = identity;
+    output.monitor.name = identity.name;
+    output.layout = config_.effective(identity.name);
+    if (auto background = createBackground(output); !background) {
+        return background;
+    }
+    if (auto bar = createBar(output); !bar) {
+        return bar;
+    }
+    return createDock(output);
+}
 
-    const auto height = static_cast<std::int32_t>(config_.bar.height);
-    const auto dockHeight = static_cast<std::int32_t>(std::ceil(
-        style_.metric("geometry", "controlMin") + 2 * style_.metric("spacing", "xs")));
-
+Result<void> Shell::createBackground(Output& output) {
+    using wayland::Edge;
     auto background = display_->createLayer({
-        .output = identity.id, .layer = wayland::Layer::Background,
+        .output = output.identity.id, .layer = wayland::Layer::Background,
         .anchors = Edge::Top | Edge::Bottom | Edge::Left | Edge::Right, .requestedSize = {},
         .exclusiveZone = -1, .exclusiveEdge = {}, .roleNamespace = "jgt-wallpaper",
         .acceptsPointerInput = false,
@@ -827,15 +916,21 @@ Result<void> Shell::addOutput(const wayland::Output& identity) {
         return std::unexpected(background.error());
     }
     output.background.surface = std::move(*background);
-    if (auto watched = observe(*output.background.surface, output.background.changes); !watched) {
-        return watched;
-    }
+    return observe(*output.background.surface, output.background.changes);
+}
 
-    const auto edge = config_.bar.position == config::Edge::Bottom ? Edge::Bottom : Edge::Top;
+Result<void> Shell::createBar(Output& output) {
+    using wayland::Edge;
+    const auto& settings = output.layout.bar;
+    if (!settings.enabled) {
+        return {};
+    }
+    const auto height = static_cast<std::int32_t>(settings.height);
+    const auto edge = barEdge(settings.position) == config::Edge::Top ? Edge::Top : Edge::Bottom;
     auto bar = display_->createLayer({
-        .output = identity.id, .layer = wayland::Layer::Top,
+        .output = output.identity.id, .layer = wayland::Layer::Top,
         .anchors = edge | Edge::Left | Edge::Right, .requestedSize = {0, height},
-        .exclusiveZone = height, .exclusiveEdge = {},
+        .exclusiveZone = settings.reserveSpace ? height : 0, .exclusiveEdge = {},
         .keyboard = wayland::KeyboardMode::None,
         .roleNamespace = "jgt-bar",
     });
@@ -844,31 +939,42 @@ Result<void> Shell::addOutput(const wayland::Output& identity) {
     }
     output.bar.surface = std::move(*bar);
     auto sink = [this, &output](desktop::Intent message) { intent(output, std::move(message)); };
-    auto barNode = std::make_unique<desktop::Bar>(shaper_, style_, sink);
-    barNode->setTime(WallClock::now(), config_.bar.showSeconds);
-    output.bar.scene = std::make_unique<SceneRoot>(std::move(barNode));
+    auto barNode = desktop::Bar::create(shaper_, style_, sink, settings);
+    if (!barNode) {
+        return std::unexpected(barNode.error());
+    }
+    (*barNode)->setTime(WallClock::now());
+    output.bar.scene = std::make_unique<SceneRoot>(std::move(*barNode));
     style_.apply(*output.bar.scene, config_.accessibility.reducedMotion);
-    if (auto watched = observe(*output.bar.surface, output.bar.changes); !watched) {
-        return watched;
-    }
+    return observe(*output.bar.surface, output.bar.changes);
+}
 
-    if (config_.dock.enabled) {
-        auto dock = display_->createLayer({
-            .output = identity.id, .layer = wayland::Layer::Top,
-            .anchors = Edge::Bottom | Edge::Left | Edge::Right, .requestedSize = {0, dockHeight},
-            .exclusiveZone = 0, .exclusiveEdge = {}, .roleNamespace = "jgt-dock",
-        });
-        if (!dock) {
-            return std::unexpected(dock.error());
-        }
-        output.dock.surface = std::move(*dock);
-        output.dock.scene = std::make_unique<SceneRoot>(std::make_unique<desktop::Dock>(shaper_, style_, sink));
-        style_.apply(*output.dock.scene, config_.accessibility.reducedMotion);
-        if (auto watched = observe(*output.dock.surface, output.dock.changes); !watched) {
-            return watched;
-        }
+Result<void> Shell::createDock(Output& output) {
+    using wayland::Edge;
+    const auto& settings = output.layout.dock;
+    if (!settings.enabled) {
+        return {};
     }
-    return {};
+    const auto thickness = static_cast<std::int32_t>(std::ceil(
+        style_.metric("geometry", "controlMin") + 2 * style_.metric("spacing", "xs")));
+    const bool vertical = settings.position == config::Edge::Left || settings.position == config::Edge::Right;
+    auto dock = display_->createLayer({
+        .output = output.identity.id, .layer = wayland::Layer::Top,
+        .anchors = vertical
+            ? (settings.position == config::Edge::Left ? Edge::Left : Edge::Right) | Edge::Top | Edge::Bottom
+            : (settings.position == config::Edge::Top ? Edge::Top : Edge::Bottom) | Edge::Left | Edge::Right,
+        .requestedSize = vertical ? wayland::Size{thickness, 0} : wayland::Size{0, thickness},
+        .exclusiveZone = 0, .exclusiveEdge = {}, .roleNamespace = "jgt-dock",
+    });
+    if (!dock) {
+        return std::unexpected(dock.error());
+    }
+    output.dock.surface = std::move(*dock);
+    auto sink = [this, &output](desktop::Intent message) { intent(output, std::move(message)); };
+    output.dock.scene = std::make_unique<SceneRoot>(
+        std::make_unique<desktop::Dock>(shaper_, style_, sink, vertical));
+    style_.apply(*output.dock.scene, config_.accessibility.reducedMotion);
+    return observe(*output.dock.surface, output.dock.changes);
 }
 
 void Shell::detach(View& view) {
@@ -909,7 +1015,10 @@ Result<void> Shell::syncOutputs() {
             changed = true;
             removed = true;
         } else {
-            desktopChanged_ |= it->identity.name != match->name;
+            if (it->identity.name != match->name) {
+                it->monitor = {};
+                it->monitor.name = match->name;
+            }
             const auto& previous = it->identity;
             changed |= previous.name != match->name || previous.modePixels != match->modePixels ||
                 previous.refreshMilliHz != match->refreshMilliHz || previous.scale != match->scale ||
@@ -932,6 +1041,7 @@ Result<void> Shell::syncOutputs() {
     if (changed) {
         noteMemoryBurst();
         metadataChanged_ = true;
+        monitorLayoutsChanged_ = true;
         desktopChanged_ = true;
         diagnostics::LogFields fields;
         fields.count = outputs_.size();
@@ -941,7 +1051,74 @@ Result<void> Shell::syncOutputs() {
     return {};
 }
 
-void Shell::updateDesktop() {
+Result<void> Shell::syncLayouts() {
+    bool changed = std::exchange(monitorLayoutsChanged_, false);
+    if (snapshot_) {
+        for (auto& output : outputs_) {
+            const auto match = std::ranges::find(snapshot_->outputs, output.identity.name,
+                                                 &platform::OutputInfo::name);
+            if (match != snapshot_->outputs.end() &&
+                (output.monitor.make != match->make || output.monitor.model != match->model ||
+                 output.monitor.serial != match->serial)) {
+                output.monitor = *match;
+                changed = true;
+            }
+        }
+    }
+    if (!changed) {
+        return {};
+    }
+    std::vector<platform::OutputInfo> connected;
+    connected.reserve(outputs_.size());
+    for (const auto& output : outputs_) {
+        connected.push_back(output.monitor);
+    }
+    auto keys = desktop::monitorKeys(connected, std::move(ambiguousMonitorBases_));
+    ambiguousMonitorBases_ = std::move(keys.ambiguousBases);
+
+    auto key = keys.keys.begin();
+    for (auto& output : outputs_) {
+        const auto& monitorKey = *key++;
+        output.monitorKeyKind = monitorKey.kind;
+        auto next = config_.effective(monitorKey.value);
+        const auto previous = std::exchange(output.layout, std::move(next));
+        if (previous.bar != output.layout.bar) {
+            if (keyboardBar_ == &output) {
+                leaveBarKeyboard();
+            }
+            if (output.bar.surface) {
+                stats_.updateStartup(output.bar.surface.get());
+            }
+            detach(output.popup);
+            output.closePopup = false;
+            detach(output.bar);
+            output.primaryScale120 = 0;
+            if (auto created = createBar(output); !created) {
+                return created;
+            }
+        }
+        if (previous.dock != output.layout.dock) {
+            if (output.dock.surface) {
+                stats_.updateStartup(output.dock.surface.get());
+            }
+            detach(output.dock);
+            if (auto created = createDock(output); !created) {
+                return created;
+            }
+        }
+        if (previous.wallpaper != output.layout.wallpaper) {
+            stats_.updateStartup(output.background.surface.get());
+            output.background.decode.cancel();
+            output.background = {};
+            if (auto created = createBackground(output); !created) {
+                return created;
+            }
+        }
+    }
+    return {};
+}
+
+Result<void> Shell::updateDesktop() {
     snapshot_.reset();
     if (compositor_) {
         const auto status = compositor_->status().snapshot().value;
@@ -949,24 +1126,44 @@ void Shell::updateDesktop() {
             snapshot_ = compositor_->state().snapshot().value;
         }
     }
-    dockApps_ = dockModel_.update(snapshot_.get(), config_.dock.pinnedApps);
+    if (auto layouts = syncLayouts(); !layouts) {
+        return layouts;
+    }
+    std::optional<bool> clockSeconds;
     for (auto& output : outputs_) {
-        static_cast<desktop::Bar&>(output.bar.scene->node()).update(snapshot_.get(), output.identity.name);
+        if (auto* bar = output.barNode()) {
+            bar->update(snapshot_.get(), output.identity.name);
+            if (bar->hasClock()) {
+                clockSeconds = clockSeconds.value_or(false) || output.layout.bar.showSeconds;
+            }
+        }
         if (output.dock.scene) {
-            static_cast<desktop::Dock&>(output.dock.scene->node()).update(dockApps_);
+            const auto apps = output.dockModel.update(snapshot_.get(), output.layout.dock.pinnedApps);
+            static_cast<desktop::Dock&>(output.dock.scene->node()).update(apps);
         }
     }
+    if (clockSeconds != clockSeconds_) {
+        clockSeconds_ = clockSeconds;
+        tick();
+    }
+    return {};
 }
 
 void Shell::tick() {
+    clock_.cancel();
+    if (!clockSeconds_) {
+        return;
+    }
     const auto now = WallClock::now();
     for (auto& output : outputs_) {
-        static_cast<desktop::Bar&>(output.bar.scene->node()).setTime(now, config_.bar.showSeconds);
+        if (auto* bar = output.barNode(); bar && bar->hasClock()) {
+            bar->setTime(now);
+        }
         if (output.popup.scene) {
             static_cast<desktop::CalendarPopup&>(output.popup.scene->node()).setToday(desktop::localDate(now));
         }
     }
-    auto timer = loop_.after(ceil<core::MonoDuration>(desktop::untilClockBoundary(now, config_.bar.showSeconds)),
+    auto timer = loop_.after(ceil<core::MonoDuration>(desktop::untilClockBoundary(now, *clockSeconds_)),
                              [this] { tick(); });
     if (!timer) {
         stop(timer.error());
@@ -1067,8 +1264,8 @@ void Shell::handleInputs(std::span<const wayland::InputEvent> events) {
             }
         }
         for (auto& output : outputs_) {
-            if (output.bar.surface->id() == event.surface) {
-                dispatch(output.bar, event, &static_cast<desktop::Bar&>(output.bar.scene->node()));
+            if (output.bar.surface && output.bar.surface->id() == event.surface) {
+                dispatch(output.bar, event, output.barNode());
             } else if (output.dock.surface && output.dock.surface->id() == event.surface) {
                 dispatch(output.dock, event, nullptr);
             } else if (output.popup.surface && !output.closePopup && output.popup.surface->id() == event.surface) {
@@ -1437,7 +1634,8 @@ void Shell::requestImage(Output& output, std::uint64_t generation, WallpaperGeom
     noteMemoryBurst();
     auto request = workers_->submit<ReservedImage>({{background.surface->id(), 0}, generation},
         core::deadlineAfter(seconds(3)), os::JobPriority::Interactive, 0,
-        [path = std::filesystem::path(*config_.wallpaper.path), size = geometry.pixels, backgroundColor = argb(color),
+        [path = std::filesystem::path(*output.layout.wallpaper.path),
+         size = geometry.pixels, backgroundColor = argb(color),
          ledger = *decodeLedger_](os::CancellationToken token) {
             return decodeWallpaper(path, size, backgroundColor, ledger, token);
         }, [this, &background, geometry](Result<ReservedImage> pixels) {
@@ -1500,13 +1698,23 @@ Result<void> Shell::wallpaper(Output& output) {
             return accepted;
         }
     }
-    if (!state.configured || !decodeLedger_) {
-        // Resolve the renderer's profile before reserving wallpaper memory.
+    if (!state.configured) {
         return {};
     }
+    if (!decodeLedger_) {
+        // A wallpaper-only shell never initializes EGL. For other layouts, wait
+        // for EGL to resolve the graphics profile before reserving memory.
+        if (std::ranges::any_of(outputs_, [](const auto& item) { return item.primaryView().surface != nullptr; })) {
+            return {};
+        }
+        if (auto workers = ensureWorkers(); !workers) {
+            log(ModuleId::Desktop, workers.error().code);
+        }
+    }
 
-    const auto color = desktop::parseColor(config_.wallpaper.color).value_or(style_.color("background"));
-    if (config_.wallpaper.path && !options_.safeMode) {
+    const auto& settings = output.layout.wallpaper;
+    const auto color = desktop::parseColor(settings.color).value_or(style_.color("background"));
+    if (settings.path && !options_.safeMode) {
         if (background.requestedGeometry != geometry) {
             background.decode.cancel();
             background.image.reset();
@@ -1582,8 +1790,9 @@ bool Shell::memoryTrimSettled() const {
     return ready_ && !topologyChanged_ && std::ranges::all_of(outputs_, [](const auto& output) {
         const auto& background = output.background;
         const auto& state = background.surface->current();
+        const auto* surface = output.primaryView().surface.get();
         return state.closed || (!background.decode && background.settledGeneration == state.generation &&
-            output.bar.surface->current().frames != 0);
+            (!surface || surface->current().frames != 0));
     });
 }
 #endif
@@ -1617,7 +1826,8 @@ void Shell::ready() {
         return;
     }
     ready_ = std::ranges::all_of(outputs_, [](const auto& output) {
-        return output.bar.submitted &&
+        const auto& primary = output.primaryView();
+        return (!primary.surface || primary.submitted) &&
                (output.background.settledGeneration != 0 || output.background.budgetBlocked);
     });
     if (!ready_) {
@@ -1640,10 +1850,14 @@ void Shell::ready() {
 }
 
 bool Shell::configHealthy() const {
+    const auto wallpaperOnly = std::ranges::none_of(outputs_, [](const auto& output) {
+        return output.primaryView().surface != nullptr;
+    });
     return ready_ && !failure_ && !outputs_.empty() &&
-        (graphics_.state == HealthState::Ready || graphics_.state == HealthState::Degraded) &&
+        (wallpaperOnly || graphics_.state == HealthState::Ready || graphics_.state == HealthState::Degraded) &&
         std::ranges::all_of(outputs_, [](const auto& output) {
-            return output.bar.mapped() && output.background.buffer &&
+            const auto& primary = output.primaryView();
+            return (!primary.surface || primary.mapped()) && output.background.buffer &&
                    !output.background.surface->current().closed;
         });
 }
@@ -1714,15 +1928,19 @@ void Shell::pump() {
         }
     }
     for (auto& output : outputs_) {
-        const auto scale = output.bar.surface->current().scale120;
-        const auto previous = std::exchange(output.barScale120, scale);
+        const auto& primary = output.primaryView();
+        const auto scale = (primary.surface ? *primary.surface : *output.background.surface).current().scale120;
+        const auto previous = std::exchange(output.primaryScale120, scale);
         metadataChanged_ |= previous != 0 && scale != previous;
     }
     if (std::exchange(metadataChanged_, false) && compositor_) {
         compositor_->outputsChanged();
     }
     if (std::exchange(desktopChanged_, false)) {
-        updateDesktop();
+        if (auto updated = updateDesktop(); !updated) {
+            stop(updated.error());
+            return;
+        }
     }
 
     for (auto& output : outputs_) {
@@ -1733,7 +1951,8 @@ void Shell::pump() {
             detach(output.popup);
             output.closePopup = false;
         }
-        if (output.bar.surface->current().closed || output.background.surface->current().closed) {
+        if ((output.bar.surface && output.bar.surface->current().closed) ||
+            output.background.surface->current().closed) {
             // Output removal can close the role before the registry event arrives.
             continue;
         }

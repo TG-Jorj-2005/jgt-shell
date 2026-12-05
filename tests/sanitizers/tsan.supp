@@ -11,6 +11,11 @@ called_from_lib:libpango-1.0.so.0
 called_from_lib:libpangoft2-1.0.so.0
 called_from_lib:libpangocairo-1.0.so.0
 called_from_lib:libfontconfig.so.1
+# fontconfig parses its XML configuration with libxml2 on the same Pango/GLib worker threads.
+# libxml2 initialises its global mutexes lazily inside the uninstrumented library
+# (xmlNewSAXParserCtxt), and TSan reported pthread_mutex_init against xmlRMutexLock with only
+# libxml2 and libglib frames on the racing threads (T6a, Desktop bar test fixture).
+called_from_lib:libxml2.so.16
 # librsvg drives GIO, which unlocks GLib mutexes whose lock happened inside libglib. Ignoring only
 # libglib's interceptors made TSan report "unlock of an unlocked mutex" from libgio. Both
 # libraries are uninstrumented distribution builds, so they are treated the same way as GLib.

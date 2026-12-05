@@ -254,7 +254,7 @@ TEST_CASE("niri encodes the new action tags and validates focus output names", "
     }
 }
 
-TEST_CASE("niri parses replies without retaining rejection text or output serials", "[unit]") {
+TEST_CASE("niri parses replies without retaining rejection text", "[unit]") {
     CHECK(parseHandled(R"({"Ok":"Handled"})"));
     auto rejection = parseHandled(R"({"Err":"private-marker"})");
     REQUIRE_FALSE(rejection);
@@ -274,9 +274,34 @@ TEST_CASE("niri parses replies without retaining rejection text or output serial
     REQUIRE(outputs);
     REQUIRE(outputs->size() == 1);
     CHECK(outputs->front().name == "DP-1");
+    CHECK(outputs->front().serial == "private-marker");
     CHECK(outputs->front().logicalX == -10);
     CHECK(outputs->front().scale == 2.0);
     CHECK(outputs->front().pixelWidth == 3840);
     CHECK(outputs->front().refreshMilliHz == 59999);
     CHECK_FALSE(parseOutputs(R"({"Ok":{"Outputs":{"DP-1":{"current_mode":999}}}})"));
+}
+
+TEST_CASE("niri bounds optional output serials without exposing them in errors", "[unit]") {
+    const auto output = [](std::string_view serial) {
+        return parseOutputs(std::string(R"({"Ok":{"Outputs":{"DP-1":{
+            "name":"DP-1","make":null,"model":null,"modes":[],"current_mode":null,"logical":null)") +
+            std::string(serial) + "}}}}");
+    };
+    const auto absent = output("");
+    REQUIRE(absent);
+    CHECK_FALSE(absent->front().serial);
+    const auto blank = output(R"(,"serial":null)");
+    REQUIRE(blank);
+    CHECK_FALSE(blank->front().serial);
+    const auto limit = "private-marker" + std::string(242, 's');
+    const auto accepted = output(",\"serial\":\"" + limit + '"');
+    REQUIRE(accepted);
+    CHECK(accepted->front().serial == limit);
+    const auto rejected = output(",\"serial\":\"" + limit + "x\"");
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == ErrorCode::NIRI_002);
+    CHECK(rejected.error().message.find("private-marker") == std::string_view::npos);
+    CHECK_FALSE(output(R"(,"serial":42)"));
+    CHECK_FALSE(output(R"(,"serial":"invalid\u0000serial")"));
 }

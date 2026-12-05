@@ -23,6 +23,7 @@ from fake_niri import FakeNiri
 
 
 OUTPUT = "HEADLESS-1"
+MONITOR_KEY = f"JGT|Benchmark fixture|{OUTPUT}"
 EXPECTED_ACTIONS = [{"Action": {"FocusWorkspace": {"reference": {"Id": 2}}}}]
 
 
@@ -805,6 +806,39 @@ def niri_loss_and_recovery(fake, replacement, path, expect):
     assert replacement.received_actions() == [], "an action was replayed after reconnect"
 
 
+def monitor_layout_and_privacy(fake, expect):
+    def configured(status):
+        output = outputs(status).get(OUTPUT)
+        return (status["ready"] and output and output["monitor_key_kind"] == "edid+connector"
+                and output["bar_position"] == "top" and output["bar_enabled"]
+                and output["bar_height"] == 48 and output["bar_frames"] > 0
+                and not output["dock_enabled"] and output["dock_apps"] == 0
+                and output["surfaces"] == 2)
+
+    def privacy(state, visible):
+        def matches(status):
+            return (configured(status) and outputs(status)[OUTPUT]["bar_privacy"] == state
+                    and outputs(status)[OUTPUT]["bar_privacy_visible"] is visible)
+        return matches
+
+    status = expect(privacy("none", False), "per-monitor bar and dock settings with no active cast")
+    output = outputs(status)[OUTPUT]
+    assert output["bar_widgets"] == ["privacy", "clock", "workspaces"], output
+    assert output["bar_refused"] == [{"id": "network", "reason": "service-unavailable"}], output
+    assert MONITOR_KEY not in json.dumps(status), "raw monitor key in status"
+
+    cast = {"stream_id": 1, "session_id": 1, "kind": "PipeWire", "target": {"Output": {"name": OUTPUT}},
+            "is_dynamic_target": False, "is_active": True}
+    assert fake.set_cast(cast)
+    expect(privacy("active", True), "visible privacy indicator during active cast")
+    assert fake.stop_cast(cast["stream_id"])
+    expect(privacy("none", False), "hidden privacy indicator after cast stops")
+    assert fake.set_cast(cast)
+    expect(privacy("active", True), "visible privacy indicator before compositor loss")
+    fake.close()
+    expect(privacy("unknown", True), "neutral privacy indicator after compositor loss")
+
+
 @contextmanager
 def start_shell(binary, env, log, *, stats=False):
     with log.open("wb") as output:
@@ -937,6 +971,8 @@ def run(args, runtime, wayland, log):
             ledger_pressure(sway, large, log, expect)
         elif args.mode == "wallpaper-reconfigure":
             wallpaper_reconfigure(sway, process, expect)
+        elif args.mode == "monitor-layout-privacy":
+            monitor_layout_and_privacy(fake, expect)
         elif args.mode == "corrupt-config":
             status = expect(lambda item: rendered_outputs(item, {OUTPUT}), "default shell surfaces")
             assert outputs(status)[OUTPUT]["bar_height"] == 40 and not status["safe_mode"], status
@@ -959,7 +995,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("shell")
     parser.add_argument("mode", choices=("lifecycle", "fractional", "corrupt-config", "gpu-failure", "unicode",
-                                         "ledger-pressure", "wallpaper-reconfigure"))
+                                         "ledger-pressure", "wallpaper-reconfigure", "monitor-layout-privacy"))
     parser.add_argument("--mesa-vendor", required=True)
     parser.add_argument("--sanitized", action="store_true")
     parser.add_argument("--preload", help="test-only LD_PRELOAD library (ledger-pressure)")
@@ -1095,6 +1131,14 @@ if __name__ == "__main__":
             write_png(image, 1280, 720)
             config.write_text(json.dumps({"schemaVersion": 1, "profiles": {"graphics": {"mode": "lite"}},
                                           "wallpaper": {"path": str(image)}}))
+        elif len(sys.argv) > 2 and sys.argv[2] == "monitor-layout-privacy":
+            config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
+            config.parent.mkdir(mode=0o700, exist_ok=True)
+            config.write_text(json.dumps({"schemaVersion": 1, "monitors": {
+                MONITOR_KEY: {"bar": {"position": "top", "height": 48,
+                                      "widgetOrder": ["privacy", "network", "clock", "workspaces"]},
+                              "dock": {"enabled": False}}
+            }}))
         elif len(sys.argv) > 2 and sys.argv[2] == "ledger-pressure":
             # The Lite profile has the smallest image ledger (ADR-0014).
             config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"

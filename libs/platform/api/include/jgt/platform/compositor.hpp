@@ -24,6 +24,7 @@ struct OutputInfo {
     std::string name;
     std::optional<std::string> make;
     std::optional<std::string> model;
+    std::optional<std::string> serial; // Hardware identifier. Keep out of diagnostics and status.
     std::int32_t logicalX = 0;
     std::int32_t logicalY = 0;
     std::int32_t logicalWidth = 0;
