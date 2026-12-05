@@ -2,7 +2,7 @@
 
 ## Summary
 
-**VERIFIED** Task 2 delivered the C++23 foundation and an isolated shell prototype with a bar, workspace controls, clock, focused app ID, basic dock, static wallpaper and xdg calendar popup. The user authorized the workspace, MIT licence and development packages. The prototype was exercised with headless Sway and fake niri. The archived runs show lower memory use and quicker readiness for the native subset in both EGL variants, alongside missed Lite and Balanced RSS budgets. Phase 3 remains on hold. [Task 2 plan](../tasks/TASK-02-PLAN.md), [Orchestration record](evidence/task-02/ORCHESTRATION.md), [Headless prototype screenshot](evidence/task-02/headless-sway-prototype.png)
+**VERIFIED** Task 2 delivered the C++23 foundation and an isolated shell prototype with a bar, workspace controls, clock, focused app ID, basic dock, static wallpaper and xdg calendar popup. The user authorized the workspace, MIT licence and development packages. The prototype was exercised with headless Sway and fake niri. The verified release matrix at `6a2127d` shows the following for the native subset, in both EGL variants: lower PSS, USS, threads, FDs, idle wakeups and switch CPU, and quicker readiness. It misses the Lite and Balanced RSS budgets. Under the default vendor order, its PSS is 54.8% of the QML subset's, above the proposed 50%. The final audit recommends a **CONDITIONAL GO** for a Task 3 limited to Phase 2 closure and Phase 3 preparation. Phase 3 remains on hold. [Final audit](evidence/task-02/AUDIT.md) [Task 2 plan](../tasks/TASK-02-PLAN.md), [Orchestration record](evidence/task-02/ORCHESTRATION.md), [Headless prototype screenshot](evidence/task-02/headless-sway-prototype.png)
 
 ## Scope delivered vs. requested
 
@@ -20,7 +20,7 @@ The repository retains an unnumbered summary of the brief. The 15 rows below rec
 | 8 | Diagnostics, local IPC and CLI | Done | Stable codes, structured logs and health, read-only Doctor with optional bounded GPU child, config validation, version, status and recovery commands. The shell serves `status` and `quit` over bounded same-UID IPC. [P1 notes](../tasks/P1-NOTES.md), [P2 notes](../tasks/P2-NOTES.md), [CLI tests](../../tests/integration/jgtctl.cmake) |
 | 9 | Shell prototype | Done | Per-output bar, workspace focus, minute clock and app ID, grouped running-app dock, one-shot shm wallpaper, xdg calendar, READY and orderly signal handling. [P6 notes](../tasks/P6-NOTES.md), [Headless screenshot](evidence/task-02/headless-sway-prototype.png) |
 | 10 | Tests and acceptance | Partial | GCC, Clang and sanitizer suites passed in the orchestration environment. Headless Sway and fake niri cover lifecycle and recovery. No completed automated real-niri functional run. Nested niri was used for manual functional checks and an aborted timing attempt. [Test results](evidence/task-02/ORCHESTRATION.md), [E2E driver](../../tests/integration/shell_e2e.py), [Aborted run](evidence/task-02/bench-aborted-host-lock/README.txt) |
-| 11 | Matched performance benchmark | Partial | All 20 headless-GPU subset runs completed. RSS budgets missed, and the headless results leave the full Phase 3 gate open. [Results](#performance-results), [Method](../../benchmarks/bench.py) |
+| 11 | Matched performance benchmark | Partial | All 20 runs of the verified release matrix at `6a2127d` were valid. Every run missed the RSS budgets. The relative PSS criterion is met only with Mesa pinned. The full Phase 3 gate remains open. [Results](#performance-results), [Audit](evidence/task-02/AUDIT.md), [Method](../../benchmarks/run_all.sh) |
 | 12 | Image pipeline and SVG spike | Partial | Asynchronous PNG/JPEG/WebP decode, bounded texture cache and two SVG backends. Three spike runs were captured. Peak PSS, mixed-workload cancellation and the final backend choice are open. [P4 notes](../tasks/P4-NOTES.md), [SVG data](evidence/task-02/svg-spike.jsonl) |
 | 13 | Security review and isolation | Done | Independent IPC, storage and niri review with fixes and regression tests. Two low-severity items remain open. No desktop deployment or service configuration changes. [Review](evidence/task-02/REVIEW.md), [Orchestration record](evidence/task-02/ORCHESTRATION.md) |
 | 14 | Documentation and handoff | Done | This report, implementation status, parity status, performance notes and test commands. [Architecture](../../ARCHITECTURE.md#implementation-status-task-2), [Parity](../../FEATURE_PARITY.md#native-status-after-task-2), [Performance](../../PERFORMANCE.md#task-2-measurements), [Testing](../../TESTING.md#task-2-shell-e2e-commands) |
@@ -58,16 +58,17 @@ cmake --preset release
 cmake --build --preset release
 ```
 
-| Final run, 2026-12-05 | Recorded result |
+| Final run at `6a2127d`, 2026-12-05 | Recorded result |
 |---|---|
-| `debug` (GCC 16) | 108/108 |
-| `debug-clang` (Clang 23) | 108/108, zero warnings |
-| `asan-ubsan` with `ASAN_OPTIONS=detect_leaks=1` | 105/105. The optional shell E2E ASan/UBSan variant also passed. |
-| `tsan` | 103/103, with one decoder test excluded from TSan presets because uninstrumented libpng/libjpeg `longjmp` triggers a TSan interceptor abort. `called_from_lib` suppressions cover calls from specific uninstrumented libraries. |
+| `debug` (GCC 16) | 110/110 |
+| `debug-clang` (Clang 23) | 110/110, zero warnings |
+| `asan-ubsan`, with `ASAN_OPTIONS=detect_leaks=1` and the shell E2E variant | 107/107 |
+| `tsan` | 105/105. One decoder test is excluded from the TSan presets, because uninstrumented libpng/libjpeg `longjmp` triggers a TSan interceptor abort. `called_from_lib` suppressions cover calls from specific uninstrumented libraries. |
+| `release`, through `benchmarks/run_all.sh` (fresh, `--clean-first`) | Built. 14 GCC `-Wmaybe-uninitialized` warnings, all in unit-test translation units inside libstdc++ `std::move_only_function` moves. Product code has 0. |
 
 The E2E harness checks workspace actions, popup grab and dismissal, output hotplug and resource cleanup, niri reconnection, corrupt config archival and fallback, GPU initialization failure, non-Latin labels and graceful SIGTERM. [Shell E2E driver](../../tests/integration/shell_e2e.py), [E2E option](../../tests/integration/CMakeLists.txt), [TSan suppressions](../../tests/sanitizers/tsan.supp)
 
-The effective final benchmark settings can be reproduced with the following commands. Output directory names are local examples. The archive preserves run settings and JSON results. [Runner](../../benchmarks/bench.py), [Run metadata](evidence/task-02/bench/jgt-system/run-001.json)
+The verified matrix is reproduced with `benchmarks/run_all.sh <git-ignored-or-external-dir>`. It builds Release from a clean tree, stops on build errors and checks provenance; see the [benchmark guide](../../benchmarks/README.md). For a single variant, the effective settings are reproduced with the following commands. Output directory names are local examples. The archive preserves run settings and JSON results. [Runner](../../benchmarks/bench.py), [Run metadata](evidence/task-02/bench/jgt-system/run-001.json)
 
 ```sh
 python3 benchmarks/bench.py --target jgt --compositor headless-gpu --egl-vendor system --runs 5 --warmup 10 --idle 60 --out build/bench/task-02-jgt-system
@@ -86,36 +87,59 @@ build/svg-spike/jgt_svg_spike
 
 ## Performance results
 
-**MEASURED** All four variants completed five runs each, archived at `574741d` before the review fixes and the final image implementation. Within each EGL pair the runner held the recorded conditions identical for JGT release and Quickshell 0.2.1. Both used private headless Sway 1.12 with its GLES2 renderer, the Intel i915 boot GPU, one 1920×1080 headless output at scale 1, private XDG paths, the same deterministic fake niri state and workload, 10 s warmup, 60 s idle and 20 switches scheduled 250 ms apart. JGT itself uses GLES 3. The available metadata does not establish a controlled thermal state or cleared caches. [JGT sample](evidence/task-02/bench/jgt-system/run-001.json), [QML sample](evidence/task-02/bench/qml-system/run-001.json), [Runner](../../benchmarks/bench.py)
+**MEASURED, VERIFIED BUILD.** These results come from the final matrix, built from a clean tree at `6a2127d`. `benchmarks/run_all.sh` ran a fresh configure and a `--clean-first` Release build, which succeeded. The executable recorded HEAD `6a2127d` and SHA-256 `f8724662…`, and both were re-checked before each run. All 20 runs were valid. [Final summary](evidence/task-02/bench-final/summary.md), [Final audit](evidence/task-02/AUDIT.md)
 
-This is a feature-matched subset of bar, workspace pills, focused app ID, clock, dock, solid wallpaper and calendar. The full production QML shell is outside the comparison. The switch workload exercises workspace updates. It leaves calendar and dock interactions to functional checks. The results support no claim of overall superiority. Host dimming and locking stalled the initial nested-niri attempt, with 4 failures across 16 attempts. Those samples are excluded. [QML fixture](../../benchmarks/qml-subset/shell.qml), [Benchmark guide](../../benchmarks/README.md), [Aborted run](evidence/task-02/bench-aborted-host-lock/README.txt)
+Run conditions were the same for JGT Release and Quickshell 0.2.1 within each EGL pair:
 
-In both modes the harness pinned Mesa for the private compositor. It then used system glvnd order or pinned Mesa for both targets in the corresponding pair. The Mesa target variant is a what-if experiment. A separate compositor setup probe recorded 7.3 s of dGPU activity in 8 s during default-order wlroots EGL device enumeration, and 0 ms after pinning the private compositor. The 20 final idle samples each recorded 0 ms of device-wide dGPU runtime activity. [Orchestration record](evidence/task-02/ORCHESTRATION.md), [ADR-0016](../adr/0016-gpu-selection.md)
+- private headless Sway 1.12 with GLES2 on the boot-VGA Intel GPU (i915, Mesa 26.2.8);
+- one 1920×1080 output at scale 1;
+- private XDG paths;
+- the same deterministic fake niri;
+- 10 s warmup and 60 s idle;
+- 20 workspace switches 250 ms apart.
 
-Values are median (min–max) across the five runs per variant, rounded from the linked summaries. Memory, threads and FDs describe the post-warmup target process tree, which matched the main process in these runs. PSS apportions shared pages and USS counts private clean and dirty pages. Startup measures spawn to native `READY=1` or the QML bar's first frame swap. Idle CPU is a percentage of one logical CPU. Context switches are a wakeup proxy. RSS growth is a fitted slope over the idle interval. Switch CPU is the per-run mean across the 20 switch windows. Native frame CPU covers render-thread work from `beginFrame` through swap, and the rows summarize each run's percentile. QML frame CPU was uninstrumented. [Benchmark guide](../../benchmarks/README.md), [Memory ADR](../adr/0013-memory-metrics.md)
+The private compositor is pinned to Mesa. In the `system` pair both targets use the default GLVND order. In the `mesa` pair both are pinned to Mesa as a what-if. Every run rendered on the iGPU and opened no NVIDIA device. Under the default order, both targets load the NVIDIA EGL vendor libraries without using them. [Graphics identity](evidence/task-02/AUDIT.md#2-gpu-and-graphics-stack-identity)
 
-| Metric | [JGT system](evidence/task-02/bench/jgt-system/summary.md) | [JGT Mesa](evidence/task-02/bench/jgt-mesa/summary.md) | [QML system](evidence/task-02/bench/qml-system/summary.md) | [QML Mesa](evidence/task-02/bench/qml-mesa/summary.md) |
+The comparison covers a feature-matched subset: bar, workspace pills, focused app ID, clock, dock, solid wallpaper and calendar. The full production QML shell is outside it. The results support no claim of overall superiority.
+
+Values are median (min–max) of five runs, for the main process. In these runs the process tree equals the main process.
+
+| Metric | [JGT system](evidence/task-02/bench-final/jgt-system/summary.md) | [JGT Mesa](evidence/task-02/bench-final/jgt-mesa/summary.md) | [QML system](evidence/task-02/bench-final/qml-system/summary.md) | [QML Mesa](evidence/task-02/bench-final/qml-mesa/summary.md) |
 |---|---:|---:|---:|---:|
-| RSS (MiB) | 116.94 (116.82–117.09) | 76.80 (76.69–76.94) | 193.00 (192.88–193.07) | 152.37 (152.09–153.20) |
-| PSS (MiB) | 49.11 (49.09–49.23) | 31.03 (30.99–31.06) | 103.55 (103.49–103.60) | 84.97 (84.88–85.92) |
-| USS (MiB) | 29.28 (29.25–29.49) | 22.11 (22.10–22.13) | 73.12 (73.04–73.24) | 65.43 (65.38–66.44) |
-| Threads | 7 (7–8) | 7 (7–7) | 23 (23–24) | 23 (23–23) |
-| FDs | 16 (16–16) | 16 (16–16) | 35 (35–35) | 35 (35–35) |
-| Startup (ms) | 103.27 (92.41–117.09) | 85.54 (75.26–93.84) | 210.55 (203.79–234.56) | 193.50 (183.32–205.68) |
-| Idle CPU (%) | 0 (0–0.0167) | 0 (0–0.0167) | 0.0167 (0.0167–0.0333) | 0.0167 (0–0.0333) |
-| Idle context switches/s | 0.0333 (0.0333–0.0333) | 0.0333 (0.0333–0.0667) | 0.6667 (0.5167–0.8000) | 0.5667 (0.4667–0.6833) |
-| Idle RSS growth (KiB/min) | 0 (0–0) | 0 (0–0) | −198.33 (−432.79 to −90.20) | −220.48 (−246.59 to −23.21) |
-| CPU per workspace switch (ms) | 2.50 (2.00–2.50) | 2.50 (2.50–2.50) | 5.50 (5.50–6.00) | 5.50 (5.00–6.00) |
-| Frame CPU p50 (µs) | 489.74 (407.60–493.66) | 471.50 (423.38–515.23) | — | — |
-| Frame CPU p95 (µs) | 2123.33 (1374.37–3202.18) | 1781.85 (1744.13–2434.78) | — | — |
-| Frame CPU p99 (µs) | 6617.76 (4826.91–7315.16) | 5188.46 (4272.41–6854.51) | — | — |
-| Idle dGPU runtime active (ms) | 0 (0–0) | 0 (0–0) | 0 (0–0) | 0 (0–0) |
+| RSS (MiB) | 118.9 (118.8–119.1) | 78.8 (78.6–79.0) | 192.9 (192.7–193.2) | 152.2 (152.1–152.5) |
+| PSS (MiB) | 43.9 (43.9–44.0) | 30.4 (30.3–30.7) | 80.2 (80.0–80.4) | 65.0 (64.9–65.1) |
+| USS (MiB) | 29.8 (29.8–29.8) | 22.9 (22.9–23.2) | 51.7 (51.6–52.0) | 45.0 (44.9–45.1) |
+| Anonymous PSS (MiB) | 27.8 (27.8–27.9) | 21.0 (21.0–21.2) | 50.8 (50.7–51.0) | 43.5 (43.5–43.6) |
+| Threads | 7 (7–7) | 7 (7–8) | 23 (23–24) | 23 (23–23) |
+| FDs | 18 (18–18) | 18 (18–18) | 35 (35–35) | 35 (35–35) |
+| Startup (ms) | 97.6 (95.9–105.7) | 86.2 (78.1–97.0) | 215.3 (204.2–239.7) | 191.3 (182.5–213.0) |
+| Idle CPU (% of one CPU) | 0.000 (0.000–0.017) | 0.000 (0.000–0.017) | 0.017 (0.000–0.033) | 0.000 (0.000–0.017) |
+| Idle context switches/s | 0.033 (0.033–0.033) | 0.033 (0.033–0.250) | 0.533 (0.433–0.633) | 0.583 (0.567–0.667) |
+| CPU per workspace switch (ms) | 2.50 (2.00–2.50) | 2.00 (2.00–2.50) | 5.50 (5.00–6.50) | 6.00 (5.50–6.00) |
+| Native frame CPU p50 / p95 (µs) | 490 / 1867 | 468 / 1693 | — | — |
+| i915 DRM resident (MiB, outside RSS) | 34.0 | 34.0 | 41.4 | 41.9 |
+| Idle dGPU runtime-active (ms) | 0 (0–0) | 0 (0–0) | 0 (0–24558) | 0 (0–0) |
+
+The single QML run with dGPU activity coincided with a host dGPU resume. The kernel logged it at 14:10:32, 27 s after the user unlocked the session. The counter covers the whole device and cannot attribute activity to a process. [Audit §2](evidence/task-02/AUDIT.md#2-gpu-and-graphics-stack-identity)
+
+**Earlier archives.**
+
+- `574741d` ([bench/](evidence/task-02/bench/)) is **unverified**. Its build ran through a pipeline that hid the build's exit status, and no binary revision or hash was recorded. It is historical only.
+- `d2c5c44` ([bench-audit/](evidence/task-02/bench-audit/summary.md)) is verified. It differs from the final matrix mainly in the system-order PSS and USS: JGT 72.6 / 63.3 MiB against 43.9 / 29.8 MiB. That is host page-cache state, not code. [Audit §3.2](evidence/task-02/AUDIT.md#32-conclusions)
 
 ### Budgets and bottleneck
 
-- **MEASURED** Every sample in all four variants exceeded both the Lite 45 MiB and Balanced 60 MiB idle RSS budgets. All samples met the idle CPU limit of 0.1%. Native rendering met the no-continuous-rendering goal in this fixture. The engine idles when clean, and measured native per-surface presentation intervals included roughly 70 s idle gaps. A changed clock minute may request a frame. The archive has no separate settled-window frame-counter trace for the strict Phase 3 idle criterion. [Scene checks](../../tests/unit/engine/scene.cpp), [JGT system summary](evidence/task-02/bench/jgt-system/summary.md), [JGT Mesa summary](evidence/task-02/bench/jgt-mesa/summary.md)
-- Driver and GL library mappings dominate the RSS floor on this reference stack. Task 1 mapping probes identified NVIDIA vendor libraries, LLVM and Gallium as large mappings. Task 2 pinning reduced median RSS by 40.13 MiB for JGT and 40.64 MiB for QML (calculated from unrounded KiB). USS fell by only 7.16 and 7.69 MiB, respectively, and PSS by 18.08 and 18.58 MiB. The smaller private-memory changes are consistent with shared mappings driving much of the RSS delta. Task 2 did not collect a mapping-by-mapping breakdown. [Task 1 pinned EGL evidence](evidence/task-01/raw/glvnd-pinning-floor.txt), [Task 1 QML mappings](evidence/task-01/raw/qml-shell-mappings.txt), [JGT system summary](evidence/task-02/bench/jgt-system/summary.md), [QML system summary](evidence/task-02/bench/qml-system/summary.md)
-- **OPEN-5.** Native median PSS was 47.42% of the QML subset with system EGL order and 36.51% with Mesa. Both pairs meet the roadmap's proposed relative ≤50% criterion in this fixture. The proposed absolute Lite PSS target of ≤45 MiB was missed under system order and met with the experimental pin. Both JGT variants met the proposed Lite USS target of ≤30 MiB. Keeping RSS visible and using PSS/USS to judge memory cost is supported by this evidence, pending user approval of the gate. If RSS remains gating, or the applicable Lite target still misses PSS, reopen ADR-0020. The deferred CPU raster path has Task 1 floor data only and needs full subset measurement, including compositor cost. [Roadmap](../../ROADMAP.md#phase-gates), [ADR-0013](../adr/0013-memory-metrics.md), [ADR-0020](../adr/0020-cpu-raster-backend.md)
+- **MEASURED. Idle RSS budgets: every run of every variant misses Lite (45 MiB) and Balanced (60 MiB).**
+  - Pinned to Mesa, the shared Mesa libraries alone are about 39 MiB RSS, and Mesa's own heap adds about 11 MiB more.
+  - Under the default order, about 35 MiB of unused NVIDIA vendor libraries come on top.
+  - JGT's own heap is about 0.85 MiB, according to a Valgrind Massif profile of the release binary.
+  - No GLES client can meet these budgets on this stack. [Attribution](evidence/task-02/AUDIT.md#31-where-the-native-shells-memory-goes)
+- **MEASURED. Idle CPU.** All runs met the 0.1% limit. The native engine renders nothing when idle and clean, but no settled-window frame-counter trace exists for the strict Phase 3 criterion.
+- **OPEN-5. The relative criterion is not met under the default order.**
+  - Native PSS as a share of the QML subset: 54.8% under system order (57.0% at `d2c5c44`), against the proposed ≤ 50%. Pinned to Mesa: 46.8% (37.7%).
+  - The anonymous-memory ratio is stable across sessions, at 54.7% and 48.3%.
+  - Absolute PSS and USS move by about 30 MiB with host page-cache state. The JGT system variant met the proposed Lite targets (PSS 45, USS 30 MiB) in the fresh session and missed them in the aged one. Shared Qt pages likewise lower the QML side while the user's live Quickshell runs.
+  - The audit recommends an anonymous-memory and relative-PSS gate with RSS always reported. It also recommends the guarded Mesa opt-in as the main lever, and keeps ADR-0020 deferred. [Audit §5](evidence/task-02/AUDIT.md#5-decisions)
 
 ### SVG spike and ADR-0006
 
@@ -145,7 +169,7 @@ The native foundation carries the graphics and text dependency floor, plus imple
 
 ## Limitations and risks
 
-- The benchmark measures target-process costs with a fake niri and a solid wallpaper. It omits combined shell-plus-niri memory and does not establish wallpaper buffer retention after release on real niri (A-1). At the recorded 100 Hz tick rate, one tick in 60 s is about 0.017 percentage points of one logical CPU. Native switch windows include shell responses to additional frame-counter IPC queries. Frame CPU includes startup and interaction samples, and no corresponding QML frame instrument exists. The subset benchmark should be repeated on the post-fix tree before a gate decision. [Benchmark guide](../../benchmarks/README.md), [Runner](../../benchmarks/bench.py), [ADR-0014](../adr/0014-wallpaper-path.md)
+- The benchmark measures target-process costs with a fake niri and a solid wallpaper. It omits combined shell-plus-niri memory and does not establish wallpaper buffer retention after release on real niri (A-1). At the recorded 100 Hz tick rate, one tick in 60 s is about 0.017 percentage points of one logical CPU. Native switch windows include shell responses to additional frame-counter IPC queries. Frame CPU includes startup and interaction samples, and no corresponding QML frame instrument exists. The subset benchmark was repeated on the post-fix tree (`6a2127d`). Absolute PSS and USS depend on host page-cache state and on the user's live Quickshell; see [Audit §3.2](evidence/task-02/AUDIT.md#32-conclusions). [Benchmark guide](../../benchmarks/README.md), [Runner](../../benchmarks/bench.py), [ADR-0014](../adr/0014-wallpaper-path.md)
 - Headless llvmpipe hotplug initially failed the ordinary E2E 2 MiB limit in 4 of 24 runs. A glibc allocator probe saw RSS oscillating by about 10 MiB. With a fixed mmap threshold the release probe levelled at +2.4 MiB by 500 cycles and held through 800, with FDs and threads constant. The 2 MiB assertion remained in the 20-cycle test, with the allocator threshold fixed for the test process and 30/30 repeat passes. The ASan variant checks FDs and threads and records RSS separately. [Hotplug probe](evidence/task-02/hotplug-rss-probe.txt), [P6 notes](../tasks/P6-NOTES.md)
 - Real-niri functional evidence is limited to manual nested checks, with no archived step-by-step manual log. Tier 2 automated scenarios, physical hotplug and mixed-scale acceptance, full parity ports, visual goldens, fuzzing and crash/durability fault injection remain open. `render.partialRedraw` stays off, guarded in-shell Mesa selection requires main-device feedback, and both CPU raster and Studio/gallery remain pending. [Testing plan](../../TESTING.md), [Wayland notes](../tasks/P3-NOTES.md), [Security review](evidence/task-02/REVIEW.md)
 
@@ -153,7 +177,7 @@ The native foundation carries the graphics and text dependency floor, plus imple
 |---|---|---|
 | Phase 1, native foundation | Pass for recorded engineering checks | Isolated configured frame, clean teardown and actionable EGL-init failure. Offline Doctor JSON and final CTest/sanitizer results were recorded. [Final tests](evidence/task-02/ORCHESTRATION.md), [Offline CLI test](../../tests/integration/jgtctl.cmake) |
 | Phase 2, interactive engine | Hold | Unit and isolated rendering checks passed. Fractional-scale and full multi-output interaction acceptance, the full Unicode/visual corpus and the SVG decision remain open. [Engine notes](../tasks/P4-NOTES.md), [Roadmap](../../ROADMAP.md#phase-gates) |
-| Phase 3, proof of performance | Hold | Relative PSS medians meet the proposed ratio in the headless fixture and measured readiness is below 500 ms. Cold-start conditions, the strict settled-frame criterion, zero regressions against the ported parity checks, wallpaper A-1, guarded Mesa selection and buffer-age redraw validation remain unverified. OPEN-5 and ADR-0020 still need a decision. [Measurements](#performance-results), [Phase 3 contract](../../ROADMAP.md#phase-3-measurement-contract) |
+| Phase 3, proof of performance | Hold | Relative PSS medians meet the proposed ratio only with Mesa pinned: 46.8%, against 54.8% under the default order. Measured readiness is below 500 ms. Cold-start conditions, the strict settled-frame criterion, zero regressions against the ported parity checks, wallpaper A-1, guarded Mesa selection and buffer-age redraw validation remain unverified. OPEN-5 and ADR-0020 still need a decision. [Measurements](#performance-results), [Phase 3 contract](../../ROADMAP.md#phase-3-measurement-contract) |
 
 ## Changed files
 
@@ -187,11 +211,18 @@ The recorded rollback affects the workspace, editor settings and package transac
 
 ## Peer usage and cost
 
-The orchestration database records 17 Codex calls in write mode since 2026-12-04 23:20, totaling 146 minutes of wall time. Ten reached the 600 s timeout and received continuation calls. One call reached the Codex plan's usage limit. Completed calls recorded 8,879,596 input tokens (8,352,128 cached and 527,468 uncached) and 115,512 output tokens. Timed-out calls have no recorded token counts. The record supplies no monetary cost. Claude prepared briefs, integrated changes and ran private-socket validation outside the restricted peer environment. [Peer ledger and task IDs](evidence/task-02/ORCHESTRATION.md#peer-usage-ai-peer-usage-database)
+The orchestration database records 17 Codex calls in write mode since 2026-12-04 23:20, totaling 146 minutes of wall time. Ten reached the 600 s timeout and received continuation calls. One call reached the Codex plan's usage limit. Completed calls recorded 8,879,596 input tokens (8,352,128 cached and 527,468 uncached) and 115,512 output tokens. Timed-out calls have no recorded token counts. The record supplies no monetary cost. Claude prepared briefs, integrated changes and ran private-socket validation outside the restricted peer environment.
+
+**Final audit.**
+
+- Codex part 2A, a read-only independent audit at `d2c5c44`, took 319.8 s and used 2,950,851 input tokens (208,195 uncached) and 13,630 output tokens.
+- Codex part 2B stopped at the plan's usage limit after 133.4 s. Its partial changes were completed and verified by Claude. The usage limit leaves no token record.
+- Claude ran the verified matrices, the Massif heap profiles and the full test matrix. [Audit §8](evidence/task-02/AUDIT.md#8-peer-usage-and-validation) [Peer ledger and task IDs](evidence/task-02/ORCHESTRATION.md#peer-usage-ai-peer-usage-database)
 
 ## Next steps requiring user decisions
 
 1. **OPEN-5.** Choose the Phase 3 memory gate. Continue reporting RSS against its current budgets. Decide whether PSS and USS govern acceptance, with the relative and absolute thresholds stated explicitly. [ADR-0013](../adr/0013-memory-metrics.md)
 2. **ADR-0006.** Confirm the interim SVG default and authorize the peak-PSS, mixed-workload cancellation and dependency evidence needed for a final choice. [SVG spike](#svg-spike-and-adr-0006)
 3. **ADR-0020.** Decide whether to reopen a Lite CPU raster prototype if RSS remains gating or the applicable Lite PSS target is missed. [ADR-0020](../adr/0020-cpu-raster-backend.md)
-4. **Task 3.** Review the holds and authorize the next bounded scope, including Studio/gallery if desired. Full migration still requires the separate Phase 3 go/no-go. [Phase gates](../../ROADMAP.md#phase-gates)
+4. **GLVND test-harness exception.** Accept it as written in ADR-0016, or ask for another approach. AGENTS.md is unchanged until you decide. [ADR-0016](../adr/0016-gpu-selection.md#test-harness-exception-pending-owner-acceptance-2026-12-05)
+5. **Task 3.** The audit's verdict is **CONDITIONAL GO** for a Task 3 scoped to Phase 2 closure and Phase 3 preparation, and **NO-GO** for Phase 3 exit, services or migration. Review the blockers and authorize the next bounded scope, including Studio/gallery if you want it. Full migration still requires the separate Phase 3 go/no-go. [Audit](evidence/task-02/AUDIT.md#recommendation), [Phase gates](../../ROADMAP.md#phase-gates)

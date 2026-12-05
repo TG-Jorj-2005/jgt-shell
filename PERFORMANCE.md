@@ -100,7 +100,21 @@ Timings are single runs, not a controlled benchmark:
 
 ## Task 2 measurements
 
-**MEASURED** Twenty valid release-prototype and QML subset runs, five per target and target EGL setting, used the same private headless Sway/Intel GPU setup, deterministic fake niri fixture, 10 s warmup, 60 s idle and 20 workspace switches per run. Native median idle RSS/PSS/USS was 116.94/49.11/29.28 MiB with system EGL order and 76.80/31.03/22.11 MiB with Mesa pinned by the harness. All variants exceeded the 45 and 60 MiB RSS budgets and stayed within 0.1% idle CPU. The Phase 3 memory gate is still OPEN-5. [JGT system](docs/reports/evidence/task-02/bench/jgt-system/summary.md), [JGT Mesa](docs/reports/evidence/task-02/bench/jgt-mesa/summary.md), [QML system](docs/reports/evidence/task-02/bench/qml-system/summary.md), [QML Mesa](docs/reports/evidence/task-02/bench/qml-mesa/summary.md)
+**MEASURED, VERIFIED BUILD at `6a2127d`.** Twenty valid runs: five per target and per target EGL setting. All used the same private headless Sway on the Intel GPU, the deterministic fake niri fixture, 10 s warmup, 60 s idle and 20 workspace switches per run. `benchmarks/run_all.sh` built Release from a clean tree and verified the binary's revision and hash before every run.
+
+Native median idle memory, in MiB:
+
+| Target EGL setting | RSS | PSS | USS | Anonymous PSS |
+|---|---:|---:|---:|---:|
+| System order | 118.9 | 43.9 | 29.8 | 27.8 |
+| Mesa pinned by the harness | 78.8 | 30.4 | 22.9 | 21.0 |
+
+- Native PSS was 54.8% of the QML subset under the system order and 46.8% with Mesa pinned.
+- Every run missed the Lite and Balanced RSS budgets.
+- Absolute PSS and USS move by about 30 MiB with the host's page-cache state. The verified `d2c5c44` matrix, taken in a session 16 h old, measured system-order PSS/USS of 72.6/63.3 MiB.
+- The `574741d` archive is unverified.
+
+[Final audit](docs/reports/evidence/task-02/AUDIT.md)
 
 The report records the spawn-to-readiness timing boundaries, frame instrumentation, the aborted nested-niri attempt, the hotplug resource probe, and limits on applying subset results to the full QML shell or the Phase 3 gate. [Task 2 report](docs/reports/TASK-02.md)
 

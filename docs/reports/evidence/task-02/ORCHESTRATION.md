@@ -76,3 +76,26 @@ Recorded by Claude (orchestrator). Times are local, from 2026-12-04 to 2026-12-0
 - `~/.vscode/settings.json` gained `files.watcherExclude` entries for `Projects/jgt-shell/build/**` and `Projects/jgt-shell/.dev/**`. The backup is `~/.vscode/settings.json.bak-2026-12-04-jgt`.
 - The repository's local git identity was copied from the QML repository's local config, because no global git identity exists.
 - No system services, drivers, PAM settings, power policy or lock settings were changed. The QML shell and its config were only read: `NiriService.qml` was inspected to match the transport.
+
+## Final audit (2026-12-05, after the report draft)
+
+- **Codex part 2A** (task e393097e). Read-only independent audit of the implementation and benchmark method at `d2c5c44`: 319.8 s, 2,950,851 input tokens (208,195 uncached), 13,630 output tokens, 55 steps. Verdict: NO-GO for Phase 3 entry. Saved as `AUDIT-PART-2A.md`.
+- **Verified matrix at `d2c5c44`.** Claude ran it with `benchmarks/run_all.sh`. All 20 runs were valid, and the results are kept in `bench-audit/`. The matrix showed that the `574741d` numbers are not reproducible from host-independent factors; see AUDIT.md §3.2.
+- **Codex part 2B, step 1.** Write mode. It reached the Codex plan's usage limit after 133.4 s, and the reset time given was 15:06. Its partial changes (the wallpaper ledger and the `-Wshadow` renames) were reviewed and kept. Claude completed the remaining fixes in `6a2127d`.
+- **Claude's checks.**
+  - **Heap profile.** Two Valgrind Massif profiles of the release binary (SHA-256 prefix `24b726d8`), in a private headless Sway on the boot-VGA node, with 0 ms of dGPU activity. The first attempt stalled for 50 s in `ld.so`, because Valgrind queried debuginfod for every library. The reruns used `env -u DEBUGINFOD_URLS`.
+  - **Host check.** A read-only check of which host processes map the NVIDIA EGL libraries, and how much of them is still resident.
+  - **Mutation check.** The new ledger assertions were confirmed to fail with the reservation disabled.
+- **Interrupted benchmark.** The first matrix at `6a2127d` stopped during its second run, when the previous Claude session ended. It is kept outside the repository and not used. The matrix was rerun detached with `setsid`.
+
+### Final test status at `6a2127d` (Claude's runs)
+
+| Run | Result |
+|---|---|
+| debug (GCC 16) | 110/110, 0 warnings in the incremental rebuild of the changed files |
+| debug-clang (Clang 23) | 110/110, 0 warnings |
+| asan-ubsan (with `ASAN_OPTIONS=detect_leaks=1` and the shell E2E variant) | 107/107 |
+| tsan | 105/105, with the same documented exclusion |
+| release (`run_all.sh`, fresh, clean-first) | Built. 14 GCC `-Wmaybe-uninitialized` warnings, all in `tests/unit/` inside libstdc++ `std::move_only_function` moves at `-O2`. Product code has 0 warnings. |
+
+In both sanitizer builds, the LunaSVG branch of one SVG unit test reports "skipped", because those builds compile only librsvg.
