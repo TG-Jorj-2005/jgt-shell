@@ -28,8 +28,10 @@ def main():
         member = f"{area}_{number:03}"
         members.append(f"    {member},")
         title = json.dumps(entry["title"], ensure_ascii=False)
+        impact = json.dumps(entry["impact"], ensure_ascii=False)
         entries.append(
-            f'    {{ErrorCode::{member}, "{identifier}", Severity::{severity[entry["severity"]]}, {title}}},'
+            f'    {{ErrorCode::{member}, "{identifier}", Severity::{severity[entry["severity"]]},'
+            f' {title}, {impact}}},'
         )
     if not members or len(members) >= 65535:
         raise ValueError("Error catalogue size does not fit the generated enum")
@@ -58,6 +60,7 @@ struct ErrorInfo {{
     std::string_view id;
     Severity severity;
     std::string_view title;
+    std::string_view impact;
 }};
 
 inline constexpr std::array<ErrorInfo, {len(entries)}> errorCatalogue{{{{

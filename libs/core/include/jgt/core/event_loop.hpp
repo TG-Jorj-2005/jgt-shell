@@ -16,7 +16,7 @@ namespace jgt::core {
 using BorrowedFd = int;
 
 enum class ReadyMask : std::uint8_t {
-    None = 0, Read = 1, Write = 2, Error = 4, Hangup = 8, PeerClosed = 16
+    None = 0, Read = 1, Write = 2, Error = 4, Hangup = 8, PeerClosed = 16, Priority = 32
 };
 
 constexpr ReadyMask operator|(ReadyMask left, ReadyMask right) noexcept {

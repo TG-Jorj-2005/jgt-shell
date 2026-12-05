@@ -541,6 +541,45 @@
       "action": "Close heavy surfaces, or use a higher profile if the machine allows.",
       "recovery": "Queue interactive work in its reserved slots; drop optional work.",
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-CORE-004",
+      "area": "CORE",
+      "number": 4,
+      "severity": "error",
+      "subsystem": "Module registry",
+      "title": "Module dependency cycle",
+      "impact": "The module graph cannot be activated.",
+      "causes": "Registered dependencies form a cycle.",
+      "action": "Remove the cycle in the module descriptors.",
+      "recovery": "Reject the graph before calling lifecycle methods.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-CORE-005",
+      "area": "CORE",
+      "number": 5,
+      "severity": "error",
+      "subsystem": "Module registry",
+      "title": "Required module dependency missing",
+      "impact": "The module graph cannot be activated.",
+      "causes": "A required dependency ID has no registered module.",
+      "action": "Register the required module or correct the dependency ID.",
+      "recovery": "Reject the graph before calling lifecycle methods.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-CORE-006",
+      "area": "CORE",
+      "number": 6,
+      "severity": "error",
+      "subsystem": "Module registry",
+      "title": "Module registration rejected",
+      "impact": "The rejected module is absent from the graph.",
+      "causes": "A descriptor is invalid, an ID is duplicated, or registration is closed.",
+      "action": "Check the descriptor and register all modules before activation.",
+      "recovery": "Preserve the existing registrations.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
     }
   ]
 }

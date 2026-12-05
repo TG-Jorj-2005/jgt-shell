@@ -1,0 +1,5 @@
+add_library(jgt_extensions STATIC src/widget_registry.cpp)
+target_include_directories(jgt_extensions PUBLIC include)
+target_link_libraries(jgt_extensions PUBLIC jgt_core)
+jgt_set_warnings(jgt_extensions)
+jgt_enable_sanitizers(jgt_extensions)

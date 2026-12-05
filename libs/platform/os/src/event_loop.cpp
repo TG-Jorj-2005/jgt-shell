@@ -59,6 +59,9 @@ std::uint32_t epollInterest(ReadyMask mask) noexcept {
     if (core::hasReady(mask, ReadyMask::PeerClosed)) {
         events |= EPOLLRDHUP;
     }
+    if (core::hasReady(mask, ReadyMask::Priority)) {
+        events |= EPOLLPRI;
+    }
     return events;
 }
 
@@ -78,6 +81,9 @@ ReadyMask readyFrom(std::uint32_t events) noexcept {
     }
     if ((events & EPOLLRDHUP) != 0) {
         mask = mask | ReadyMask::PeerClosed;
+    }
+    if ((events & EPOLLPRI) != 0) {
+        mask = mask | ReadyMask::Priority;
     }
     return mask;
 }

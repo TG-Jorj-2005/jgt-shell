@@ -7,10 +7,15 @@ pkg_check_modules(JGT_TEST_WEBP REQUIRED IMPORTED_TARGET libwebp)
 
 add_executable(jgt_unit_tests
     core/error_catalogue.cpp
+    core/module.cpp
+    core/resource_policy.cpp
+    core/subscription_hub.cpp
     core/token_bucket.cpp
     diagnostics/logger.cpp
+    extensions/widgets.cpp
     os/atomic_file.cpp
     os/event_loop.cpp
+    os/memory_pressure.cpp
     os/worker_pool.cpp
     os/xdg.cpp
     config/config.cpp
@@ -28,7 +33,7 @@ add_executable(jgt_unit_tests
 )
 target_link_libraries(jgt_unit_tests PRIVATE
     jgt_core jgt_diagnostics jgt_platform_os jgt_config jgt_theme jgt_ipc jgt_platform_wayland
-    jgt_render_gles jgt_engine jgt_desktop Catch2::Catch2WithMain Fontconfig::Fontconfig
+    jgt_render_gles jgt_engine jgt_desktop jgt_extensions Catch2::Catch2WithMain Fontconfig::Fontconfig
     PNG::PNG JPEG::JPEG PkgConfig::JGT_TEST_WEBP jgt_shell_egl_vendor
 )
 target_include_directories(jgt_unit_tests PRIVATE

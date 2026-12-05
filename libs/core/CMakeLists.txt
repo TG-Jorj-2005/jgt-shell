@@ -8,7 +8,7 @@ add_custom_command(
     VERBATIM
 )
 
-add_library(jgt_core STATIC src/time.cpp)
+add_library(jgt_core STATIC src/module.cpp src/resource_policy.cpp src/time.cpp)
 target_sources(jgt_core PUBLIC
     FILE_SET generated_headers TYPE HEADERS
     BASE_DIRS "${CMAKE_CURRENT_BINARY_DIR}/generated"

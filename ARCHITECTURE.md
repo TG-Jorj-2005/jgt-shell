@@ -17,6 +17,26 @@ The specification precedence is `source-03.md` → `source-02.md` → `source-01
 - The shell's local IPC registers `status` and `quit` in addition to version negotiation. `status` reports lifecycle, niri link and per-output data. `quit` is the allowlisted empty-parameter action. Subscriptions, preview leases and the broader action policy are still sketches. [Shell registration](apps/shell/shell.cpp), [IPC server API](libs/ipc/include/jgt/ipc/ipc.hpp)
 - The Wayland bridge currently exposes no dmabuf main-device feedback or output transform mapping. The shell reports `JGT-GPU-006` for `graphics.eglVendor = mesa` and continues with the system EGL vendor order. The benchmark's Mesa pin is applied by its harness. The GLES renderer repaints whole surfaces. `render.partialRedraw` defaults off and can only supply a swap-damage hint today. The CPU raster backend is deferred. [Wayland notes](docs/tasks/P3-NOTES.md), [Shell graphics handling](apps/shell/shell.cpp), [ADR-0020](docs/adr/0020-cpu-raster-backend.md)
 
+## Implementation status (Task 3, in progress)
+
+Package T1, the module framework, is implemented and tested. [Task 3 plan](docs/tasks/TASK-03-PLAN.md)
+
+- **`jgt_core` lifecycle.** `Module`, `ModuleDescriptor`, `HealthReport` and `ModuleRegistry` are in `module.hpp`.
+  - The registry runs on the main thread. It sorts the graph topologically in a stable, ID-ordered sequence, deactivates in reverse, and rejects cycles (`JGT-CORE-004`), missing required dependencies (`JGT-CORE-005`) and invalid registrations (`JGT-CORE-006`) before any lifecycle call.
+  - A missing required capability, or a required dependency that is not usable, makes a module Unavailable, not Failed. Optional capabilities are never errors.
+  - A Failed module gets at most `RestartPolicy::maxAttempts` restarts. Each waits `min(backoff·2ⁿ, maxBackoff)` on the injected clock. After that the module stays Failed until a new activation campaign.
+  - `nextDeadline()` and `setChangeHandler()` tell the host when to call `update()`.
+  - `snapshot()` reports descriptor, health and resource ownership (bytes, fds, threads and subscriptions) for status and Doctor.
+  - `diagnostics::toHealthState` maps the core lifecycle state, so core does not depend on diagnostics.
+- **`SubscriptionHub<Topic, Value>`.** Shares one reference-counted upstream per topic. It starts the upstream on the first subscriber and stops it after the last, optionally after a linger timer on the core `EventLoop`.
+- **`ResourcePolicy`.** Implements the profile table and Auto selection below.
+  - Pressure hysteresis follows the spec. A PSI trigger enters Reduce at once; the policy leaves Reduce after 120 s of `avg10` below 2%. The MemAvailable fallback enters below 10% and exits above 15%.
+  - Consumers registered per `ShedStage` are notified in shed order.
+  - Facts arrive as a plain `PolicyFacts` value; the `CapabilityManager` aggregation is not built yet. Energy mode is an input, and Eco limits are not applied yet.
+- **`jgt_platform_os` memory pressure.** `MemoryPressureMonitor` arms the PSI trigger `some 150000 2000000` through the loop's `Priority` (`EPOLLPRI`) interest. It samples `avg10` at 1 Hz only while in Reduce. On `EACCES`, `ENOENT` or `EINVAL` it falls back to 10 s MemAvailable sampling. The parsers take string views and are tested on fixtures.
+- **`jgt_extensions` (new target, `extensions/`).** Provides `WidgetDescriptor` and `WidgetRegistry`. The registry refuses a widget with a typed reason (unknown widget, unavailable service or capability, or factory failure) before invoking its factory. The `LauncherProvider` interface carries bounded, cancellable, deadline-scoped queries. Providers arrive in T7.
+- The shell does not instantiate these yet. Integration happens when service and desktop modules are added in T3 to T6.
+
 ## 1. Layers and dependency rules
 
 | Layer | Responsibility | Forbidden dependencies |

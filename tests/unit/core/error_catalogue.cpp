@@ -8,6 +8,7 @@ TEST_CASE("Error catalogue round-trips every stable ID", "[unit]") {
     for (const auto& entry : jgt::errorCatalogue) {
         CHECK(ids.insert(entry.id).second);
         CHECK_FALSE(entry.title.empty());
+        CHECK_FALSE(entry.impact.empty());
         CHECK(jgt::errorCodeFromId(entry.id) == entry.code);
         CHECK(jgt::errorInfo(entry.code) == &entry);
     }
