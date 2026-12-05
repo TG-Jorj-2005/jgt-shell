@@ -1,7 +1,7 @@
 # ADR-0020 CPU raster backend for Lite
 
-**Status** Proposed — deferred; revisit at the Phase 3 gate  
-**Date** 2026-12-04
+**Status** Deferred by owner decision on 2026-12-05  
+**Date** 2026-12-04, deferral confirmed 2026-12-05
 
 ## Context
 
@@ -26,10 +26,10 @@ The spec says "Implement OpenGL ES first" and "Do not implement Vulkan or a seco
 
 - Do not implement a CPU raster backend now. GLES remains the only backend ([ADR-0004](0004-renderer.md)).
 - Keep the scene graph, widgets and `RenderBackend` interface free of GL types, so a CPU backend stays a contained addition.
-- The measurements above count as "demonstrated need" only if the user keeps the RSS budgets as the gating metric (OPEN-5, [ADR-0013](0013-memory-metrics.md)).
-- Revisit at the Phase 3 gate if either holds:
-  - the user keeps RSS gating;
-  - the native subset misses the Lite PSS target.
+- OPEN-5 is resolved without RSS gating ([ADR-0013](0013-memory-metrics.md)). The RSS measurements above therefore do not count as "demonstrated need".
+- Reopen only if either holds:
+  - RSS gating is reinstated;
+  - the product configuration misses the absolute private-memory clause of the ADR-0013 gate.
 - If adopted, the CPU backend serves the Lite profile only:
   - it renders into `wl_shm` buffers with damage-limited updates;
   - it relies on compositor blur;

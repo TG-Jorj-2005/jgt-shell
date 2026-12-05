@@ -1,7 +1,7 @@
 # ADR-0013 Memory metrics
 
-**Status** Proposed  
-**Date** 2026-12-04
+**Status** Accepted; OPEN-5 resolved on 2026-12-05 (option C, as Codex confirmed it with changes)  
+**Date** 2026-12-04, gate recorded 2026-12-05
 
 ## Context
 
@@ -27,7 +27,25 @@ These samples have different functionality and scope.
 - Measure the floor with the same driver, device, GLVND configuration and build type as the feature benchmarks.
 - Proposed additional PSS targets reuse the spec's numbers: idle/interactive Lite 45/80, Balanced 60/100 and Ultra 80/150 MiB.
 - Propose idle/interactive USS goals in MiB of Lite 30/50, Balanced 40/70 and Ultra 60/110.
-- Which metric gates Phase 3 is the user's decision (OPEN-5). Recommendation: gate on PSS and USS, keep RSS visible, and revisit [ADR-0020](0020-cpu-raster-backend.md) if the Lite PSS target is missed.
+- **Phase 3 memory gate (OPEN-5, decided 2026-12-05).** The owner adopted option C of the Task 2 audit, on condition that Codex independently confirmed it. The read-only review (Task 3 package G0) confirmed it with one change: the relative clause uses anonymous PSS instead of total PSS. Across three verified matrices on the same host, total PSS moved by 8.4 percentage points with file-backed page sharing. Anonymous PSS stayed within 0.2 points.
+
+  Both clauses must hold for the Lite subset's process tree:
+  1. **Relative.** The median JGT `Pss_Anon` is at most **50%** of the median `Pss_Anon` of the equivalent QML subset.
+     - Compare like-for-like pairs only: system vendor order against system order, and Mesa-selected against Mesa-selected. Each pair uses identical compositor settings.
+     - A Mesa pair qualifies the product only when JGT selected Mesa through its own guarded configuration ([ADR-0016](0016-gpu-selection.md)). A harness injection does not qualify.
+  2. **Absolute.** The median JGT private memory, excluding clean regular-file pages, is at most **30 MiB**: the sum of `Private_Dirty` over all mappings plus `Private_Clean` outside regular-file mappings, counting anonymous, shmem and memfd mappings once each.
+
+  **Sampling.**
+  - Six valid launches per target and policy, in three `JGT–QML–QML–JGT` blocks within one isolated session.
+  - After 10 s of settling, sample at 0, 30 and 60 s of idle and reduce each run to its median.
+  - Runs with device-wide dGPU activity are rerun.
+- Always report the following, and none of them gates:
+  - RSS against every idle and interactive budget, with misses shown;
+  - total PSS and USS;
+  - clean file-backed private memory and shmem PSS;
+  - DRM residency;
+  - the paired shell-plus-niri wallpaper delta against a compositor-only baseline.
+- Revisit [ADR-0020](0020-cpu-raster-backend.md) if RSS gating returns, or if the absolute clause is missed in the product configuration.
 - Read GPU memory from DRM fdinfo where observable. Report unavailable counters explicitly and keep GPU and CPU metrics separate.
 
 ## Alternatives considered

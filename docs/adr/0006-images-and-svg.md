@@ -1,7 +1,7 @@
 # ADR-0006 Images and SVG
 
-**Status** Proposed  
-**Date** 2026-12-04
+**Status** Accepted, librsvg selected by owner decision on 2026-12-05  
+**Date** 2026-12-04, decision recorded 2026-12-05
 
 ## Context
 
@@ -22,7 +22,18 @@ Evidence: `peer-codex-qml-audit.md`, `fedora45-dev-packages.txt`, `arch-packages
   - Candidate A, librsvg (LGPL-2.1-or-later, linked dynamically): distro-packaged on Fedora and Arch, memory-safe parser (Rust), installed here (2.63.4). Its cairo, Pango and GLib dependencies are already in the text stack.
   - Candidate B, LunaSVG + PlutoVG (MIT): Fedora packages 3.5.0 and 1.3.3. They are not in Arch's official repositories, so they would be vendored and pinned under `third_party/` there.
 - Record exact source revisions, licence files and SHA-256 digests. Audit the selected revisions and all notices before shipping.
-- OPEN. Phase 2 determines the viable SVG subset, dependency revision and cost. Phase 9 can evaluate an optional sandboxed decoder.
+- **Decision (2026-12-05).** The owner selected **librsvg** as the SVG backend.
+  - It is distro-packaged on both target distributions, its parser is memory-safe, and the tie rule above prefers it.
+  - The Task 2 spike measured LunaSVG + PlutoVG at a smaller isolated PSS delta and faster per icon. In the shell at idle, the SVG cost was 0.7–1.0 MiB PSS, and Massif showed no librsvg heap.
+  - The owner judged that difference too small to justify a dependency change on isolated microbenchmarks.
+- LunaSVG remains a build-time alternative behind `SvgRasterizer` (`JGT_SVG_LUNA`, off by default), for a future evaluation.
+- **Evidence exception.** Three measurements from the spike plan are deferred to the first package that imports third-party SVG (tray, notification and application icons):
+  - peak PSS through the real worker path, under a mixed import workload;
+  - fidelity against an independent reference corpus;
+  - cancellation latency.
+
+  They are recorded as follow-up checks, not as Phase 2 gate criteria.
+- Phase 9 can evaluate an optional sandboxed decoder.
 
 ## Alternatives considered
 
