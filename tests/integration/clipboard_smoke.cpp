@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <thread>
 #include <sys/wait.h>
 
 #include <jgt/clipboard/history.hpp>
@@ -51,7 +52,8 @@ int main(int argc, char** argv) {
                                                std::string("WAYLAND_DISPLAY=") + socket};
     std::unique_ptr<os::Process> source, secret, sink;
     core::Subscription activeRead;
-    enum class Step { Starting, NormalOffer, SecretOffer, OurOffer, Paste };
+    std::vector<core::Subscription> verificationReads;
+    enum class Step { Starting, NormalOffer, VerifyingReads, SecretOffer, OurOffer, Paste };
     auto step = Step::Starting;
     int status = 1;
     auto stop = [&](const char* reason, int code = 1) {
@@ -73,6 +75,13 @@ int main(int argc, char** argv) {
             return;
         }
         process = std::move(*started);
+    };
+    unsigned verifiedReads = 0;
+    auto verifyRead = [&] {
+        if (++verifiedReads == 3) {
+            step = Step::SecretOffer;
+            copy({argv[1], "--foreground", "--sensitive", "--type", text, "secret-fixture"}, secret);
+        }
     };
 
     auto start = (*display)->capabilities().subscribe([&](const auto& caps) {
@@ -97,6 +106,7 @@ int main(int argc, char** argv) {
             return;
         }
         if (step == Step::NormalOffer && !plan->checkHint) {
+            step = Step::VerifyingReads;
             auto reading = port.read(plan->generation, std::string(plan->mime), plan->maxBytes,
                 core::deadlineAfter(2s), [&, selected = selection.value](Result<std::string> bytes) {
                     if (!bytes || *bytes != copied ||
@@ -104,14 +114,33 @@ int main(int argc, char** argv) {
                         stop("Could not capture the fixture text");
                         return;
                     }
-                    step = Step::SecretOffer;
-                    copy({argv[1], "--foreground", "--sensitive", "--type", text, "secret-fixture"}, secret);
+                    verifyRead();
                 });
-            if (!reading) {
-                stop("Could not start the clipboard read");
+            auto small = port.read(plan->generation, std::string(plan->mime), 3, core::deadlineAfter(2s),
+                [&](Result<std::string> bytes) {
+                    if (bytes || bytes.error().message != "Clipboard data exceeds the read limit") {
+                        stop("A bounded clipboard read accepted oversized data");
+                        return;
+                    }
+                    verifyRead();
+                });
+            auto late = port.read(plan->generation, std::string(plan->mime), plan->maxBytes,
+                core::deadlineAfter(30ms), [&](Result<std::string> bytes) {
+                    if (bytes || bytes.error().message != "Clipboard read timed out") {
+                        stop("The clipboard read accepted data after its deadline");
+                        return;
+                    }
+                    verifyRead();
+                });
+            if (!reading || !small || !late) {
+                stop("Could not start clipboard read verification");
                 return;
             }
-            activeRead = std::move(*reading);
+            verificationReads.push_back(std::move(*reading));
+            verificationReads.push_back(std::move(*small));
+            verificationReads.push_back(std::move(*late));
+            // Let the private source make the pipe readable before dispatch resumes.
+            std::this_thread::sleep_for(50ms);
         } else if (step == Step::SecretOffer && plan->checkHint) {
             auto reading = port.read(plan->generation, std::string(clipboard::passwordManagerHint),
                 clipboard::maxHintBytes, core::deadlineAfter(2s), [&, capture = *plan](Result<std::string> hint) {

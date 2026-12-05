@@ -181,6 +181,18 @@ TEST_CASE("The catalogue is capped at 256 entries and retains all built-ins", "[
     CHECK(catalogue.back().id == "user:1223");
 }
 
+TEST_CASE("Invalid theme files count toward the catalogue validation budget", "[unit][theme]") {
+    test::TempDirectory temp;
+    for (unsigned index = 1000; index < 1300; ++index) {
+        std::ofstream file(temp.path / (std::to_string(index) + ".json"));
+        file << "{invalid json";
+    }
+    writeTheme(temp.path, "sentinel", "builtin:jgt-dark");
+    ThemeEngine engine(temp.path);
+    CHECK(engine.catalogue().size() == 32);
+    CHECK(engine.resolve("user:sentinel").valid());
+}
+
 TEST_CASE("Rollback restores the last active snapshot and computes its diff", "[unit][theme]") {
     test::TempDirectory temp;
     ThemeEngine engine(temp.path);

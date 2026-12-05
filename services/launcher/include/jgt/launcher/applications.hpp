@@ -71,6 +71,7 @@ private:
     ApplicationLauncher& launcher_;
     core::MonotonicNow now_;
     ApplicationIndex index_;
+    std::uint64_t generation_ = 0;
 };
 
 } // namespace jgt::launcher

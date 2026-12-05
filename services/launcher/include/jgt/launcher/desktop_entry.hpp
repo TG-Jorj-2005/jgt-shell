@@ -42,6 +42,7 @@ struct DesktopEntry {
 
 // An empty result represents an entry filtered by type, visibility or TryExec.
 Result<std::optional<DesktopEntry>> parseDesktopEntry(
-    std::string_view text, const DesktopEntryEnvironment& environment);
+    std::string_view text, const DesktopEntryEnvironment& environment,
+    std::string_view location = {});
 
 } // namespace jgt::launcher

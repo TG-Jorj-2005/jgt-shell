@@ -212,17 +212,34 @@ Result<std::string> readArgument(std::string_view& text, bool quoted) {
     return arg;
 }
 
-Result<std::vector<std::string>> execValue(std::string_view raw) {
+struct ExecFields {
+    std::string_view name;
+    std::string_view icon;
+    std::string_view location;
+};
+
+std::size_t argvBytes(const std::vector<std::string>& argv) {
+    std::size_t bytes = 0;
+    for (const auto& argument : argv) {
+        bytes += argument.size() + 1;
+    }
+    return bytes;
+}
+
+Result<std::vector<std::string>> execValue(std::string_view raw, const ExecFields& fields) {
+    constexpr std::size_t maxExecBytes = 16 * 1024;
     auto decoded = stringValue(raw);
     if (!decoded) return std::unexpected(decoded.error());
 
     std::vector<std::string> argv;
+    std::size_t remaining = maxExecBytes;
     bool fileCodeSeen = false;
     for (auto text = trimLeft(*decoded); !text.empty(); text = trimLeft(text)) {
         const bool quoted = text.front() == '"';
         auto argument = readArgument(text, quoted);
         if (!argument) return std::unexpected(argument.error());
         std::string expanded;
+        bool retainEmpty = quoted;
         for (std::size_t pos = 0; pos < argument->size(); ++pos) {
             const auto ch = (*argument)[pos];
             if (ch != '%') {
@@ -244,9 +261,26 @@ Result<std::vector<std::string>> execValue(std::string_view raw) {
             }
             if (std::string_view("FUi").contains(code) && argument->size() != 2)
                 return invalid("Desktop Exec field code requires a standalone argument");
-            // Launcher actions have no file/URL payload. Metadata substitutions are omitted.
+            if (code == 'i' && !fields.icon.empty()) {
+                constexpr std::string_view option = "--icon";
+                const auto bytes = option.size() + fields.icon.size() + 2;
+                if (bytes > remaining) return invalid("Expanded desktop Exec exceeds its byte limit");
+                remaining -= bytes;
+                argv.emplace_back(option);
+                argv.emplace_back(fields.icon);
+            } else if (code == 'c' || code == 'k') {
+                const auto substitute = code == 'c' ? fields.name : fields.location;
+                if (expanded.size() >= remaining || substitute.size() >= remaining - expanded.size())
+                    return invalid("Expanded desktop Exec exceeds its byte limit");
+                expanded.append(substitute);
+                retainEmpty = true;
+            }
         }
-        if (!expanded.empty() || quoted) argv.push_back(std::move(expanded));
+        if (!expanded.empty() || retainEmpty) {
+            if (expanded.size() >= remaining) return invalid("Expanded desktop Exec exceeds its byte limit");
+            remaining -= expanded.size() + 1;
+            argv.push_back(std::move(expanded));
+        }
     }
     if (argv.empty() || argv.front().empty() || argv.front().contains('=') ||
         (argv.front().contains('/') && argv.front().front() != '/'))
@@ -254,16 +288,15 @@ Result<std::vector<std::string>> execValue(std::string_view raw) {
     return argv;
 }
 
-Result<std::string> iconValue(const Keys& keys) {
-    auto icon = stringValue(lookup(keys, "Icon").value_or(""));
-    if (!icon) return icon;
-    if (*icon == "." || *icon == ".." ||
-        std::ranges::any_of(*icon, [](char ch) {
+std::string displayIcon(std::string_view icon) {
+    if (icon == "." || icon == ".." ||
+        std::ranges::any_of(icon, [](char ch) {
             const auto byte = static_cast<unsigned char>(ch);
             return ch == '/' || ch == '\\' || byte < 0x20 || byte == 0x7F;
-        }))
-        icon->clear();
-    return icon;
+        })) {
+        return {};
+    }
+    return std::string(icon);
 }
 
 Result<bool> showInDesktop(const Keys& keys, const DesktopEntryEnvironment& environment) {
@@ -282,7 +315,8 @@ Result<bool> showInDesktop(const Keys& keys, const DesktopEntryEnvironment& envi
 }
 
 std::vector<DesktopAction> readActions(const Groups& groups, const std::vector<std::string>& ids,
-                                       const std::vector<std::string>& locales) {
+                                       const std::vector<std::string>& locales, const ExecFields& fields,
+                                       std::size_t remaining) {
     std::vector<DesktopAction> actions;
     constexpr std::size_t maxActions = 64;
     for (const auto& id : ids) {
@@ -293,17 +327,21 @@ std::vector<DesktopAction> readActions(const Groups& groups, const std::vector<s
         if (group == groups.end()) continue;
         const auto& keys = group->second;
         auto name = stringValue(localized(keys, "Name", locales).value_or(""));
-        auto icon = iconValue(keys);
-        auto argv = execValue(lookup(keys, "Exec").value_or(""));
+        auto icon = stringValue(lookup(keys, "Icon").value_or(""));
+        auto argv = execValue(lookup(keys, "Exec").value_or(""), fields);
         if (name && !name->empty() && icon && argv) {
-            actions.push_back({id, std::move(*name), std::move(*icon), std::move(*argv)});
+            const auto bytes = argvBytes(*argv);
+            if (bytes > remaining) continue;
+            remaining -= bytes;
+            actions.push_back({id, std::move(*name), displayIcon(*icon), std::move(*argv)});
         }
     }
     return actions;
 }
 
 Result<std::optional<DesktopEntry>> parseEntry(std::string_view text,
-                                               const DesktopEntryEnvironment& environment) {
+                                               const DesktopEntryEnvironment& environment,
+                                               std::string_view location) {
     auto groups = readGroups(text);
     if (!groups) return std::unexpected(groups.error());
     const auto& keys = groups->find(mainGroup)->second;
@@ -334,11 +372,12 @@ Result<std::optional<DesktopEntry>> parseEntry(std::string_view text,
     if (name->empty()) return invalid("Desktop entry has no name");
     auto genericName = stringValue(localized(keys, "GenericName", locales).value_or(""));
     if (!genericName) return std::unexpected(genericName.error());
-    auto icon = iconValue(keys);
+    auto icon = stringValue(lookup(keys, "Icon").value_or(""));
     if (!icon) return std::unexpected(icon.error());
     auto keywords = listValue(localized(keys, "Keywords", locales).value_or(""));
     if (!keywords) return std::unexpected(keywords.error());
-    auto argv = execValue(lookup(keys, "Exec").value_or(""));
+    const ExecFields fields{*name, *icon, location};
+    auto argv = execValue(lookup(keys, "Exec").value_or(""), fields);
     if (!argv) return std::unexpected(argv.error());
     auto workingDirectory = stringValue(lookup(keys, "Path").value_or(""));
     if (!workingDirectory) return std::unexpected(workingDirectory.error());
@@ -346,18 +385,23 @@ Result<std::optional<DesktopEntry>> parseEntry(std::string_view text,
     if (!terminal) return std::unexpected(terminal.error());
     auto actionIds = listValue(lookup(keys, "Actions").value_or(""));
     if (!actionIds) return std::unexpected(actionIds.error());
+    auto actions = readActions(*groups, *actionIds, locales, fields, maxDesktopFileBytes - argvBytes(*argv));
     return DesktopEntry{
-        std::move(*name), std::move(*genericName), std::move(*icon), std::move(*keywords),
-        readActions(*groups, *actionIds, locales), std::move(*argv), std::move(*workingDirectory), *terminal,
+        std::move(*name), std::move(*genericName), displayIcon(*icon), std::move(*keywords),
+        std::move(actions), std::move(*argv), std::move(*workingDirectory), *terminal,
     };
 }
 
 } // namespace
 
 Result<std::optional<DesktopEntry>> parseDesktopEntry(std::string_view text,
-                                                     const DesktopEntryEnvironment& environment) {
+                                                     const DesktopEntryEnvironment& environment,
+                                                     std::string_view location) {
     try {
-        return parseEntry(text, environment);
+        if (location.size() > maxDesktopValueBytes || !detail::validUtf8(location)) {
+            return invalid("Invalid desktop file location");
+        }
+        return parseEntry(text, environment, location);
     } catch (const std::bad_alloc&) {
         return fail(ErrorCode::CORE_003, "Desktop entry allocation failed");
     } catch (...) {

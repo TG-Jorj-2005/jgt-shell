@@ -219,13 +219,14 @@ Result<core::Subscription> Clipboard::read(std::uint64_t generation, std::string
     if (!watch) {
         return std::unexpected(watch.error());
     }
-    auto timer = connection.loop.at(std::min(deadline, now + transferTimeout), [this, id] {
+    const auto expires = std::min(deadline, now + transferTimeout);
+    auto timer = connection.loop.at(expires, [this, id] {
         finishRead(id, invalid("Clipboard read timed out"));
     });
     if (!timer) {
         return std::unexpected(timer.error());
     }
-    reads_.emplace(id, Read{std::move(input), {}, maxBytes, std::move(completion),
+    reads_.emplace(id, Read{std::move(input), {}, maxBytes, std::move(completion), expires,
                             std::move(*watch), std::move(*timer)});
     ext_data_control_offer_v1_receive(selectionOffer_->proxy.get(), mime.c_str(), output.get());
     if (auto flushed = connection.flush(); !flushed) {
@@ -244,9 +245,18 @@ void Clipboard::readable(std::uint64_t id) try {
     auto& read = found->second;
     std::array<char, 8192> block{};
     for (std::size_t consumed = 0; consumed < dispatchBytes;) {
-        const auto count = ::read(read.fd.get(), block.data(), block.size());
+        if (core::monoNow() >= read.deadline) {
+            finishRead(id, invalid("Clipboard read timed out"));
+            return;
+        }
+        const auto remaining = read.limit - read.bytes.size();
+        const auto count = ::read(read.fd.get(), block.data(), std::min(block.size(), remaining + 1));
         if (count == 0) {
-            finishRead(id, std::move(read.bytes));
+            if (core::monoNow() >= read.deadline) {
+                finishRead(id, invalid("Clipboard read timed out"));
+            } else {
+                finishRead(id, std::move(read.bytes));
+            }
             return;
         }
         if (count < 0) {
@@ -256,7 +266,7 @@ void Clipboard::readable(std::uint64_t id) try {
             return;
         }
         const auto size = static_cast<std::size_t>(count);
-        if (size > read.limit - read.bytes.size()) {
+        if (size > remaining) {
             finishRead(id, invalid("Clipboard data exceeds the read limit"));
             return;
         }
@@ -332,9 +342,10 @@ void Clipboard::send(const char* mime, int fd) {
     if (!watch) {
         return;
     }
-    auto timer = connection.loop.after(transferTimeout, [this, id] { writes_.erase(id); });
+    const auto deadline = core::deadlineAfter(transferTimeout);
+    auto timer = connection.loop.at(deadline, [this, id] { writes_.erase(id); });
     if (timer) {
-        writes_.emplace(id, Write{std::move(output), &entry->bytes, 0,
+        writes_.emplace(id, Write{std::move(output), &entry->bytes, 0, deadline,
                                   std::move(*watch), std::move(*timer)});
     }
 }
@@ -345,6 +356,10 @@ void Clipboard::writable(std::uint64_t id) {
         return;
     }
     auto& write = found->second;
+    if (core::monoNow() >= write.deadline) {
+        writes_.erase(found);
+        return;
+    }
     const auto count = writePipe(write.fd.get(), write.bytes->data() + write.offset,
                                  std::min(write.bytes->size() - write.offset, dispatchBytes));
     if (count > 0) {

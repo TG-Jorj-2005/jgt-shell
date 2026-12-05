@@ -66,7 +66,11 @@ LauncherResults queryApps(ApplicationsProvider& provider, std::string text,
 
 std::vector<std::string> ids(const LauncherResults& results) {
     std::vector<std::string> found;
-    for (const auto& entry : results.entries) found.push_back(entry.id);
+    for (const auto& entry : results.entries) {
+        const auto separator = entry.id.find(':');
+        REQUIRE(separator != std::string::npos);
+        found.push_back(entry.id.substr(separator + 1));
+    }
     return found;
 }
 
@@ -232,8 +236,8 @@ TEST_CASE("Applications honor byte and count budgets and stop during queries", "
     CHECK(ids(queryApps(provider, "room", 1)) == std::vector<std::string>{"large.desktop"});
     CHECK(ids(queryApps(provider, "room", 0)).empty());
     CHECK(ids(queryApps(provider, "room", 5, 0)).empty());
-    CHECK(ids(queryApps(provider, "room", 5, 13)).empty());
-    CHECK(ids(queryApps(provider, "room", 5, 14)) == std::vector<std::string>{"s.desktop"});
+    CHECK(ids(queryApps(provider, "room", 5, 15)).empty());
+    CHECK(ids(queryApps(provider, "room", 5, 16)) == std::vector<std::string>{"s.desktop"});
 
     std::optional<Result<LauncherResults>> received;
     auto complete = [&](auto result) { received = std::move(result); };
@@ -261,7 +265,7 @@ TEST_CASE("Applications honor byte and count budgets and stop during queries", "
     CHECK_FALSE(received);
 }
 
-TEST_CASE("Application activation resolves argv again after rescan and rejects stale IDs", "[unit][launcher]") {
+TEST_CASE("Application activation rejects old results even when a rescan retains the desktop ID", "[unit][launcher]") {
     TempDirectory temp;
     const auto file = temp.path / "data/applications/app.desktop";
     writeApp(file, "Before");
@@ -271,8 +275,8 @@ TEST_CASE("Application activation resolves argv again after rescan and rejects s
     RecordingLauncher port;
     ApplicationsProvider provider(port);
     provider.rescan(std::move(*snapshot));
-    const auto offered = ids(queryApps(provider, "Before"));
-    REQUIRE(offered == std::vector<std::string>{"app.desktop"});
+    const auto before = queryApps(provider, "Before");
+    REQUIRE(ids(before) == std::vector<std::string>{"app.desktop"});
 
     writeFile(file, "[Desktop Entry]\nType=Application\nName=After\nExec=other \"two words\"\n"
                     "Terminal=true\nPath=/fixture path\n");
@@ -283,7 +287,15 @@ TEST_CASE("Application activation resolves argv again after rescan and rejects s
     std::optional<Result<ActionReceipt>> receipt;
     const auto deadline = core::MonoTime::max();
     auto complete = [&](auto result) { receipt = std::move(result); };
-    REQUIRE(provider.activate(offered.front(), {deadline}, complete));
+    REQUIRE(provider.activate(before.entries.front().id, {deadline}, complete));
+    REQUIRE(receipt);
+    REQUIRE_FALSE(*receipt);
+    CHECK(receipt->error().code == ErrorCode::LAUNCHER_003);
+    CHECK(port.calls == 0);
+
+    const auto after = queryApps(provider, "After");
+    REQUIRE(ids(after) == std::vector<std::string>{"app.desktop"});
+    REQUIRE(provider.activate(after.entries.front().id, {deadline}, complete));
     REQUIRE(receipt);
     CHECK(*receipt == ActionReceipt::Accepted);
     REQUIRE(port.last);
@@ -293,7 +305,7 @@ TEST_CASE("Application activation resolves argv again after rescan and rejects s
     CHECK(port.receivedDeadline == deadline);
 
     port.error = Error{ErrorCode::EXT_001, "Fixture launch refused"};
-    REQUIRE(provider.activate(offered.front(), {deadline}, complete));
+    REQUIRE(provider.activate(after.entries.front().id, {deadline}, complete));
     REQUIRE(receipt);
     REQUIRE_FALSE(*receipt);
     CHECK(receipt->error().code == ErrorCode::EXT_001);
@@ -303,7 +315,7 @@ TEST_CASE("Application activation resolves argv again after rescan and rejects s
     snapshot = scanApplications(options);
     REQUIRE(snapshot);
     provider.rescan(std::move(*snapshot));
-    REQUIRE(provider.activate(offered.front(), {deadline}, complete));
+    REQUIRE(provider.activate(after.entries.front().id, {deadline}, complete));
     REQUIRE(receipt);
     REQUIRE_FALSE(*receipt);
     CHECK(receipt->error().code == ErrorCode::LAUNCHER_003);

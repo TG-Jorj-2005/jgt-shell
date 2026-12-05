@@ -115,19 +115,30 @@ TEST_CASE("Desktop entry filters types visibility and missing TryExec without la
     CHECK(lookedUp == std::vector<std::string>{"in-path", "/fixture/bin/tool", "missing"});
 }
 
-TEST_CASE("Desktop entry Exec yields literal argv and drops unsupported field substitutions", "[unit][launcher]") {
+TEST_CASE("Desktop entry Exec expands metadata into literal bounded argv", "[unit][launcher]") {
     const auto parsed = parseDesktopEntry(
         R"desktop([Desktop Entry]
 Type=Application
 Name=Example
 Icon=/untrusted/icon.svg
-Exec="/fixture/space bin" "he said \\"hi\\"" "C:\\\\Paths" "\\$HOME" "a;b" "" %F %i %c %k 100%% "20%%"
-)desktop", {});
+Name[ro]=Nume %i local
+Exec="/fixture/space bin" "he said \\"hi\\"" "C:\\\\Paths" "\\$HOME" "a;b" "" %F %i %c --desktop=%k 100%% "20%%"
+)desktop", {.locale = "ro_RO.UTF-8"}, "/fixture desktop/application.desktop");
     REQUIRE(parsed);
     REQUIRE(*parsed);
     CHECK((**parsed).icon.empty());
     CHECK((**parsed).argv == std::vector<std::string>{
-        "/fixture/space bin", "he said \"hi\"", "C:\\Paths", "$HOME", "a;b", "", "100%", "20%"});
+        "/fixture/space bin", "he said \"hi\"", "C:\\Paths", "$HOME", "a;b", "", "--icon",
+        "/untrusted/icon.svg", "Nume %i local", "--desktop=/fixture desktop/application.desktop", "100%", "20%"});
+
+    const auto absent = parseDesktopEntry("[Desktop Entry]\nType=Application\nName=Example\nExec=fixture %i %k\n", {});
+    REQUIRE(absent);
+    REQUIRE(*absent);
+    CHECK((**absent).argv == std::vector<std::string>{"fixture", ""});
+
+    const auto amplified = "[Desktop Entry]\nType=Application\nName=" + std::string(maxDesktopValueBytes, 'x') +
+        "\nExec=fixture %c%c%c%c%c\n";
+    REQUIRE_FALSE(parseDesktopEntry(amplified, {}));
 
     const auto withSingleFileCode = parseDesktopEntry(
         "[Desktop Entry]\r\nType=Application\r\nName=Example\r\nExec=fixture argument%f end\r\n", {});

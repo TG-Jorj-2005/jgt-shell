@@ -60,6 +60,7 @@ private:
         std::string bytes;
         std::size_t limit;
         Completion complete;
+        core::MonoTime deadline;
         core::WatchHandle watch;
         core::TimerHandle timer;
     };
@@ -67,6 +68,7 @@ private:
         os::UniqueFd fd;
         const std::string* bytes;
         std::size_t offset = 0;
+        core::MonoTime deadline;
         core::WatchHandle watch;
         core::TimerHandle timer;
     };

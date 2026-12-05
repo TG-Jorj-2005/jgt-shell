@@ -105,7 +105,7 @@ public:
                 if (!file) continue;
                 auto text = os::readFileBounded(file.get(), maxDesktopFileBytes);
                 if (!text) continue;
-                auto entry = parseDesktopEntry(*text, environment_);
+                auto entry = parseDesktopEntry(*text, environment_, childPath.native());
                 if (!entry && entry.error().code != ErrorCode::LAUNCHER_001)
                     return std::unexpected(entry.error());
                 if (entry && *entry) entries.push_back({std::move(id), std::move(**entry)});
@@ -252,6 +252,7 @@ ApplicationsProvider::ApplicationsProvider(ApplicationLauncher& launcher, core::
 
 void ApplicationsProvider::rescan(ApplicationIndex index) noexcept {
     index_ = std::move(index);
+    ++generation_;
 }
 
 Result<RequestHandle> ApplicationsProvider::query(LauncherQuery query, std::stop_token cancellation,
@@ -267,6 +268,7 @@ Result<RequestHandle> ApplicationsProvider::query(LauncherQuery query, std::stop
             return detail::deliver<LauncherResults>(completion, std::move(results));
 
         const auto needle = foldAscii(query.text);
+        const auto prefix = std::to_string(generation_) + ':';
         std::array<std::vector<const IndexedApplication*>, static_cast<std::size_t>(Rank::Exact) + 1> ranked;
         for (const auto& app : index_.entries()) {
             if (auto active = detail::checkDeadline(now_, query.deadline, cancellation); !active)
@@ -283,10 +285,11 @@ Result<RequestHandle> ApplicationsProvider::query(LauncherQuery query, std::stop
                 if (auto active = detail::checkDeadline(now_, query.deadline, cancellation); !active)
                     return detail::deliver<LauncherResults>(completion, std::unexpected(active.error()));
                 const auto& [id, entry] = *app;
-                const auto bytes = id.size() + entry.name.size() + entry.genericName.size() + entry.icon.size();
+                const auto bytes = prefix.size() + id.size() + entry.name.size() + entry.genericName.size() +
+                    entry.icon.size();
                 if (bytes > remaining) continue;
                 remaining -= bytes;
-                results.entries.push_back({id, entry.name, entry.genericName, entry.icon});
+                results.entries.push_back({prefix + id, entry.name, entry.genericName, entry.icon});
                 if (results.entries.size() == query.maxResults || remaining == 0) break;
             }
         }
@@ -304,11 +307,14 @@ Result<RequestHandle> ApplicationsProvider::activate(LauncherResultId result, Ac
     if (!completion) return fail(ErrorCode::EXT_001, "Applications completion is required");
     if (auto active = detail::checkDeadline(now_, context.deadline); !active)
         return std::unexpected(active.error());
-    const auto* app = index_.find(result);
-    if (!app)
-        return detail::deliver<ActionReceipt>(completion, fail(ErrorCode::LAUNCHER_003, "Application is no longer indexed"));
-
     try {
+        const auto prefix = std::to_string(generation_) + ':';
+        const auto* app = result.starts_with(prefix)
+            ? index_.find(std::string_view(result).substr(prefix.size())) : nullptr;
+        if (!app) {
+            return detail::deliver<ActionReceipt>(completion,
+                fail(ErrorCode::LAUNCHER_003, "Application result is stale"));
+        }
         ApplicationLaunch request{app->entry.argv, app->entry.workingDirectory, app->entry.terminal};
         if (auto active = detail::checkDeadline(now_, context.deadline); !active)
             return detail::deliver<ActionReceipt>(completion, std::unexpected(active.error()));

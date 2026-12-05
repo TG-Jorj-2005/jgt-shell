@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <fcntl.h>
+#include <ranges>
 #include <set>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -21,6 +22,8 @@ constexpr auto contrastCode = ErrorCode::THEME_002;
 constexpr std::size_t maxBytes = 256 * 1024;
 
 constexpr std::size_t maxCatalogueSize = 256;
+constexpr std::size_t maxCatalogueScan = 512;
+constexpr std::size_t maxCatalogueChecks = 256;
 
 std::optional<Json> builtin(std::string_view id) {
     const auto documents = detail::builtinDocuments();
@@ -443,23 +446,28 @@ std::vector<ThemeInfo> ThemeEngine::catalogue() const {
     }
 
     std::error_code error;
+    std::vector<std::string> candidates;
+    std::size_t visited = 0;
     for (auto it = std::filesystem::directory_iterator(directory_, error);
-         !error && it != std::filesystem::directory_iterator{}; it.increment(error)) {
+         !error && it != std::filesystem::directory_iterator{} && visited < maxCatalogueScan;
+         it.increment(error), ++visited) {
         const auto filename = it->path().filename().string();
         if (!filename.ends_with(".json") || filename.size() > 80) {
             continue;
         }
-        const auto id = "user:" + filename.substr(0, filename.size() - 5);
-        if (!validId(id) || (entries.size() == maxCatalogueSize && id >= entries.back().id)) {
-            continue;
+        auto id = "user:" + filename.substr(0, filename.size() - 5);
+        if (validId(id)) {
+            candidates.push_back(std::move(id));
+        }
+    }
+    std::ranges::sort(candidates);
+    for (const auto& id : candidates | std::views::take(maxCatalogueChecks)) {
+        if (entries.size() == maxCatalogueSize) {
+            break;
         }
         ThemeInfo info;
         if (resolveTheme(directory_, id, &info).valid()) {
-            if (entries.size() == maxCatalogueSize) {
-                entries.pop_back();
-            }
-            const auto position = std::ranges::lower_bound(entries, id, {}, &ThemeInfo::id);
-            entries.insert(position, std::move(info));
+            entries.push_back(std::move(info));
         }
     }
     return entries;
