@@ -1,0 +1,425 @@
+"""Exercise the shell over private Sway, Wayland, niri and shell IPC sockets."""
+
+import argparse
+from contextlib import ExitStack, closing, contextmanager
+from datetime import datetime
+import errno
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+
+from fake_niri import FakeNiri
+
+
+OUTPUT = "HEADLESS-1"
+EXPECTED_ACTIONS = [{"Action": {"FocusWorkspace": {"reference": {"Id": 2}}}}]
+
+
+class Skip(Exception):
+    pass
+
+
+def private_socket(kind, path):
+    try:
+        sock = socket.socket(socket.AF_UNIX, kind)
+        try:
+            sock.bind(str(path))
+        except OSError:
+            sock.close()
+            raise
+        return sock
+    except OSError as error:
+        if error.errno in (errno.EPERM, errno.EACCES, errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT):
+            raise Skip(f"cannot bind a private Unix socket: {error.strerror}") from error
+        raise
+
+
+def read_exact(sock, size, deadline):
+    data = bytearray()
+    while len(data) < size:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("socket read deadline exceeded")
+        sock.settimeout(remaining)
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise RuntimeError("unexpected end of socket reply")
+        data.extend(chunk)
+    return data
+
+
+def wayland_message(sender, opcode, payload=b""):
+    return struct.pack("=II", sender, ((8 + len(payload)) << 16) | opcode) + payload
+
+
+def enable_virtual_pointer(sock, path, timeout):
+    """Give Sway's empty headless seat the pointer capability for its IPC commands."""
+    sock.settimeout(timeout)
+    sock.connect(str(path))
+    registry, sync, manager, pointer = 2, 3, 4, 5
+    interface = b"zwlr_virtual_pointer_manager_v1\0"
+    sock.sendall(wayland_message(1, 1, struct.pack("=I", registry)) +  # wl_display.get_registry
+                 wayland_message(1, 0, struct.pack("=I", sync)))  # wl_display.sync
+    deadline = time.monotonic() + timeout
+    global_name = None
+    while True:
+        sender, header = struct.unpack("=II", read_exact(sock, 8, deadline))
+        size, opcode = header >> 16, header & 0xFFFF
+        assert size >= 8 and size % 4 == 0, f"invalid Wayland message size: {size}"
+        payload = read_exact(sock, size - 8, deadline)
+        if sender == 1 and opcode == 0:  # wl_display.error
+            raise RuntimeError(f"virtual pointer setup failed: {payload!r}")
+        if sender == sync:
+            break
+        if sender == registry and opcode == 0:  # wl_registry.global
+            name, length = struct.unpack_from("=II", payload)
+            if payload[8:8 + length] == interface:
+                global_name = name
+    assert global_name is not None, "Sway did not advertise the virtual pointer protocol"
+    padded_interface = interface + b"\0" * (-len(interface) % 4)
+    bind = struct.pack("=II", global_name, len(interface)) + padded_interface + struct.pack("=II", 1, manager)
+    sock.sendall(wayland_message(registry, 0, bind) +  # wl_registry.bind
+                 wayland_message(manager, 0, struct.pack("=II", 0, pointer)))  # create for the default seat
+
+
+def shell_status(runtime, timeout):
+    deadline = time.monotonic() + timeout
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(timeout)
+        peer.connect(str(runtime / "jgt-shell/ipc.sock"))
+        for request_id, method, params in ((1, "hello", {"min": 1, "max": 1}), (2, "status", {})):
+            data = json.dumps({"id": request_id, "method": method, "params": params}).encode()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("shell IPC deadline exceeded")
+            peer.settimeout(remaining)
+            peer.sendall(len(data).to_bytes(4, "little") + data)
+            size = int.from_bytes(read_exact(peer, 4, deadline), "little")
+            assert 0 < size <= 1024 * 1024, f"invalid shell IPC frame length: {size}"
+            reply = json.loads(read_exact(peer, size, deadline))
+            assert reply["id"] == request_id and "result" in reply, reply
+    return reply["result"]
+
+
+def running(process):
+    assert process.poll() is None, f"shell exited early with code {process.returncode}"
+
+
+def wait_for(check, description, timeout, process=None):
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        if process is not None:
+            running(process)
+        result = check(remaining)
+        if result:
+            return result
+        time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+    raise AssertionError(f"timed out waiting for {description}")
+
+
+def wait_status(runtime, process, predicate, description, timeout):
+    last = None
+
+    def check(remaining):
+        nonlocal last
+        try:
+            last = shell_status(runtime, min(remaining, 1))
+        except (FileNotFoundError, ConnectionRefusedError, TimeoutError):
+            return None
+        return last if predicate(last) else None
+
+    try:
+        return wait_for(check, description, timeout, process)
+    except AssertionError as error:
+        raise AssertionError(f"{error}\nlast status: {last}") from error
+
+
+def wait_ready(notify, process, timeout):
+    def check(remaining):
+        notify.settimeout(min(0.1, remaining))
+        try:
+            return b"READY=1" in notify.recv(4096).splitlines()
+        except TimeoutError:
+            return False
+
+    wait_for(check, "READY=1 on NOTIFY_SOCKET", timeout, process)
+
+
+def runtime_paths():
+    runtime = Path(os.environ["JGT_HEADLESS_SWAY_RUNTIME"])
+    wayland = os.environ["WAYLAND_DISPLAY"]
+    assert runtime.is_absolute() and runtime == Path(os.environ["XDG_RUNTIME_DIR"])
+    assert runtime.stat().st_uid == os.getuid() and stat.S_IMODE(runtime.stat().st_mode) == 0o700
+    assert wayland == Path(wayland).name and wayland.startswith("wayland-")
+    assert (runtime / wayland).is_socket()
+    for kind in ("CONFIG", "STATE", "CACHE", "DATA"):
+        path = Path(os.environ[f"XDG_{kind}_HOME"])
+        assert path.parent == runtime and path.is_dir() and not path.is_symlink()
+    return runtime, runtime / wayland
+
+
+class Sway:
+    def __init__(self, path):
+        self.path = path
+
+    def request(self, *args):
+        result = subprocess.run(["swaymsg", "-s", str(self.path), "-r", *args],
+                                capture_output=True, text=True, timeout=5)
+        assert result.returncode == 0, f"swaymsg {args}: {result.stdout} {result.stderr}"
+        return json.loads(result.stdout)
+
+    def command(self, *command):
+        result = self.request(*command)
+        assert result and all(item["success"] for item in result), (command, result)
+
+    def outputs(self):
+        return {item["name"]: item["rect"] for item in self.request("-t", "get_outputs")
+                if item["active"]}
+
+    def has_pointer(self):
+        return any(seat["name"] == "seat0" and seat["capabilities"] & 1
+                   for seat in self.request("-t", "get_seats"))
+
+    @contextmanager
+    def press(self, x, y):
+        self.command("seat", "seat0", "cursor", "set", str(x), str(y))
+        self.command("seat", "seat0", "cursor", "press", "button1")
+        try:
+            yield
+        finally:
+            self.command("seat", "seat0", "cursor", "release", "button1")
+
+
+def sway_socket(runtime):
+    paths = [path for path in runtime.glob("sway-ipc.*.sock") if path.is_socket()]
+    assert len(paths) <= 1, f"multiple Sway sockets in private runtime directory: {paths}"
+    return paths[0] if paths else None
+
+
+def outputs(status):
+    details = {entry["name"]: entry for entry in status["output_details"]}
+    assert status["outputs"] == len(details), status
+    return details
+
+
+def desktop_matches(status, count):
+    output = outputs(status).get(OUTPUT)
+    return (status["ready"] and status["compositor_available"]
+            and status["niri"] == {"link": "ready", "workspaces": count, "windows": count}
+            and output is not None and output["workspaces"] == count and output["dock_apps"] == count
+            and output["surfaces"] == 3 and output["bar_frames"] > 0 and output["app_label_width"] > 0)
+
+
+def popup_matches(status, opened):
+    output = outputs(status)[OUTPUT]
+    return output["popup_open"] is opened and output["surfaces"] == (4 if opened else 3)
+
+
+def interact(sway, rect, fake, expect):
+    status = expect(lambda item: desktop_matches(item, 2), "two workspace pills and two dock apps")
+    assert fake.received_actions() == [], "unexpected action before clicking"
+    # Default bar metrics put the second 32px pill at x=44..76.
+    with sway.press(rect["x"] + 60, rect["y"] + 20):
+        pass
+    wait_for(lambda _: fake.received_actions(), "workspace action", 5)
+    assert fake.received_actions() == EXPECTED_ACTIONS, fake.received_actions()
+
+    x, y, width, height = outputs(status)[OUTPUT]["clock_bounds"]
+    assert width > 0 and height > 0, "clock has no hit region"
+    with sway.press(rect["x"] + int(x + width / 2), rect["y"] + int(y + height / 2)):
+        expect(lambda item: popup_matches(item, True), "calendar popup to map")
+    expect(lambda item: popup_matches(item, True), "calendar popup to stay open after release")
+    with sway.press(rect["x"] + rect["width"] // 2, rect["y"] + rect["height"] // 2):
+        pass
+    expect(lambda item: popup_matches(item, False), "outside click to dismiss the calendar")
+
+
+def rendered_outputs(status, names):
+    details = outputs(status)
+    return (status["ready"] and details.keys() == names
+            and all(item["surfaces"] == 3 and item["bar_frames"] > 0 for item in details.values()))
+
+
+def hotplug(sway, expect):
+    sway.command("create_output")
+    added = wait_for(lambda _: set(sway.outputs()) - {OUTPUT}, "new Sway output", 5)
+    assert len(added) == 1 and next(iter(added)).startswith("HEADLESS-"), added
+    expect(lambda item: rendered_outputs(item, {OUTPUT} | added), "surfaces on both headless outputs")
+    sway.command("output", added.pop(), "unplug")
+    expect(lambda item: rendered_outputs(item, {OUTPUT}), "only the original output after unplug")
+    assert set(sway.outputs()) == {OUTPUT}, "the new output was not removed from Sway"
+
+
+def resources(pid):
+    process = Path("/proc") / str(pid)
+    fields = dict(line.split(":", 1) for line in (process / "status").read_text().splitlines())
+    return len(list((process / "fd").iterdir())), int(fields["Threads"]), int(fields["VmRSS"].split()[0])
+
+
+def hotplug_cycles(sway, process, expect, sanitized):
+    hotplug(sway, expect)  # Warm up the second output's llvmpipe and EGL allocations.
+    time.sleep(0.25)
+    baseline = resources(process.pid)
+    for _ in range(20):
+        hotplug(sway, expect)
+    time.sleep(0.25)
+    final = resources(process.pid)
+    print(f"20 hotplug cycles, baseline -> final (FDs, threads, RSS KiB): {baseline} -> {final}")
+    assert abs(final[0] - baseline[0]) <= 1, "file descriptor count did not return to baseline"
+    assert abs(final[1] - baseline[1]) <= 1, "thread count did not return to baseline"
+    if not sanitized:
+        assert final[2] - baseline[2] < 2048, "resident memory grew by at least 2 MiB"
+
+
+def niri_loss_and_recovery(fake, replacement, path, expect):
+    before = expect(lambda item: desktop_matches(item, 2), "initial niri state")
+    fake.close()
+
+    def disconnected(item):
+        output = outputs(item).get(OUTPUT)
+        return (item["ready"] and not item["compositor_available"]
+                and item["niri"]["link"] in {"unavailable", "recovering"}
+                and item["niri"]["workspaces"] == item["niri"]["windows"] == 0
+                and output is not None and output["workspaces"] == output["dock_apps"] == 0
+                and output["surfaces"] == 3 and output["bar_frames"] > outputs(before)[OUTPUT]["bar_frames"])
+
+    expect(disconnected, "niri unavailable while the bar continues to paint")
+    replacement.start(path)
+    expect(lambda item: desktop_matches(item, 1), "fresh niri snapshot after reconnect", timeout=5)
+    assert fake.received_actions() == EXPECTED_ACTIONS, fake.received_actions()
+    assert replacement.received_actions() == [], "an action was replayed after reconnect"
+
+
+@contextmanager
+def start_shell(binary, env, log):
+    with log.open("wb") as output:
+        process = subprocess.Popen([binary], env=env, stdout=output, stderr=subprocess.STDOUT)
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+def corrupt_config():
+    config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
+    config.parent.mkdir(mode=0o700)
+    invalid = b'{"schemaVersion":1,"dock":{"enabled":false},"bar":{"height":99},'
+    config.write_bytes(invalid)
+    return config, invalid
+
+
+def check_invalid_archive(config, invalid):
+    archive, = config.parent.glob("config.json.invalid-*")
+    stamp, separator, suffix = archive.name.removeprefix("config.json.invalid-").partition("-")
+    datetime.strptime(stamp, "%Y%m%dT%H%M%SZ")
+    assert not separator or suffix.isdecimal(), archive.name
+    assert archive.read_bytes() == invalid, "invalid configuration archive differs from the original"
+
+
+def run(args, runtime, wayland, log):
+    with private_socket(socket.SOCK_STREAM, runtime / "bind-probe"):
+        pass
+    if args.mode != "gpu-failure" and not Path(args.mesa_vendor).is_file():
+        raise Skip("Mesa glvnd vendor file unavailable")
+    timeout = 20 if args.sanitized else 8
+    vendor = "/nonexistent.json" if args.mode == "gpu-failure" else args.mesa_vendor
+    env = dict(os.environ, LIBGL_ALWAYS_SOFTWARE="1", GALLIUM_DRIVER="llvmpipe", LP_NUM_THREADS="2",
+               __EGL_VENDOR_LIBRARY_FILENAMES=vendor)
+    for name in ("NIRI_SOCKET", "NOTIFY_SOCKET", "WAYLAND_SOCKET"):
+        env.pop(name, None)
+    if args.sanitized:
+        for name in ("ASAN_OPTIONS", "UBSAN_OPTIONS"):
+            env[name] = ":".join(filter(None, (env.get(name), "halt_on_error=1")))
+
+    with ExitStack() as stack:
+        if args.mode == "gpu-failure":
+            process = stack.enter_context(start_shell(args.shell, env, log))
+            result = process.wait(timeout=timeout)
+            assert result > 0, f"expected a controlled failure, got exit status {result}"
+            assert "JGT-GPU-001" in log.read_text(), "missing EGL initialization diagnostic"
+            return
+
+        if args.mode == "corrupt-config":
+            config, invalid = corrupt_config()
+        else:
+            path = runtime / "fake-niri.sock"
+            app_ids = ("اختبار",) if args.mode == "unicode" else ("test-a", "test-b")
+            fake = stack.enter_context(closing(FakeNiri(OUTPUT, 1280, 720, app_ids)))
+            fake.start(path)
+            env["NIRI_SOCKET"] = str(path)
+
+        if args.mode == "lifecycle":
+            sway = Sway(wait_for(lambda _: sway_socket(runtime), "private Sway IPC socket", timeout))
+            rect = sway.outputs()[OUTPUT]
+            assert set(sway.outputs()) == {OUTPUT}, "expected one initial headless output"
+            if not sway.has_pointer():
+                pointer = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+                enable_virtual_pointer(pointer, wayland, timeout)
+                wait_for(lambda _: sway.has_pointer(), "pointer capability on seat0", timeout)
+
+        notify_path = runtime / "notify.sock"
+        notify = stack.enter_context(private_socket(socket.SOCK_DGRAM, notify_path))
+        env["NOTIFY_SOCKET"] = str(notify_path)
+        process = stack.enter_context(start_shell(args.shell, env, log))
+        wait_ready(notify, process, timeout)
+
+        def expect(predicate, description, timeout=timeout):
+            return wait_status(runtime, process, predicate, description, timeout)
+
+        if args.mode == "lifecycle":
+            interact(sway, rect, fake, expect)
+            hotplug_cycles(sway, process, expect, args.sanitized)
+            replacement = stack.enter_context(closing(FakeNiri(OUTPUT, 1280, 720, ("test-reconnected",))))
+            niri_loss_and_recovery(fake, replacement, path, expect)
+        elif args.mode == "corrupt-config":
+            status = expect(lambda item: rendered_outputs(item, {OUTPUT}), "default shell surfaces")
+            assert outputs(status)[OUTPUT]["bar_height"] == 40 and not status["safe_mode"], status
+            check_invalid_archive(config, invalid)
+            assert "JGT-CONFIG-001" in log.read_text(), "missing invalid config diagnostic"
+        else:
+            expect(lambda item: desktop_matches(item, 1), "rendered non-Latin app label with positive width")
+
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=timeout) == 0, f"SIGTERM produced exit status {process.returncode}"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("shell")
+    parser.add_argument("mode", choices=("lifecycle", "corrupt-config", "gpu-failure", "unicode"))
+    parser.add_argument("--mesa-vendor", required=True)
+    parser.add_argument("--sanitized", action="store_true")
+    args = parser.parse_args()
+    runtime, wayland = runtime_paths()
+    log = runtime / "shell-e2e.log"
+    try:
+        if args.mode == "lifecycle" and not shutil.which("swaymsg"):
+            raise Skip("swaymsg unavailable")
+        run(args, runtime, wayland, log)
+    except Skip as error:
+        print(f"SKIP: {error}", file=sys.stderr)
+        return 77
+    except Exception:
+        for path in (log, runtime / "sway.log"):
+            if path.is_file():
+                print(f"--- {path.name} ---\n{path.read_text(errors='replace')}", file=sys.stderr)
+        raise
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

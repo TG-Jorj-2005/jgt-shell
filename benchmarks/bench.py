@@ -15,7 +15,6 @@ import shutil
 import signal
 import socket
 import statistics
-import struct
 import subprocess
 import sys
 import tempfile
@@ -25,6 +24,9 @@ import time
 MESA_VENDOR = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests/integration"))
+from fake_niri import FakeNiri, json_line
+
 PROC = Path("/proc")
 PCI = Path("/sys/bus/pci/devices")
 TICKS = os.sysconf("SC_CLK_TCK")
@@ -214,146 +216,6 @@ def render_node(dev=Path("/dev/dri"), drm=Path("/sys/class/drm")):
     return node, driver, boot is not None
 
 
-def json_line(value):
-    return json.dumps(value, separators=(",", ":"), allow_nan=False).encode() + b"\n"
-
-
-class FakeNiri:
-    """Single-output fixture. Only the private runtime directory can reach its socket."""
-
-    def __init__(self):
-        self.active = 1
-        self.stream = None
-        self.lock = threading.Lock()
-        self.stopped = threading.Event()
-        self.listener = None
-        self.thread = None
-
-    def start(self, path):
-        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.listener.bind(str(path))
-        self.listener.listen(8)
-        self.listener.settimeout(0.1)
-        self.thread = threading.Thread(target=self.serve, daemon=True)
-        self.thread.start()
-
-    def serve(self):
-        while not self.stopped.is_set():
-            try:
-                conn, _ = self.listener.accept()
-            except TimeoutError:
-                continue
-            self.handle(conn)
-
-    def close(self):
-        self.stopped.set()
-        if self.listener is not None:
-            if self.thread is not None:
-                self.thread.join()
-            self.listener.close()
-        if self.stream is not None:
-            self.stream.close()
-
-    def initial_events(self):
-        workspaces = [
-            {"id": index, "idx": index, "name": None, "output": OUTPUT,
-             "is_urgent": False, "is_active": index == self.active,
-             "is_focused": index == self.active, "active_window_id": index}
-            for index in (1, 2)
-        ]
-        windows = [
-            {"id": index, "app_id": app, "workspace_id": index,
-             "is_focused": index == self.active, "is_floating": False, "is_urgent": False,
-             "title": None, "pid": None, "layout": {}, "focus_timestamp": None}
-            for index, app in enumerate(APP_IDS, 1)
-        ]
-        return [
-            {"WorkspacesChanged": {"workspaces": workspaces}},
-            {"WindowsChanged": {"windows": windows}},
-            {"KeyboardLayoutsChanged": {"keyboard_layouts": {"names": ["English (US)", "Romanian"],
-                                                             "current_idx": 0}}},
-            {"OverviewOpenedOrClosed": {"is_open": False}},
-            {"ConfigLoaded": {"failed": False}},
-            {"CastsChanged": {"casts": []}},
-        ]
-
-    def switch(self, index):
-        with self.lock:
-            return self.activate(index)
-
-    def activate(self, index):
-        self.active = index
-        if self.stream is None:
-            return False
-        try:
-            self.stream.sendall(json_line({"WorkspaceActivated": {"id": index, "focused": True}})
-                                + json_line({"WindowFocusChanged": {"id": index}}))
-        except OSError:
-            self.stream.close()
-            self.stream = None
-            return False
-        return True
-
-    def handle(self, conn):
-        keep = False
-        try:
-            _, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            if uid != os.getuid():
-                return
-            conn.settimeout(0.1)
-            with conn.makefile("rb") as source:
-                line = source.readline(4097)
-            try:
-                request = json.loads(line) if len(line) <= 4096 and line.endswith(b"\n") else None
-            except (ValueError, RecursionError):
-                request = None
-            with self.lock:
-                if request == "EventStream":
-                    conn.sendall(b"".join(map(json_line, [{"Ok": "Handled"}, *self.initial_events()])))
-                    if self.stream is not None:
-                        self.stream.close()
-                    self.stream = conn
-                    keep = True
-                else:
-                    reply, activate = self.reply(request)
-                    conn.sendall(json_line(reply))
-                    if activate is not None:
-                        self.activate(activate)
-        except OSError:
-            # A request or stream can be abandoned by its client.
-            pass
-        finally:
-            if not keep:
-                conn.close()
-
-    @staticmethod
-    def reply(request):
-        if request == "Version":
-            return {"Ok": {"Version": "26.04"}}, None
-        if request == "Outputs":
-            output = {"name": OUTPUT, "make": "JGT", "model": "Benchmark fixture", "serial": None,
-                      "physical_size": None, "current_mode": 0, "vrr_supported": False,
-                      "vrr_enabled": False, "modes": [{"width": WIDTH, "height": HEIGHT,
-                                                       "refresh_rate": 60000, "is_preferred": True}],
-                      "logical": {"x": 0, "y": 0, "width": WIDTH, "height": HEIGHT, "scale": 1.0,
-                                  "transform": "Normal"}}
-            return {"Ok": {"Outputs": {OUTPUT: output}}}, None
-        try:
-            action, = request["Action"]
-            payload = request["Action"][action]
-            if action == "FocusWorkspace":
-                index = payload["reference"]["Id"]
-            elif action == "FocusWindow":
-                index = payload["id"]
-            else:
-                return {"Err": "unsupported action"}, None
-            if type(index) is int and index in (1, 2):
-                return {"Ok": "Handled"}, index
-        except (KeyError, TypeError, ValueError):
-            pass
-        return {"Err": "error parsing request"}, None
-
-
 class HostLocked(RuntimeError):
     pass
 
@@ -432,7 +294,7 @@ class Session:
                 self.settings.update(renderer="pixman", software=True,
                                      software_reason="gles2 compositor startup failed")
                 self.start_sway("pixman")
-            self.fake_niri = FakeNiri()
+            self.fake_niri = FakeNiri(OUTPUT, WIDTH, HEIGHT, APP_IDS)
             path = self.directory / "fixture.sock"
             self.fake_niri.start(path)
             self.env["NIRI_SOCKET"] = str(path)
@@ -1001,7 +863,7 @@ def self_test():
         (device / "driver").symlink_to("/sys/bus/pci/drivers/test_driver")
         assert render_node(path, path) == (path / "renderD129", "test_driver", True)
     print("PASS statistics, invalid-run summary, and render-node selection")
-    server = FakeNiri()
+    server = FakeNiri(OUTPUT, WIDTH, HEIGHT, APP_IDS)
     try:
         test_fake_niri(server)
     except OSError as error:

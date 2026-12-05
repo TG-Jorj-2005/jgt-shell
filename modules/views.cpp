@@ -209,6 +209,14 @@ engine::LogicalRect Bar::clockBounds() const noexcept {
     return bounds;
 }
 
+float Bar::appLabelWidth() const noexcept {
+    return hasDirty(app_->dirty(), DirtyFlags::Layout) ? 0 : app_->bounds().width;
+}
+
+std::size_t Bar::workspaceCount() const noexcept {
+    return hasDirty(workspaces_->dirty(), DirtyFlags::Layout) ? 0 : pills_.size();
+}
+
 bool Bar::pressClock(engine::LogicalPoint point) {
     const auto bounds = clockBounds();
     if (point.x < bounds.x || point.x >= bounds.x + bounds.width ||
@@ -306,6 +314,10 @@ void Dock::update(const std::vector<DockApp>& apps) {
             app.focused ? "onAccent" : app.target ? "text" : "textDisabled")));
         row_->append(std::move(tile));
     }
+}
+
+std::size_t Dock::appCount() const noexcept {
+    return hasDirty(row_->dirty(), DirtyFlags::Layout) ? 0 : apps_.size();
 }
 
 CalendarGrid calendarGrid(year_month month) {

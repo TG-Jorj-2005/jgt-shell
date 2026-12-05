@@ -105,4 +105,20 @@ Keep a ledger with a stable ID for each archived assertion, the native test and 
 
 The hardware validation matrix, the status definitions and the recording rules are in [COMPATIBILITY.md](COMPATIBILITY.md). Hardware acceptance runs the native suites of the phase under test on the recorded configuration; simulations (VMs, llvmpipe, headless compositors) establish behaviour only in their own environment.
 
+## Task 2 shell E2E commands
+
+```sh
+cmake --preset debug
+cmake --build --preset debug
+ctest --preset debug -R '^shell_e2e_' --output-on-failure
+
+cmake --preset asan-ubsan -DJGT_ENABLE_ASAN_UBSAN_E2E=ON
+cmake --build --preset asan-ubsan
+ctest --preset asan-ubsan -R '^shell_e2e_asan_ubsan$' --output-on-failure
+```
+
+The tests use the `integration` and `wayland` labels. They require Python 3,
+Sway 1.12 with `swaymsg`, and private Unix sockets. Software-rendering cases
+use the Mesa glvnd vendor file. CTest reports exit 77 as skipped.
+
 Evidence comes from [ADR-0009](docs/adr/0009-compositor-adapter.md), [ADR-0013](docs/adr/0013-memory-metrics.md) and [ADR-0019](docs/adr/0019-build-and-test.md), `DECISIONS.md` §§1, 5, `source-00.md` §20, the QML test sources and the three archived logs under `docs/phase4-task6-evidence/` in the QML repository.

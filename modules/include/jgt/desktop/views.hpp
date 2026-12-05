@@ -40,6 +40,8 @@ public:
     void update(const platform::CompositorSnapshot*, std::string_view output);
     void setTime(std::chrono::system_clock::time_point now, bool seconds);
     engine::LogicalRect clockBounds() const noexcept;
+    std::size_t workspaceCount() const noexcept;
+    float appLabelWidth() const noexcept;
     bool pressClock(engine::LogicalPoint);
 
 private:
@@ -82,6 +84,7 @@ class Dock final : public engine::Container {
 public:
     Dock(const engine::TextShaper&, Style, IntentSink);
     void update(const std::vector<DockApp>&);
+    std::size_t appCount() const noexcept;
 
 private:
     const engine::TextShaper& shaper_;

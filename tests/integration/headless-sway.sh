@@ -26,11 +26,11 @@ mkdir -m 700 "$scratch/config" "$scratch/state" "$scratch/cache" "$scratch/data"
 export XDG_RUNTIME_DIR="$scratch"
 export XDG_CONFIG_HOME="$scratch/config" XDG_STATE_HOME="$scratch/state"
 export XDG_CACHE_HOME="$scratch/cache" XDG_DATA_HOME="$scratch/data"
-export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
-unset WAYLAND_DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG DISPLAY SWAYSOCK I3SOCK
+export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1
+unset WAYLAND_DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG DISPLAY SWAYSOCK I3SOCK NIRI_SOCKET NOTIFY_SOCKET
 unset DBUS_SESSION_BUS_ADDRESS PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR PULSE_SERVER
 
-printf '%s\n' 'output HEADLESS-1 resolution 1280x720' > "$scratch/sway.conf"
+printf '%s\n' 'output * resolution 1280x720 scale 1' > "$scratch/sway.conf"
 sway -c "$scratch/sway.conf" > "$scratch/sway.log" 2>&1 &
 sway_pid=$!
 

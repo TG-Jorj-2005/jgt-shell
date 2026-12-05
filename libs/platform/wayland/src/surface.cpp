@@ -433,6 +433,13 @@ Result<std::unique_ptr<LayerSurface>> Display::createLayer(const LayerSurfaceSpe
     if (spec.exclusiveEdge) {
         zwlr_layer_surface_v1_set_exclusive_edge(role, detail::bits(*spec.exclusiveEdge));
     }
+    if (!spec.acceptsPointerInput) {
+        detail::Handle<wl_region> region(wl_compositor_create_region(impl_->compositor.get()));
+        if (!region) {
+            return detail::invalid("Could not create an empty Wayland input region");
+        }
+        wl_surface_set_input_region(surface->native.get(), region.get());
+    }
     surface->updateScale();
     wl_surface_commit(surface->native.get());
     return std::unique_ptr<LayerSurface>(new LayerSurface(std::move(surface)));

@@ -1,0 +1,166 @@
+"""Deterministic single-output niri fixture on a private Unix socket."""
+
+import json
+import os
+import socket
+import struct
+import threading
+
+
+def json_line(value):
+    return json.dumps(value, separators=(",", ":"), allow_nan=False).encode() + b"\n"
+
+
+class FakeNiri:
+    """Single-output fixture. Only the private runtime directory can reach its socket."""
+
+    def __init__(self, output, width, height, app_ids):
+        self.output = output
+        self.width = width
+        self.height = height
+        self.app_ids = tuple(app_ids)
+        self.indices = range(1, len(self.app_ids) + 1)
+        self.active = 1
+        self.stream = None
+        self.lock = threading.Lock()
+        self.actions = []
+        self.stopped = threading.Event()
+        self.listener = None
+        self.thread = None
+        self.path = None
+
+    def start(self, path):
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(str(path))
+        self.path = path
+        self.listener.listen(8)
+        self.listener.settimeout(0.1)
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self):
+        while not self.stopped.is_set():
+            try:
+                conn, _ = self.listener.accept()
+            except TimeoutError:
+                continue
+            self.handle(conn)
+
+    def close(self):
+        self.stopped.set()
+        if self.thread is not None:
+            self.thread.join()
+            self.thread = None
+        if self.listener is not None:
+            self.listener.close()
+            self.listener = None
+        if self.stream is not None:
+            self.stream.close()
+            self.stream = None
+        if self.path is not None:
+            self.path.unlink(missing_ok=True)
+            self.path = None
+
+    def initial_events(self):
+        workspaces = [
+            {"id": index, "idx": index, "name": None, "output": self.output,
+             "is_urgent": False, "is_active": index == self.active,
+             "is_focused": index == self.active, "active_window_id": index}
+            for index in self.indices
+        ]
+        windows = [
+            {"id": index, "app_id": app, "workspace_id": index,
+             "is_focused": index == self.active, "is_floating": False, "is_urgent": False,
+             "title": None, "pid": None, "layout": {}, "focus_timestamp": None}
+            for index, app in enumerate(self.app_ids, 1)
+        ]
+        return [
+            {"WorkspacesChanged": {"workspaces": workspaces}},
+            {"WindowsChanged": {"windows": windows}},
+            {"KeyboardLayoutsChanged": {"keyboard_layouts": {"names": ["English (US)", "Romanian"],
+                                                             "current_idx": 0}}},
+            {"OverviewOpenedOrClosed": {"is_open": False}},
+            {"ConfigLoaded": {"failed": False}},
+            {"CastsChanged": {"casts": []}},
+        ]
+
+    def switch(self, index):
+        with self.lock:
+            return self.activate(index)
+
+    def received_actions(self):
+        with self.lock:
+            return self.actions.copy()
+
+    def activate(self, index):
+        self.active = index
+        if self.stream is None:
+            return False
+        try:
+            self.stream.sendall(json_line({"WorkspaceActivated": {"id": index, "focused": True}})
+                                + json_line({"WindowFocusChanged": {"id": index}}))
+        except OSError:
+            self.stream.close()
+            self.stream = None
+            return False
+        return True
+
+    def handle(self, conn):
+        keep = False
+        try:
+            _, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if uid != os.getuid():
+                return
+            conn.settimeout(0.1)
+            with conn.makefile("rb") as source:
+                line = source.readline(4097)
+            try:
+                request = json.loads(line) if len(line) <= 4096 and line.endswith(b"\n") else None
+            except (ValueError, RecursionError):
+                request = None
+            with self.lock:
+                if request == "EventStream":
+                    conn.sendall(b"".join(map(json_line, [{"Ok": "Handled"}, *self.initial_events()])))
+                    if self.stream is not None:
+                        self.stream.close()
+                    self.stream = conn
+                    keep = True
+                else:
+                    if isinstance(request, dict) and "Action" in request:
+                        self.actions.append(request)
+                    reply, activate = self.reply(request)
+                    conn.sendall(json_line(reply))
+                    if activate is not None:
+                        self.activate(activate)
+        except OSError:
+            # A request or stream can be abandoned by its client.
+            pass
+        finally:
+            if not keep:
+                conn.close()
+
+    def reply(self, request):
+        if request == "Version":
+            return {"Ok": {"Version": "26.04"}}, None
+        if request == "Outputs":
+            output = {"name": self.output, "make": "JGT", "model": "Benchmark fixture", "serial": None,
+                      "physical_size": None, "current_mode": 0, "vrr_supported": False,
+                      "vrr_enabled": False, "modes": [{"width": self.width, "height": self.height,
+                                                       "refresh_rate": 60000, "is_preferred": True}],
+                      "logical": {"x": 0, "y": 0, "width": self.width, "height": self.height,
+                                  "scale": 1.0, "transform": "Normal"}}
+            return {"Ok": {"Outputs": {self.output: output}}}, None
+        try:
+            action, = request["Action"]
+            payload = request["Action"][action]
+            if action == "FocusWorkspace":
+                index = payload["reference"]["Id"]
+            elif action == "FocusWindow":
+                index = payload["id"]
+            else:
+                return {"Err": "unsupported action"}, None
+            if type(index) is int and index in self.indices:
+                return {"Ok": "Handled"}, index
+        except (KeyError, TypeError, ValueError):
+            pass
+        return {"Err": "error parsing request"}, None

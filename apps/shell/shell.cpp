@@ -32,6 +32,18 @@ using WallClock = system_clock;
 
 constexpr std::size_t mib = 1024 * 1024;
 
+std::string_view linkName(CompositorLink link) {
+    switch (link) {
+    case CompositorLink::Connecting: return "connecting";
+    case CompositorLink::Ready: return "ready";
+    case CompositorLink::Degraded: return "degraded";
+    case CompositorLink::Recovering: return "recovering";
+    case CompositorLink::Unavailable: return "unavailable";
+    case CompositorLink::Disabled: return "disabled";
+    }
+    return "unavailable";
+}
+
 class FrameSamples {
 public:
     void add(double microseconds) {
@@ -85,6 +97,8 @@ struct View {
     std::uint64_t presented = 0;
     std::optional<wayland::PresentationSample> lastPresentation;
     core::Subscription changes;
+
+    bool mapped() const { return submitted && surface && !surface->current().closed; }
 };
 
 struct Background {
@@ -181,6 +195,7 @@ private:
     Result<void> wallpaper(Output&);
     void requestImage(Output&, std::uint64_t generation, wayland::Size);
     Result<void> startIpc();
+    ipc::Json status() const;
     void ready();
 
     const Options& options_;
@@ -256,9 +271,7 @@ Result<void> Shell::startIpc() {
             if (!params.empty()) {
                 return fail(ErrorCode::IPC_004, "Status takes no parameters");
             }
-            return Json{{"ready", ready_}, {"outputs", outputs_.size()},
-                {"compositor_available", static_cast<bool>(snapshot_)},
-                {"safe_mode", options_.safeMode}, {"lite", lite_}, {"render", stats_.json()}};
+            return status();
         }}},
         {"quit", {ipc::MethodClass::Action, [this](const Json&) -> Result<Json> {
             // Complete the IPC callback, including writing its response, before stopping.
@@ -275,6 +288,34 @@ Result<void> Shell::startIpc() {
     }
     ipc_ = std::move(*server);
     return {};
+}
+
+ipc::Json Shell::status() const {
+    using ipc::Json;
+    auto details = Json::array();
+    for (const auto& output : outputs_) {
+        const auto& bar = static_cast<const desktop::Bar&>(output.bar.scene->node());
+        const auto clock = bar.clockBounds();
+        const auto& barState = output.bar.surface->current();
+        const bool background = output.background.submittedGeneration != 0 &&
+            !output.background.surface->current().closed;
+        const auto surfaces = static_cast<int>(background) + output.bar.mapped() +
+            output.dock.mapped() + output.popup.mapped();
+        details.push_back({{"name", output.identity.name}, {"surfaces", surfaces},
+            {"popup_open", output.popup.mapped()}, {"workspaces", bar.workspaceCount()},
+            {"dock_apps", output.dock.mapped() ?
+                static_cast<const desktop::Dock&>(output.dock.scene->node()).appCount() : 0},
+            {"bar_frames", barState.frames}, {"bar_height", barState.logical.height},
+            {"clock_bounds", {clock.x, clock.y, clock.width, clock.height}},
+            {"app_label_width", bar.appLabelWidth()}});
+    }
+    const auto niriStatus = compositor_ ? compositor_->status().snapshot().value : nullptr;
+    const auto link = niriStatus ? niriStatus->link : CompositorLink::Unavailable;
+    return {{"ready", ready_}, {"outputs", outputs_.size()}, {"output_details", std::move(details)},
+        {"compositor_available", static_cast<bool>(snapshot_)}, {"safe_mode", options_.safeMode},
+        {"lite", lite_}, {"render", stats_.json()}, {"niri", {{"link", linkName(link)},
+            {"workspaces", snapshot_ && !snapshot_->workspacesStale ? snapshot_->workspaces.size() : 0},
+            {"windows", snapshot_ && !snapshot_->windowsStale ? snapshot_->windows.size() : 0}}}};
 }
 
 Result<void> Shell::run() {
@@ -364,6 +405,7 @@ Result<void> Shell::addOutput(const wayland::Output& identity) {
         .output = identity.id, .layer = wayland::Layer::Background,
         .anchors = Edge::Top | Edge::Bottom | Edge::Left | Edge::Right, .requestedSize = {},
         .exclusiveZone = -1, .exclusiveEdge = {}, .roleNamespace = "jgt-wallpaper",
+        .acceptsPointerInput = false,
     });
     if (!background) {
         return std::unexpected(background.error());

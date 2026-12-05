@@ -82,6 +82,7 @@ struct LayerSurfaceSpec {
     std::optional<Edge> exclusiveEdge;
     KeyboardMode keyboard = KeyboardMode::None;
     std::string roleNamespace = "jgt-shell";
+    bool acceptsPointerInput = true;
 };
 
 struct PopupSpec {

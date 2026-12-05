@@ -47,6 +47,7 @@ template<class T> struct Delete;
     }
 JGT_PROXY_DELETER(wl_output, releaseOutput);
 JGT_PROXY_DELETER(wl_surface, wl_surface_destroy);
+JGT_PROXY_DELETER(wl_region, wl_region_destroy);
 JGT_PROXY_DELETER(zwlr_layer_surface_v1, zwlr_layer_surface_v1_destroy);
 JGT_PROXY_DELETER(xdg_surface, xdg_surface_destroy);
 JGT_PROXY_DELETER(xdg_popup, xdg_popup_destroy);

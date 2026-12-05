@@ -53,3 +53,26 @@ foreach(mode IN ITEMS frames signal)
     set_tests_properties(shell_smoke_${mode} PROPERTIES LABELS "integration;wayland;gpu"
         SKIP_RETURN_CODE 77 TIMEOUT 20)
 endforeach()
+
+option(JGT_ENABLE_ASAN_UBSAN_E2E "Run the shell lifecycle E2E test with ASan and UBSan" OFF)
+
+if(NOT JGT_SANITIZERS OR (JGT_SANITIZERS STREQUAL "address,undefined" AND JGT_ENABLE_ASAN_UBSAN_E2E))
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
+    function(add_shell_e2e name mode timeout)
+        add_test(NAME "${name}" COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+            "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/shell_e2e.py"
+            $<TARGET_FILE:jgt-shell> "${mode}" --mesa-vendor "${mesa_vendor}" ${ARGN})
+        set_tests_properties("${name}" PROPERTIES LABELS "integration;wayland"
+            SKIP_RETURN_CODE 77 TIMEOUT "${timeout}")
+    endfunction()
+
+    if(JGT_SANITIZERS)
+        add_shell_e2e(shell_e2e_asan_ubsan lifecycle 360 --sanitized)
+    else()
+        add_shell_e2e(shell_e2e_lifecycle lifecycle 180)
+        add_shell_e2e(shell_e2e_corrupt_config corrupt-config 60)
+        add_shell_e2e(shell_e2e_gpu_failure gpu-failure 60)
+        add_shell_e2e(shell_e2e_unicode unicode 60)
+    endif()
+endif()
