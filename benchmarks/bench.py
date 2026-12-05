@@ -912,7 +912,8 @@ def collect_attribution(session, target, record):
         stack = native_graphics(status.get("graphics_stack"))
         if status.get("lite") is not True:
             raise ValueError("jgt-shell did not activate the Lite profile")
-        decision = status.get("egl_vendor_decision", status["graphics_stack"].get("egl_vendor_decision"))
+        # jgt-shell reports graphics.eglVendor resolution as egl_selection (ADR-0016).
+        decision = status.get("egl_selection")
         if isinstance(decision, dict):
             record["egl_vendor_decision"] = {
                 key: graphics_text(value) for key, value in decision.items()
@@ -1030,10 +1031,11 @@ def scalar_metrics(run):
     result.update({f"interaction.{name}": value for name, value in run.get("interaction", {}).items()
                    if isinstance(value, (int, float)) or value is None})
     for name, value in (run.get("frame_stats") or {}).items():
-        if name in ("graphics_stack", "memory_attribution"):
+        if name in ("graphics_stack", "memory_attribution", "egl_selection"):
             continue
         if isinstance(value, dict):
-            result.update({f"frames.{name}.{stat}": metric for stat, metric in value.items()})
+            result.update({f"frames.{name}.{stat}": metric for stat, metric in value.items()
+                           if metric is None or type(metric) in (int, float)})
         elif value is None and name == "presented_interval_us":
             result.update({f"frames.{name}.{stat}": None for stat in ("p50", "p95", "p99", "samples")})
         else:
