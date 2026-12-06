@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include <jgt/core/observable.hpp>
 #include <jgt/core/result.hpp>
+#include <jgt/core/time.hpp>
 
 namespace jgt::theme {
 
@@ -82,6 +84,12 @@ struct ThemeInfo {
     ThemeAttributionSummary attribution;
 };
 
+struct InstallLimits {
+    core::MonoTime lockDeadline;
+    std::size_t maxThemes = 256;
+    std::function<bool()> cancelled;
+};
+
 class ThemeEngine {
 public:
     // Both directories are injected. A nonempty state directory must already exist for writes.
@@ -93,7 +101,7 @@ public:
     std::vector<ThemeInfo> catalogue() const;
     Result<Diff> switchTheme(std::string_view name);
     Result<Theme> importTheme(const std::filesystem::path& path) const;
-    Result<void> installTheme(const Theme& theme) const;
+    Result<void> installTheme(const Theme& theme, int directory, const InstallLimits& limits) const;
     Result<std::string> exportTheme(const Theme& theme) const;
     Result<Diff> preview(std::string_view name);
     Result<Diff> preview(const Theme& theme);

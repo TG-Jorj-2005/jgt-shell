@@ -171,7 +171,7 @@ public:
     Result<LoadedConfig> load() const;
     // Read the active document and its revision from the same bytes. Missing means defaults.
     Result<ConfigDocument> document() const;
-    // Without a deadline the commit waits for the store lock; with one it gives up at the deadline.
+    // A deadline bounds acquisition of both the store and rotating backup locks.
     Result<Revision> commit(std::string_view edit, Revision baseRevision,
                             BackupStyle backup = BackupStyle::Rotating,
                             std::optional<core::MonoTime> lockDeadline = {}) const;
@@ -181,7 +181,8 @@ public:
 private:
     Result<LoadedConfig> read(bool preserve) const;
     Result<Revision> commitLocked(int directory, std::string_view edit, Revision base, bool restore,
-                                  BackupStyle backup = BackupStyle::Rotating) const;
+                                  BackupStyle backup = BackupStyle::Rotating,
+                                  std::optional<core::MonoTime> lockDeadline = {}) const;
     std::filesystem::path activePath() const;
     os::XdgPaths paths_;
 };

@@ -1,9 +1,14 @@
 #include <algorithm>
 #include <array>
+#include <barrier>
 #include <cerrno>
+#include <chrono>
+#include <fcntl.h>
 #include <fstream>
 #include <iterator>
 #include <set>
+#include <sys/stat.h>
+#include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 #include <jgt/os/atomic_file.hpp>
@@ -548,8 +553,14 @@ TEST_CASE("Theme import validates bounds and export preserves portable metadata"
     CHECK(document.at("attribution").at("licence") == "MIT");
     CHECK(document.at("attribution").at("author") == "Fixture Author");
     CHECK(readBytes(input) == original);
-    REQUIRE(engine.installTheme(*imported));
-    CHECK_FALSE(engine.installTheme(*imported));
+    const auto directory = os::openStorageDirectory(registry.path);
+    REQUIRE(directory);
+    const auto deadline = core::deadlineAfter(std::chrono::seconds(5));
+    REQUIRE(engine.installTheme(*imported, directory->get(), {deadline, 256, {}}));
+    CHECK_FALSE(engine.installTheme(*imported, directory->get(), {deadline, 256, {}}));
+    struct stat status {};
+    REQUIRE(::stat((registry.path / "candidate.json").c_str(), &status) == 0);
+    CHECK((status.st_mode & 0777) == 0600);
     CHECK(engine.resolve("user:candidate").styles == imported->styles);
 
     writeBytes(input, original + std::string(256 * 1024 - original.size(), ' '));
@@ -573,6 +584,90 @@ TEST_CASE("Theme import validates bounds and export preserves portable metadata"
     const auto roundtrip = engine.importTheme(staging.path / "export.json");
     REQUIRE(roundtrip);
     CHECK(engine.exportTheme(*roundtrip) == *exported);
+}
+
+TEST_CASE("Theme installation refuses a full registry or a cancelled publish", "[unit][theme]") {
+    test::TempDirectory registry;
+    test::TempDirectory staging;
+    ThemeEngine engine(registry.path);
+    writeTheme(staging.path, "candidate", "builtin:jgt-dark");
+    const auto candidate = engine.importTheme(staging.path / "candidate.json");
+    REQUIRE(candidate);
+    const auto directory = os::openStorageDirectory(registry.path);
+    REQUIRE(directory);
+
+    SECTION("quota reached") {
+        for (std::size_t index = 0; index < 256; ++index) {
+            writeBytes(registry.path / (std::to_string(index) + ".json"), "{}");
+        }
+        const auto result = engine.installTheme(*candidate, directory->get(),
+            {core::deadlineAfter(std::chrono::seconds(5)), 256, {}});
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == ErrorCode::THEME_003);
+        CHECK(result.error().outcome == ErrorOutcome::NotApplied);
+    }
+    SECTION("cancelled before publication") {
+        const auto result = engine.installTheme(*candidate, directory->get(),
+            {core::deadlineAfter(std::chrono::seconds(5)), 256, [] { return true; }});
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == ErrorCode::CORE_003);
+        CHECK(result.error().outcome == ErrorOutcome::NotApplied);
+    }
+    CHECK_FALSE(std::filesystem::exists(registry.path / "candidate.json"));
+}
+
+TEST_CASE("Concurrent installs share the last slot in the pinned theme registry", "[unit][theme]") {
+    test::TempDirectory temp;
+    const auto registry = temp.path / "themes";
+    const auto pinned = temp.path / "pinned";
+    REQUIRE(std::filesystem::create_directory(registry));
+    const auto directory = os::openStorageDirectory(registry);
+    REQUIRE(directory);
+    std::filesystem::rename(registry, pinned);
+    REQUIRE(std::filesystem::create_directory(registry));
+
+    ThemeEngine engine(registry);
+    writeTheme(temp.path, "first", "builtin:jgt-dark");
+    writeTheme(temp.path, "second", "builtin:jgt-dark");
+    const auto first = engine.importTheme(temp.path / "first.json");
+    const auto second = engine.importTheme(temp.path / "second.json");
+    REQUIRE(first);
+    REQUIRE(second);
+    const InstallLimits limits{core::deadlineAfter(std::chrono::seconds(5)), 1, {}};
+    std::barrier start(2);
+    Result<void> firstInstall;
+    std::jthread installFirst([&] {
+        start.arrive_and_wait();
+        firstInstall = engine.installTheme(*first, directory->get(), limits);
+    });
+    start.arrive_and_wait();
+    const auto secondInstall = engine.installTheme(*second, directory->get(), limits);
+    installFirst.join();
+
+    REQUIRE(firstInstall.has_value() != secondInstall.has_value());
+    CHECK((firstInstall ? secondInstall : firstInstall).error().message == "Installed theme quota reached");
+    CHECK(std::filesystem::exists(pinned / "first.json") == firstInstall.has_value());
+    CHECK(std::filesystem::exists(pinned / "second.json") == secondInstall.has_value());
+    CHECK(std::filesystem::is_empty(registry));
+}
+
+TEST_CASE("Theme installation preserves uncertainty after a published file fails directory sync", "[unit][theme]") {
+    test::TempDirectory registry;
+    test::TempDirectory staging;
+    ThemeEngine engine(registry.path);
+    writeTheme(staging.path, "candidate", "builtin:jgt-dark");
+    const auto candidate = engine.importTheme(staging.path / "candidate.json");
+    REQUIRE(candidate);
+    // O_PATH permits descriptor-relative publication and makes fsync fail with EBADF.
+    const os::UniqueFd directory(::open(registry.path.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
+    REQUIRE(directory);
+    const auto result = engine.installTheme(*candidate, directory.get(),
+        {core::deadlineAfter(std::chrono::seconds(5)), 256, {}});
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code == ErrorCode::THEME_003);
+    CHECK(result.error().systemError == EBADF);
+    CHECK(result.error().outcome == ErrorOutcome::DurabilityUncertain);
+    CHECK(engine.resolve("user:candidate").id == candidate->id);
 }
 
 TEST_CASE("Theme preview is transient, cancellable and commits the visible revision", "[unit][theme]") {

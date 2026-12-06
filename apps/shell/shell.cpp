@@ -27,7 +27,6 @@
 #include <set>
 #include <type_traits>
 
-#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -442,6 +441,10 @@ struct StudioState {
         std::string_view action;
         bool install;
         std::optional<Result<std::string>> result;
+
+        bool installUncertain() const {
+            return install && result && !*result && result->error().outcome == ErrorOutcome::DurabilityUncertain;
+        }
     };
 
     desktop::ListInput input;

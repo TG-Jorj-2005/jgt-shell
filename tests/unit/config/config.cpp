@@ -338,6 +338,27 @@ TEST_CASE("Config commit with a lock deadline leaves the store unchanged when th
                        core::deadlineAfter(std::chrono::milliseconds(40))));
 }
 
+TEST_CASE("Config commit uses the same deadline for the backup lock", "[unit][config]") {
+    Fixture fixture;
+    const auto paths = fixture.paths();
+    const ConfigStore store(paths);
+    const auto revision = store.commit(topBar, {});
+    REQUIRE(revision);
+    REQUIRE(paths.ensureDir(os::XdgDir::State));
+    const auto backups = paths.path(os::XdgDir::State) / "backups";
+    REQUIRE(fs::create_directory(backups));
+    const auto held = os::FileLock::acquire(backups);
+    REQUIRE(held);
+
+    const auto refused = store.commit(defaultJson, *revision, BackupStyle::Rotating,
+                                      core::deadlineAfter(std::chrono::milliseconds(40)));
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().systemError == EWOULDBLOCK);
+    CHECK(refused.error().outcome == ErrorOutcome::NotApplied);
+    CHECK(os::readFileBounded(paths.path(os::XdgDir::Config) / "config.json", maxBytes) == topBar);
+    CHECK_FALSE(fs::exists(backups / "backup-1"));
+}
+
 TEST_CASE("Config recovery refuses a symlinked application state directory", "[unit][config]") {
     Fixture fixture;
     const auto paths = fixture.paths();

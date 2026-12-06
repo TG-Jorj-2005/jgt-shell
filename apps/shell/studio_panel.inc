@@ -54,53 +54,17 @@ Result<os::UniqueFd> studioDirectory(const os::XdgPaths& paths, const char* name
     return directory;
 }
 
-Result<void> checkStudioThemeQuota(int directory) {
-    constexpr std::size_t maxThemes = 256;
-    constexpr std::size_t scanLimit = 512;
-    os::UniqueFd listing(::openat(directory, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-    if (!listing) return fail(ErrorCode::THEME_003, "Could not list installed themes", errno);
-    const auto close = [](DIR* stream) { ::closedir(stream); };
-    const std::unique_ptr<DIR, decltype(close)> stream(::fdopendir(listing.get()), close);
-    if (!stream) return fail(ErrorCode::THEME_003, "Could not list installed themes", errno);
-    listing.release();
-
-    std::size_t themes = 0;
-    std::size_t visited = 0;
-    while (visited < scanLimit) {
-        errno = 0;
-        const auto* entry = ::readdir(stream.get());
-        if (!entry) {
-            if (errno != 0) return fail(ErrorCode::THEME_003, "Could not read installed themes", errno);
-            return {};
-        }
-        const std::string_view name = entry->d_name;
-        if (name == "." || name == "..") continue;
-        ++visited;
-        if (!name.ends_with(".json")) continue;
-        struct stat status {};
-        if (::fstatat(directory, entry->d_name, &status, AT_SYMLINK_NOFOLLOW) != 0) {
-            return fail(ErrorCode::THEME_003, "Could not inspect installed theme", errno);
-        }
-        if (S_ISREG(status.st_mode) && ++themes >= maxThemes) {
-            return fail(ErrorCode::THEME_003, "Installed theme quota reached");
-        }
-    }
-    return fail(ErrorCode::THEME_003, "Installed theme scan limit reached");
-}
-
 Result<std::string> importStudioFile(const theme::ThemeEngine& engine, const os::XdgPaths& paths,
-                                    const std::string& path, bool install, os::CancellationToken token) {
+                                    const std::string& path, bool install, core::MonoTime lockDeadline,
+                                    os::CancellationToken token) {
     auto candidate = engine.importTheme(path);
     if (!candidate) return std::unexpected(candidate.error());
     if (install) {
         if (token.stopRequested()) return fail(ErrorCode::CORE_003, "Studio import expired");
         auto directory = studioDirectory(paths, "themes");
         if (!directory) return std::unexpected(directory.error());
-        const auto quota = checkStudioThemeQuota(directory->get());
-        if (!quota) return std::unexpected(quota.error());
-        if (token.stopRequested()) return fail(ErrorCode::CORE_003, "Studio import expired");
-        // The quota pins the verified directory. ThemeEngine still reopens its path for the install.
-        if (const auto installed = engine.installTheme(*candidate); !installed) {
+        if (const auto installed = engine.installTheme(*candidate, directory->get(),
+                {lockDeadline, 256, [token] { return token.stopRequested(); }}); !installed) {
             return std::unexpected(installed.error());
         }
     }
@@ -153,9 +117,10 @@ ipc::Json Shell::studioStatus() const {
     if (studio_.fileAction) {
         const auto& [request, action, install, result] = *studio_.fileAction;
         const bool done = result && result->has_value();
+        const bool uncertain = studio_.fileAction->installUncertain();
         fileAction = {{"request", request}, {"action", action},
-            {"state", !result ? "pending" : done ? "done" : "failed"},
-            {"id", done ? ipc::Json(**result) : ipc::Json(nullptr)}, {"installed", done && install},
+            {"state", !result ? "pending" : done ? "done" : uncertain ? "uncertain" : "failed"},
+            {"id", done ? ipc::Json(**result) : ipc::Json(nullptr)}, {"installed", install && (done || uncertain)},
             {"error", result && !done ? ipc::Json(errorInfo(result->error().code)->id) : ipc::Json(nullptr)}};
     }
     return {{"open", studio_.open}, {"previewing", studio_.previewing}, {"themes", studio_.catalogue.size()},
@@ -355,15 +320,13 @@ void Shell::persistStudioTheme() {
         return;
     }
     const auto stamp = ++studio_.commitGeneration;
+    const auto lockDeadline = core::deadlineAfter(seconds(3));
     auto commit = workers_->submit<void>({{0, 11}, stamp}, core::deadlineAfter(seconds(5)),
-        os::JobPriority::Interactive, 0, [paths = paths_, id = studio_.committed](os::CancellationToken token)
-            -> Result<void> {
+        os::JobPriority::Interactive, 0,
+        [paths = paths_, id = studio_.committed, lockDeadline](os::CancellationToken token) -> Result<void> {
             // A one-key edit merges into the latest document, so a revision that changed between
             // open and commit (for example a Settings flush) is retried once from a fresh read.
             Result<void> saved;
-            // Give up on a contended store lock well before the 5 s job deadline, so a timed-out
-            // job never commits after the panel has reported the failure.
-            const auto lockDeadline = core::deadlineAfter(seconds(3));
             for (int attempt = 0; attempt < 2; ++attempt) {
                 auto model = config::SettingsModel::open(config::ConfigStore(paths));
                 if (!model) return std::unexpected(model.error());
@@ -399,18 +362,21 @@ Result<ipc::Json> Shell::startStudioFileAction(std::string_view action, std::str
     if (const auto ready = ensureWorkers(); !ready) return std::unexpected(ready.error());
     const auto request = ++studio_.fileGeneration;
     auto argument = std::make_shared<const std::string>(std::move(input));
+    const auto lockDeadline = core::deadlineAfter(seconds(3));
     auto job = workers_->submit<std::string>({{0, 13}, request}, core::deadlineAfter(seconds(5)),
         os::JobPriority::Interactive, 0,
-        [paths = paths_, argument, action, install](os::CancellationToken token) -> Result<std::string> {
+        [paths = paths_, argument, action, install, lockDeadline](os::CancellationToken token) -> Result<std::string> {
             if (token.stopRequested()) return fail(ErrorCode::CORE_003, "Studio file action expired");
             const theme::ThemeEngine engine(userThemeDirectory(paths));
-            return action == "import" ? importStudioFile(engine, paths, *argument, install, token) :
+            return action == "import" ? importStudioFile(engine, paths, *argument, install, lockDeadline, token) :
                                         exportStudioFile(engine, paths, *argument, token);
         }, [this, request](Result<std::string> result) {
             if (!studio_.fileAction || studio_.fileAction->request != request) return;
             auto& actionStatus = *studio_.fileAction;
             actionStatus.result.emplace(std::move(result));
-            if (*actionStatus.result && actionStatus.install && studio_.open) loadStudioCatalogue();
+            if (actionStatus.install && studio_.open && (*actionStatus.result || actionStatus.installUncertain())) {
+                loadStudioCatalogue();
+            }
         });
     if (!job) return std::unexpected(job.error());
     studio_.fileInput = argument;

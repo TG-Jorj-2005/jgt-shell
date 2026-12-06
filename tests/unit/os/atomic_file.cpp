@@ -69,6 +69,58 @@ TEST_CASE("File lock with a deadline waits for a release and gives up at the dea
     CHECK(waited);
 }
 
+TEST_CASE("File lock releases an acquisition made after the deadline", "[unit]") {
+    TempDirectory temp;
+    const auto directory = openStorageDirectory(temp.path);
+    REQUIRE(directory);
+    const auto refused = FileLock::acquireAt(directory->get(), core::monoNow() - std::chrono::seconds(1));
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().systemError == ETIMEDOUT);
+    CHECK(refused.error().outcome == ErrorOutcome::NotApplied);
+    CHECK(FileLock::acquireAt(directory->get(), false));
+}
+
+TEST_CASE("A new storage file requires a vacant name, an available lock and approval", "[unit]") {
+    TempDirectory temp;
+    const auto directory = openStorageDirectory(temp.path);
+    REQUIRE(directory);
+    const auto path = temp.path / "new.json";
+    bool called = false;
+    const auto beforePublish = [&]() -> Result<void> {
+        called = true;
+        return fail(ErrorCode::CORE_003, "Publish refused", ECANCELED, ErrorOutcome::NotApplied);
+    };
+    const auto deadline = core::deadlineAfter(std::chrono::seconds(5));
+    REQUIRE(atomicWrite(path, "original"));
+    const auto existing = writeNewAt(directory->get(), "new.json", "replacement", deadline, beforePublish);
+    REQUIRE_FALSE(existing);
+    CHECK(existing.error().systemError == EEXIST);
+    CHECK(existing.error().outcome == ErrorOutcome::NotApplied);
+    CHECK_FALSE(called);
+    CHECK(readFileBounded(path, 64) == "original");
+    REQUIRE(fs::remove(path));
+
+    {
+        const auto held = FileLock::acquireAt(directory->get(), false);
+        REQUIRE(held);
+        const auto contended = writeNewAt(directory->get(), "new.json", "replacement",
+            core::deadlineAfter(std::chrono::milliseconds(40)), beforePublish);
+        REQUIRE_FALSE(contended);
+        CHECK(contended.error().systemError == EWOULDBLOCK);
+        CHECK(contended.error().outcome == ErrorOutcome::NotApplied);
+        CHECK_FALSE(called);
+        CHECK_FALSE(fs::exists(path));
+    }
+
+    const auto denied = writeNewAt(directory->get(), "new.json", "replacement", deadline, beforePublish);
+    REQUIRE_FALSE(denied);
+    CHECK(denied.error().code == ErrorCode::CORE_003);
+    CHECK(denied.error().systemError == ECANCELED);
+    CHECK(denied.error().outcome == ErrorOutcome::NotApplied);
+    CHECK(called);
+    CHECK_FALSE(fs::exists(path));
+}
+
 TEST_CASE("A base hash guards config creation and replacement", "[unit]") {
     TempDirectory temp;
     const auto path = temp.path / "config.json";
@@ -88,6 +140,26 @@ TEST_CASE("A base hash guards config creation and replacement", "[unit]") {
     REQUIRE_FALSE(missing);
     CHECK(missing.error().code == ErrorCode::CONFIG_004);
     CHECK_FALSE(fs::exists(path));
+}
+
+TEST_CASE("Storage revision hashing checks a large file within the byte limit", "[unit]") {
+    TempDirectory temp;
+    const auto path = temp.path / "data";
+    std::string contents(1024 * 1024, 'a');
+    const auto base = hashContent(contents);
+    REQUIRE(base);
+    REQUIRE(atomicWrite(path, contents));
+    const auto oversized = writeIfBaseHashMatches(path, "replacement", *base, contents.size() - 1);
+    REQUIRE_FALSE(oversized);
+    CHECK(oversized.error().systemError == EFBIG);
+    REQUIRE(writeIfBaseHashMatches(path, "replacement", *base, contents.size()));
+
+    contents.back() = 'b';
+    REQUIRE(atomicWrite(path, contents));
+    const auto conflict = writeIfBaseHashMatches(path, "replacement", *base, contents.size());
+    REQUIRE_FALSE(conflict);
+    CHECK(conflict.error().code == ErrorCode::CONFIG_004);
+    CHECK(readFileBounded(path, contents.size()) == contents);
 }
 
 TEST_CASE("Concurrent commits from one base have a single winner", "[unit]") {
@@ -123,6 +195,19 @@ TEST_CASE("Backup rotation retains the five newest committed snapshots", "[unit]
         }
     }
     CHECK(readFileBounded(temp.path / "last-known-good", 64) == "preserve");
+}
+
+TEST_CASE("Backup rotation gives up at its deadline while another writer holds the lock", "[unit]") {
+    TempDirectory temp;
+    const auto directory = openStorageDirectory(temp.path);
+    REQUIRE(directory);
+    const auto held = FileLock::acquireAt(directory->get(), false);
+    REQUIRE(held);
+    const auto result = rotateBackupsAt(directory->get(), "previous", {},
+                                        core::deadlineAfter(std::chrono::milliseconds(40)));
+    REQUIRE_FALSE(result);
+    CHECK(result.error().systemError == EWOULDBLOCK);
+    CHECK_FALSE(fs::exists(temp.path / "backup-1"));
 }
 
 TEST_CASE("A failed config publish preserves the existing backup history", "[unit]") {

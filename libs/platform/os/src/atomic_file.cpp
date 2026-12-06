@@ -95,7 +95,7 @@ Result<UniqueFd> openAt(int dir, const char* name) {
     return fd;
 }
 
-Result<std::string> readBounded(int fd, std::size_t limit) {
+Result<void> checkReadSize(int fd, std::size_t limit) {
     struct stat status {};
     if (::fstat(fd, &status) < 0) {
         return storageError("Could not inspect storage file", errno);
@@ -105,6 +105,13 @@ Result<std::string> readBounded(int fd, std::size_t limit) {
     }
     if (std::cmp_greater(status.st_size, limit)) {
         return storageError("Storage file exceeds size limit", EFBIG);
+    }
+    return {};
+}
+
+Result<std::string> readBounded(int fd, std::size_t limit) {
+    if (auto checked = checkReadSize(fd, limit); !checked) {
+        return std::unexpected(checked.error());
     }
     std::string contents;
     std::array<char, 8192> buffer;
@@ -132,6 +139,45 @@ Result<std::string> readBounded(int fd, std::size_t limit) {
 Result<std::string> readAt(int dir, const char* name, std::size_t limit) {
     const auto fd = openAt(dir, name);
     return fd ? readBounded(fd->get(), limit) : Result<std::string>(std::unexpected(fd.error()));
+}
+
+Result<ContentHash> hashAt(int dir, const char* name, std::size_t limit) {
+    const auto fd = openAt(dir, name);
+    if (!fd) {
+        return std::unexpected(fd.error());
+    }
+    if (auto checked = checkReadSize(fd->get(), limit); !checked) {
+        return std::unexpected(checked.error());
+    }
+    const std::unique_ptr<EVP_MD_CTX, decltype(&::EVP_MD_CTX_free)> digest(
+        ::EVP_MD_CTX_new(), ::EVP_MD_CTX_free);
+    if (!digest || ::EVP_DigestInit_ex(digest.get(), ::EVP_sha256(), nullptr) != 1) {
+        return storageError("Could not initialize storage hash");
+    }
+
+    std::array<char, 64 * 1024> buffer;
+    for (auto remaining = limit;;) {
+        const auto count = ::read(fd->get(), buffer.data(),
+                                  remaining < buffer.size() ? remaining + 1 : buffer.size());
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) return storageError("Could not read storage file", errno);
+        if (count == 0) break;
+        if (std::cmp_greater(count, remaining)) {
+            return storageError("Storage file exceeds size limit", EFBIG);
+        }
+        const auto bytes = static_cast<std::size_t>(count);
+        if (::EVP_DigestUpdate(digest.get(), buffer.data(), bytes) != 1) {
+            return storageError("Could not hash storage contents");
+        }
+        remaining -= bytes;
+    }
+
+    ContentHash hash{};
+    unsigned size = 0;
+    if (::EVP_DigestFinal_ex(digest.get(), hash.data(), &size) != 1 || size != hash.size()) {
+        return storageError("Could not finalize storage hash");
+    }
+    return hash;
 }
 
 class PendingFile {
@@ -326,11 +372,14 @@ Result<FileLock> FileLock::acquire(const fs::path& directory, bool wait) {
 Result<FileLock> FileLock::acquireAt(int directory, core::MonoTime deadline) {
     for (;;) {
         auto lock = acquireAt(directory, false);
-        if (lock || lock.error().systemError != EWOULDBLOCK || core::monoNow() >= deadline) {
+        const auto now = core::monoNow();
+        if (lock) {
+            if (now > deadline) return storageError("Storage lock deadline expired", ETIMEDOUT);
             return lock;
         }
+        if (lock.error().systemError != EWOULDBLOCK || now >= deadline) return lock;
         std::this_thread::sleep_for(std::min<core::MonoTime::duration>(std::chrono::milliseconds(10),
-                                                                       deadline - core::monoNow()));
+                                                                       deadline - now));
     }
 }
 
@@ -432,6 +481,28 @@ Result<void> atomicWriteAt(int directory, std::string_view name, std::string_vie
     return writeAt(directory, std::string(name).c_str(), contents);
 } catch (const std::bad_alloc&) {
     return storageError("Could not allocate storage path");
+}
+
+Result<void> writeNewAt(int directory, const std::string& name, std::string_view contents,
+                        core::MonoTime lockDeadline,
+                        const std::function<Result<void>()>& beforePublish) try {
+    if (!validStorageName(name)) {
+        return storageError("Invalid storage filename");
+    }
+    const auto lock = FileLock::acquireAt(directory, lockDeadline);
+    if (!lock) return std::unexpected(lock.error());
+
+    struct stat status {};
+    if (::fstatat(directory, name.c_str(), &status, AT_SYMLINK_NOFOLLOW) == 0) {
+        return storageError("Storage file already exists", EEXIST);
+    }
+    if (errno != ENOENT) {
+        return storageError("Could not inspect storage file", errno);
+    }
+    if (auto ready = beforePublish(); !ready) return ready;
+    return writeAt(directory, name.c_str(), contents, RENAME_NOREPLACE);
+} catch (const std::bad_alloc&) {
+    return storageError("Could not allocate storage write state");
 }
 
 Result<void> archiveFile(const fs::path& path, std::string_view archiveName,
@@ -607,14 +678,10 @@ Result<void> writeIfBaseHashMatches(const fs::path& path, std::string_view conte
         return std::unexpected(lock.error());
     }
 
-    const auto current = readAt(dir, file->name.c_str(), maxBaseBytes);
+    const auto current = hashAt(dir, file->name.c_str(), maxBaseBytes);
     std::optional<ContentHash> actual;
     if (current) {
-        const auto hash = hashContent(*current);
-        if (!hash) {
-            return std::unexpected(hash.error());
-        }
-        actual = *hash;
+        actual = *current;
     } else if (current.error().systemError != ENOENT) {
         return std::unexpected(current.error());
     }
@@ -638,8 +705,9 @@ Result<void> rotateBackups(const fs::path& directory, std::string_view previousC
 }
 
 Result<void> rotateBackupsAt(int dir, std::string_view previousContents,
-                             const std::function<Result<void>()>& publish) try {
-    auto lock = FileLock::acquireAt(dir, true);
+                             const std::function<Result<void>()>& publish,
+                             std::optional<core::MonoTime> lockDeadline) try {
+    const auto lock = lockDeadline ? FileLock::acquireAt(dir, *lockDeadline) : FileLock::acquireAt(dir, true);
     if (!lock) {
         return std::unexpected(lock.error());
     }

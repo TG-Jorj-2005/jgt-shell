@@ -24,8 +24,8 @@ public:
     static Result<FileLock> acquire(const std::filesystem::path& directory, bool wait = true);
     // Use this overload when surrounding operations already pin the directory.
     static Result<FileLock> acquireAt(int directory, bool wait);
-    // Polls a contended lock until the monotonic deadline, then reports EWOULDBLOCK. Worker
-    // jobs use it so a held lock cannot outlast the job deadline and commit after a timeout.
+    // At the deadline a contended lock reports EWOULDBLOCK. Acquisition after the deadline
+    // releases the lock and reports ETIMEDOUT.
     static Result<FileLock> acquireAt(int directory, core::MonoTime deadline);
 
 private:
@@ -46,6 +46,10 @@ Result<std::string> readFileBoundedAt(int directory, std::string_view name, std:
 // Replaces path with a private file. DurabilityUncertain means rename succeeded.
 Result<void> atomicWrite(const std::filesystem::path& path, std::string_view contents);
 Result<void> atomicWriteAt(int directory, std::string_view name, std::string_view contents);
+// Requires a vacant name. Runs beforePublish while holding directory/.lock through publication.
+Result<void> writeNewAt(int directory, const std::string& name, std::string_view contents,
+                        core::MonoTime lockDeadline,
+                        const std::function<Result<void>()>& beforePublish);
 
 // Archive contents already read from path, or copy the regular file if no contents
 // are supplied. An existing archive is preserved.
@@ -80,6 +84,7 @@ Result<void> writeIfBaseHashMatches(const std::filesystem::path& path, std::stri
 Result<void> rotateBackups(const std::filesystem::path& directory, std::string_view previousContents,
                            const std::function<Result<void>()>& publish = {});
 Result<void> rotateBackupsAt(int directory, std::string_view previousContents,
-                             const std::function<Result<void>()>& publish = {});
+                             const std::function<Result<void>()>& publish = {},
+                             std::optional<core::MonoTime> lockDeadline = {});
 
 } // namespace jgt::os

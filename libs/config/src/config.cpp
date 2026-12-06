@@ -633,11 +633,12 @@ Result<Revision> ConfigStore::commit(std::string_view edit, Revision base, Backu
     if (!lock) {
         return std::unexpected(lock.error());
     }
-    return commitLocked(directory->get(), edit, base, false, backup);
+    return commitLocked(directory->get(), edit, base, false, backup, lockDeadline);
 }
 
 Result<Revision> ConfigStore::commitLocked(int directory, std::string_view edit, Revision base, bool restore,
-                                           BackupStyle backup) const {
+                                           BackupStyle backup,
+                                           std::optional<core::MonoTime> lockDeadline) const {
     const auto source = os::openFileForReadAt(directory, activeName);
     const auto old = source ? os::readFileBounded(source->get(), maxBytes) :
         Result<std::string>(std::unexpected(source.error()));
@@ -686,7 +687,7 @@ Result<Revision> ConfigStore::commitLocked(int directory, std::string_view edit,
             return std::unexpected(backups.error());
         }
         if (auto saved = os::rotateBackupsAt(backups->get(), *old,
-                [&] { return os::atomicWriteAt(directory, activeName, edit); }); !saved) {
+                [&] { return os::atomicWriteAt(directory, activeName, edit); }, lockDeadline); !saved) {
             return std::unexpected(saved.error());
         }
     } else if (auto written = os::atomicWriteAt(directory, activeName, edit); !written) {

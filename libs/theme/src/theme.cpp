@@ -14,6 +14,10 @@
 #include <utility>
 #include <variant>
 
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+
 #include <jgt/core/detail/bounded_json.hpp>
 #include <jgt/os/atomic_file.hpp>
 
@@ -647,6 +651,38 @@ Result<Theme> customTheme(const Json& document, const std::filesystem::path& dir
     return theme;
 }
 
+Result<void> checkInstallQuota(int directory, std::size_t maxThemes) {
+    constexpr std::size_t scanLimit = 512;
+    os::UniqueFd listing(::openat(directory, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (!listing) return fail(importCode, "Could not list installed themes", errno, ErrorOutcome::NotApplied);
+    const auto close = [](DIR* stream) { ::closedir(stream); };
+    const std::unique_ptr<DIR, decltype(close)> stream(::fdopendir(listing.get()), close);
+    if (!stream) return fail(importCode, "Could not list installed themes", errno, ErrorOutcome::NotApplied);
+    listing.release();
+
+    std::size_t themes = 0;
+    std::size_t visited = 0;
+    while (visited < scanLimit && themes < maxThemes) {
+        errno = 0;
+        const auto* entry = ::readdir(stream.get());
+        if (!entry) {
+            if (errno != 0) return fail(importCode, "Could not read installed themes", errno, ErrorOutcome::NotApplied);
+            return {};
+        }
+        const std::string_view name = entry->d_name;
+        if (name == "." || name == "..") continue;
+        ++visited;
+        if (!name.ends_with(".json")) continue;
+        struct stat status {};
+        if (::fstatat(directory, entry->d_name, &status, AT_SYMLINK_NOFOLLOW) != 0) {
+            return fail(importCode, "Could not inspect installed theme", errno, ErrorOutcome::NotApplied);
+        }
+        if (S_ISREG(status.st_mode)) ++themes;
+    }
+    return fail(importCode, themes >= maxThemes ? "Installed theme quota reached" : "Installed theme scan limit reached",
+                {}, ErrorOutcome::NotApplied);
+}
+
 } // namespace
 
 bool Theme::valid() const {
@@ -766,17 +802,22 @@ Result<std::string> ThemeEngine::exportTheme(const Theme& theme) const try {
     return fail(invalidCode, "Cannot serialize the theme document");
 }
 
-Result<void> ThemeEngine::installTheme(const Theme& theme) const try {
-    if (directory_.empty()) return fail(importCode, "User theme directory is unavailable");
+Result<void> ThemeEngine::installTheme(const Theme& theme, int directory, const InstallLimits& limits) const try {
     const auto validated = customTheme(theme.document, {});
     if (!validated) return std::unexpected(validated.error());
-    const auto result = os::writeIfBaseHashMatches(directory_ / (validated->id.substr(5) + ".json"),
-                                                  validated->document.dump(2) + "\n", {}, maxBytes);
-    if (!result) {
+    const auto result = os::writeNewAt(directory, validated->id.substr(5) + ".json",
+        validated->document.dump(2) + "\n", limits.lockDeadline, [&] -> Result<void> {
+            const auto quota = checkInstallQuota(directory, limits.maxThemes);
+            if (limits.cancelled && limits.cancelled()) {
+                return fail(ErrorCode::CORE_003, "Theme install expired", {}, ErrorOutcome::NotApplied);
+            }
+            return quota;
+        });
+    if (!result && result.error().code != importCode && result.error().code != ErrorCode::CORE_003) {
         return fail(importCode, "Could not install theme under a new ID", result.error().systemError,
                     result.error().outcome);
     }
-    return {};
+    return result;
 } catch (const std::exception&) {
     return fail(importCode, "Cannot install the theme document");
 }
