@@ -95,7 +95,8 @@ Result<UniqueFd> openAt(int dir, const char* name) {
     return fd;
 }
 
-Result<void> checkReadSize(int fd, std::size_t limit) {
+// Returns the current size of a regular file that fits the limit.
+Result<std::size_t> checkReadSize(int fd, std::size_t limit) {
     struct stat status {};
     if (::fstat(fd, &status) < 0) {
         return storageError("Could not inspect storage file", errno);
@@ -103,17 +104,20 @@ Result<void> checkReadSize(int fd, std::size_t limit) {
     if (!S_ISREG(status.st_mode)) {
         return storageError("Storage file is not regular");
     }
-    if (std::cmp_greater(status.st_size, limit)) {
+    if (status.st_size < 0 || std::cmp_greater(status.st_size, limit)) {
         return storageError("Storage file exceeds size limit", EFBIG);
     }
-    return {};
+    return static_cast<std::size_t>(status.st_size);
 }
 
 Result<std::string> readBounded(int fd, std::size_t limit) {
-    if (auto checked = checkReadSize(fd, limit); !checked) {
-        return std::unexpected(checked.error());
+    const auto size = checkReadSize(fd, limit);
+    if (!size) {
+        return std::unexpected(size.error());
     }
     std::string contents;
+    // Callers reserve memory for the file size; growing by doubling could hold twice that.
+    contents.reserve(*size);
     std::array<char, 8192> buffer;
     for (;;) {
         const auto remaining = limit - contents.size();
@@ -499,7 +503,9 @@ Result<void> writeNewAt(int directory, const std::string& name, std::string_view
     if (errno != ENOENT) {
         return storageError("Could not inspect storage file", errno);
     }
-    if (auto ready = beforePublish(); !ready) return ready;
+    if (beforePublish) {
+        if (auto ready = beforePublish(); !ready) return ready;
+    }
     return writeAt(directory, name.c_str(), contents, RENAME_NOREPLACE);
 } catch (const std::bad_alloc&) {
     return storageError("Could not allocate storage write state");
