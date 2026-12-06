@@ -440,9 +440,11 @@ struct StudioState {
         std::uint64_t request;
         std::string_view action;
         bool install;
+        core::MonoTime deadline;
         std::optional<Result<std::string>> result;
+        bool installTimedOut = false;
 
-        bool installUncertain() const {
+        bool installDurabilityUncertain() const {
             return install && result && !*result && result->error().outcome == ErrorOutcome::DurabilityUncertain;
         }
     };

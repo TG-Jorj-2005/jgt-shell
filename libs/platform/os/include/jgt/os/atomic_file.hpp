@@ -24,8 +24,8 @@ public:
     static Result<FileLock> acquire(const std::filesystem::path& directory, bool wait = true);
     // Use this overload when surrounding operations already pin the directory.
     static Result<FileLock> acquireAt(int directory, bool wait);
-    // At the deadline a contended lock reports EWOULDBLOCK. Acquisition after the deadline
-    // releases the lock and reports ETIMEDOUT.
+    // At the deadline a contended lock reports EWOULDBLOCK. Starting or acquiring after the
+    // deadline reports ETIMEDOUT and leaves no lock held.
     static Result<FileLock> acquireAt(int directory, core::MonoTime deadline);
 
 private:
@@ -47,9 +47,11 @@ Result<std::string> readFileBoundedAt(int directory, std::string_view name, std:
 Result<void> atomicWrite(const std::filesystem::path& path, std::string_view contents);
 Result<void> atomicWriteAt(int directory, std::string_view name, std::string_view contents);
 // Requires a vacant name. Runs beforePublish while holding directory/.lock through publication.
+// Checks cancelled after syncing the temporary file, just before publication.
 Result<void> writeNewAt(int directory, const std::string& name, std::string_view contents,
                         core::MonoTime lockDeadline,
-                        const std::function<Result<void>()>& beforePublish);
+                        const std::function<Result<void>()>& beforePublish,
+                        const std::function<bool()>& cancelled = {});
 
 // Archive contents already read from path, or copy the regular file if no contents
 // are supplied. An existing archive is preserved.
@@ -66,7 +68,7 @@ struct ArchivePolicy {
 enum class ArchiveOutcome { Archived, Duplicate };
 
 // Archives path as <name>.invalid-<stamp>, from contents already read or from a pinned file descriptor,
-// with bounded work: at most maxCopyBytes are read from the source and from the newest archive.
+// reading at most maxCopyBytes from the source and comparing only an archive of the same size as the copy.
 // The copy is skipped (Duplicate) when the newest archive already holds the same bytes with the
 // same truncation. Afterwards the oldest of this file's own archives beyond policy.keep are
 // removed; only regular files owned by the caller are considered or removed.

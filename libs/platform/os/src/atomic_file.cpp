@@ -145,6 +145,29 @@ Result<std::string> readAt(int dir, const char* name, std::size_t limit) {
     return fd ? readBounded(fd->get(), limit) : Result<std::string>(std::unexpected(fd.error()));
 }
 
+bool matchesArchiveAt(int dir, const char* name, std::string_view bytes) {
+    struct stat status {};
+    if (::fstatat(dir, name, &status, AT_SYMLINK_NOFOLLOW) < 0 || !S_ISREG(status.st_mode) ||
+        status.st_uid != ::geteuid() || !std::cmp_equal(status.st_size, bytes.size())) {
+        return false;
+    }
+    const auto fd = openAt(dir, name);
+    if (!fd || checkReadSize(fd->get(), bytes.size()) != bytes.size()) {
+        return false;
+    }
+    std::array<char, 8192> buffer;
+    for (std::size_t offset = 0; offset < bytes.size();) {
+        const auto count = ::pread(fd->get(), buffer.data(), std::min(buffer.size(), bytes.size() - offset),
+                                   static_cast<off_t>(offset));
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return false;
+        const auto length = static_cast<std::size_t>(count);
+        if (std::string_view(buffer.data(), length) != bytes.substr(offset, length)) return false;
+        offset += length;
+    }
+    return checkReadSize(fd->get(), bytes.size()) == bytes.size();
+}
+
 Result<ContentHash> hashAt(int dir, const char* name, std::size_t limit) {
     const auto fd = openAt(dir, name);
     if (!fd) {
@@ -221,12 +244,31 @@ public:
         return storageError("Could not find an unused temporary filename", EEXIST);
     }
 
-    Result<void> replace(const char* target, unsigned flags = 0) {
-        if (::renameat2(directory_, name_.data(), directory_, target, flags) < 0) {
-            return storageError("Could not replace storage file", errno);
+    Result<void> replace(const char* target, unsigned flags, const std::function<bool()>& cancelled) {
+        if (cancelled && cancelled()) {
+            return fail(ErrorCode::CORE_003, "Storage write cancelled", {}, NotApplied);
         }
-        pending_ = false;
-        return sync(directory_, "Could not sync storage directory after rename", DurabilityUncertain);
+        if (::renameat2(directory_, name_.data(), directory_, target, flags) == 0) {
+            pending_ = false;
+            return sync(directory_, "Could not sync storage directory after rename", DurabilityUncertain);
+        }
+        const auto renameError = errno;
+        if (flags != RENAME_NOREPLACE || (renameError != EINVAL && renameError != ENOSYS)) {
+            return storageError("Could not replace storage file", renameError);
+        }
+        if (cancelled && cancelled()) {
+            return fail(ErrorCode::CORE_003, "Storage write cancelled", {}, NotApplied);
+        }
+        if (::linkat(directory_, name_.data(), directory_, target, 0) < 0) {
+            return storageError("Could not link storage file", errno);
+        }
+        const auto unlinkError = ::unlinkat(directory_, name_.data(), 0) < 0 ? errno : 0;
+        pending_ = unlinkError != 0 && unlinkError != ENOENT;
+        const auto synced = sync(directory_, "Could not sync storage directory after link", DurabilityUncertain);
+        if (pending_) {
+            return storageError("Could not remove temporary storage file after link", unlinkError, DurabilityUncertain);
+        }
+        return synced;
     }
 
 private:
@@ -235,7 +277,8 @@ private:
     bool pending_ = false;
 };
 
-Result<void> publish(PendingFile& pending, UniqueFd& file, const char* name, unsigned flags = 0) {
+Result<void> publish(PendingFile& pending, UniqueFd& file, const char* name, unsigned flags,
+                     const std::function<bool()>& cancelled = {}) {
     if (auto synced = sync(file.get(), "Could not sync temporary storage file", NotApplied);
         !synced) {
         return synced;
@@ -243,11 +286,11 @@ Result<void> publish(PendingFile& pending, UniqueFd& file, const char* name, uns
     if (::close(file.release()) < 0) {
         return storageError("Could not close temporary storage file", errno);
     }
-    return pending.replace(name, flags);
+    return pending.replace(name, flags, cancelled);
 }
 
 Result<void> writeAt(int directory, const char* name, std::string_view contents,
-                     unsigned flags = 0) {
+                     unsigned flags = 0, const std::function<bool()>& cancelled = {}) {
     PendingFile pending(directory);
     auto file = pending.create();
     if (!file) {
@@ -264,7 +307,7 @@ Result<void> writeAt(int directory, const char* name, std::string_view contents,
         }
         contents.remove_prefix(static_cast<std::size_t>(count));
     }
-    return publish(pending, *file, name, flags);
+    return publish(pending, *file, name, flags, cancelled);
 }
 
 constexpr std::string_view truncatedSuffix = "-truncated";
@@ -374,6 +417,9 @@ Result<FileLock> FileLock::acquire(const fs::path& directory, bool wait) {
 }
 
 Result<FileLock> FileLock::acquireAt(int directory, core::MonoTime deadline) {
+    if (core::monoNow() > deadline) {
+        return storageError("Storage lock deadline expired", ETIMEDOUT);
+    }
     for (;;) {
         auto lock = acquireAt(directory, false);
         const auto now = core::monoNow();
@@ -384,6 +430,7 @@ Result<FileLock> FileLock::acquireAt(int directory, core::MonoTime deadline) {
         if (lock.error().systemError != EWOULDBLOCK || now >= deadline) return lock;
         std::this_thread::sleep_for(std::min<core::MonoTime::duration>(std::chrono::milliseconds(10),
                                                                        deadline - now));
+        if (core::monoNow() >= deadline) return lock;
     }
 }
 
@@ -405,8 +452,8 @@ Result<FileLock> FileLock::acquireAt(int directory, bool wait) {
         return storageError("Storage lock ownership or permissions are unsafe");
     }
     while (::flock(fd.get(), LOCK_EX | (wait ? 0 : LOCK_NB)) < 0) {
-        if (errno != EINTR) {
-            return storageError("Could not acquire storage lock", errno);
+        if (errno != EINTR || !wait) {
+            return storageError("Could not acquire storage lock", errno == EINTR ? EWOULDBLOCK : errno);
         }
     }
     return FileLock(std::move(fd));
@@ -489,7 +536,8 @@ Result<void> atomicWriteAt(int directory, std::string_view name, std::string_vie
 
 Result<void> writeNewAt(int directory, const std::string& name, std::string_view contents,
                         core::MonoTime lockDeadline,
-                        const std::function<Result<void>()>& beforePublish) try {
+                        const std::function<Result<void>()>& beforePublish,
+                        const std::function<bool()>& cancelled) try {
     if (!validStorageName(name)) {
         return storageError("Invalid storage filename");
     }
@@ -506,7 +554,7 @@ Result<void> writeNewAt(int directory, const std::string& name, std::string_view
     if (beforePublish) {
         if (auto ready = beforePublish(); !ready) return ready;
     }
-    return writeAt(directory, name.c_str(), contents, RENAME_NOREPLACE);
+    return writeAt(directory, name.c_str(), contents, RENAME_NOREPLACE, cancelled);
 } catch (const std::bad_alloc&) {
     return storageError("Could not allocate storage write state");
 }
@@ -642,11 +690,9 @@ Result<ArchiveOutcome> archiveInvalidAt(int dir, std::string_view filename, std:
     }
 
     auto outcome = ArchiveOutcome::Archived;
-    if (!newest.empty() && newest.rbegin()->ends_with(truncatedSuffix) == truncated) {
-        const auto existing = readAt(dir, newest.rbegin()->c_str(), policy.maxCopyBytes);
-        if (existing && *existing == bytes) {
-            outcome = ArchiveOutcome::Duplicate;
-        }
+    if (!newest.empty() && newest.rbegin()->ends_with(truncatedSuffix) == truncated &&
+        matchesArchiveAt(dir, newest.rbegin()->c_str(), bytes)) {
+        outcome = ArchiveOutcome::Duplicate;
     }
     if (outcome == ArchiveOutcome::Archived) {
         auto name = prefix + std::string(stamp);

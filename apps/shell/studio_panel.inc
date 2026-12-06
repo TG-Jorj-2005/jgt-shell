@@ -115,12 +115,16 @@ ipc::Json Shell::studioStatus() const {
     const auto selected = studio_.input.selected();
     ipc::Json fileAction = nullptr;
     if (studio_.fileAction) {
-        const auto& [request, action, install, result] = *studio_.fileAction;
+        const auto& status = *studio_.fileAction;
+        const auto& result = status.result;
         const bool done = result && result->has_value();
-        const bool uncertain = studio_.fileAction->installUncertain();
-        fileAction = {{"request", request}, {"action", action},
+        const bool durabilityUncertain = status.installDurabilityUncertain();
+        const bool uncertain = status.installTimedOut || durabilityUncertain;
+        const auto installed = status.installTimedOut && !durabilityUncertain ? ipc::Json(nullptr) :
+            ipc::Json(status.install && (done || durabilityUncertain));
+        fileAction = {{"request", status.request}, {"action", status.action},
             {"state", !result ? "pending" : done ? "done" : uncertain ? "uncertain" : "failed"},
-            {"id", done ? ipc::Json(**result) : ipc::Json(nullptr)}, {"installed", install && (done || uncertain)},
+            {"id", done ? ipc::Json(**result) : ipc::Json(nullptr)}, {"installed", installed},
             {"error", result && !done ? ipc::Json(errorInfo(result->error().code)->id) : ipc::Json(nullptr)}};
     }
     return {{"open", studio_.open}, {"previewing", studio_.previewing}, {"themes", studio_.catalogue.size()},
@@ -362,8 +366,10 @@ Result<ipc::Json> Shell::startStudioFileAction(std::string_view action, std::str
     if (const auto ready = ensureWorkers(); !ready) return std::unexpected(ready.error());
     const auto request = ++studio_.fileGeneration;
     auto argument = std::make_shared<const std::string>(std::move(input));
-    const auto lockDeadline = core::deadlineAfter(seconds(3));
-    auto job = workers_->submit<std::string>({{0, 13}, request}, core::deadlineAfter(seconds(5)),
+    const auto submitted = core::monoNow();
+    const auto lockDeadline = core::deadlineAfter(seconds(3), submitted);
+    const auto deadline = core::deadlineAfter(seconds(5), submitted);
+    auto job = workers_->submit<std::string>({{0, 13}, request}, deadline,
         os::JobPriority::Interactive, 0,
         [paths = paths_, argument, action, install, lockDeadline](os::CancellationToken token) -> Result<std::string> {
             if (token.stopRequested()) return fail(ErrorCode::CORE_003, "Studio file action expired");
@@ -373,14 +379,16 @@ Result<ipc::Json> Shell::startStudioFileAction(std::string_view action, std::str
         }, [this, request](Result<std::string> result) {
             if (!studio_.fileAction || studio_.fileAction->request != request) return;
             auto& actionStatus = *studio_.fileAction;
+            actionStatus.installTimedOut = actionStatus.install && !result && core::monoNow() >= actionStatus.deadline;
             actionStatus.result.emplace(std::move(result));
-            if (actionStatus.install && studio_.open && (*actionStatus.result || actionStatus.installUncertain())) {
+            if (actionStatus.install && studio_.open &&
+                (*actionStatus.result || actionStatus.installTimedOut || actionStatus.installDurabilityUncertain())) {
                 loadStudioCatalogue();
             }
         });
     if (!job) return std::unexpected(job.error());
     studio_.fileInput = argument;
-    studio_.fileAction = StudioState::FileAction{request, action, install, std::nullopt};
+    studio_.fileAction = StudioState::FileAction{request, action, install, deadline, std::nullopt};
     studio_.fileJob = std::move(*job);
     return ipc::Json{{"request", request}};
 }

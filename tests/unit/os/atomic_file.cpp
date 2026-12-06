@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cerrno>
+#include <poll.h>
 #include <string>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <thread>
 #include <vector>
@@ -69,7 +71,7 @@ TEST_CASE("File lock with a deadline waits for a release and gives up at the dea
     CHECK(waited);
 }
 
-TEST_CASE("File lock releases an acquisition made after the deadline", "[unit]") {
+TEST_CASE("File lock with an expired deadline leaves the directory untouched", "[unit]") {
     TempDirectory temp;
     const auto directory = openStorageDirectory(temp.path);
     REQUIRE(directory);
@@ -77,6 +79,7 @@ TEST_CASE("File lock releases an acquisition made after the deadline", "[unit]")
     REQUIRE_FALSE(refused);
     CHECK(refused.error().systemError == ETIMEDOUT);
     CHECK(refused.error().outcome == ErrorOutcome::NotApplied);
+    CHECK_FALSE(fs::exists(temp.path / ".lock"));
     CHECK(FileLock::acquireAt(directory->get(), false));
 }
 
@@ -119,6 +122,29 @@ TEST_CASE("A new storage file requires a vacant name, an available lock and appr
     CHECK(denied.error().outcome == ErrorOutcome::NotApplied);
     CHECK(called);
     CHECK_FALSE(fs::exists(path));
+}
+
+TEST_CASE("A cancelled new storage write removes its temporary file before publication", "[unit]") {
+    TempDirectory temp;
+    const auto directory = openStorageDirectory(temp.path);
+    REQUIRE(directory);
+    const auto deadline = core::deadlineAfter(std::chrono::seconds(5));
+    constexpr std::string_view contents = "contents";
+    bool hadTemporaryContents = false;
+    const auto cancelled = [&] {
+        hadTemporaryContents = std::ranges::any_of(fs::directory_iterator(temp.path), [&](const auto& entry) {
+            return entry.path().filename().native().starts_with(".jgt-tmp-") &&
+                entry.file_size() == contents.size();
+        });
+        return true;
+    };
+    const auto result = writeNewAt(directory->get(), "new.json", contents, deadline, {}, cancelled);
+    REQUIRE_FALSE(result);
+    CHECK(result.error().code == ErrorCode::CORE_003);
+    CHECK(result.error().outcome == ErrorOutcome::NotApplied);
+    CHECK(hadTemporaryContents);
+    CHECK_FALSE(fs::exists(temp.path / "new.json"));
+    CHECK(std::distance(fs::directory_iterator(temp.path), fs::directory_iterator()) == 1);
 }
 
 TEST_CASE("A base hash guards config creation and replacement", "[unit]") {
@@ -329,6 +355,25 @@ TEST_CASE("Invalid archives are bounded, deduplicated and pruned", "[unit]") {
 
     CHECK_FALSE(archiveInvalid(source, "20260101T000000Z-8", opened->get(), {.maxCopyBytes = 4, .keep = 0}));
     CHECK_FALSE(archiveInvalid(source, "bad/name", std::string_view("other"), policy));
+}
+
+TEST_CASE("Invalid archive deduplication skips opening a differently sized archive", "[unit]") {
+    TempDirectory temp;
+    const auto source = temp.path / "history.json";
+    const auto previous = temp.path / "history.json.invalid-20260101T000000Z-1";
+    REQUIRE(atomicWrite(previous, ""));
+    fs::resize_file(previous, 4 * 1024 * 1024);
+    const UniqueFd events(::inotify_init1(IN_CLOEXEC | IN_NONBLOCK));
+    REQUIRE(events);
+    REQUIRE(::inotify_add_watch(events.get(), previous.c_str(), IN_OPEN) >= 0);
+
+    const auto result = archiveInvalid(source, "20260101T000000Z-2", std::string_view("tiny"),
+                                       {.maxCopyBytes = 16, .keep = 2});
+    REQUIRE(result);
+    CHECK(*result == ArchiveOutcome::Archived);
+    CHECK(readFileBounded(temp.path / "history.json.invalid-20260101T000000Z-2", 16) == "tiny");
+    pollfd event{events.get(), POLLIN, 0};
+    CHECK(::poll(&event, 1, 0) == 0);
 }
 
 TEST_CASE("Bounded reads preserve binary data and reject oversized or special files", "[unit]") {

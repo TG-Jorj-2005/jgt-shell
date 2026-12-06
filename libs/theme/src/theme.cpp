@@ -812,7 +812,7 @@ Result<void> ThemeEngine::installTheme(const Theme& theme, int directory, const 
                 return fail(ErrorCode::CORE_003, "Theme install expired", {}, ErrorOutcome::NotApplied);
             }
             return quota;
-        });
+        }, limits.cancelled);
     if (!result && result.error().code != importCode && result.error().code != ErrorCode::CORE_003) {
         return fail(importCode, "Could not install theme under a new ID", result.error().systemError,
                     result.error().outcome);
