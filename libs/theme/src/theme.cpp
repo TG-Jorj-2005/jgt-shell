@@ -615,13 +615,14 @@ Result<Theme> decodeState(const Result<std::string>& bytes) {
     return theme;
 }
 
-Result<void> preserveInvalidState(const std::filesystem::path& path,
+Result<void> preserveInvalidState(int directory, std::string_view name,
                                  std::variant<std::string_view, int> source) {
     using namespace std::chrono;
     const auto now = system_clock::now();
     const auto stamp = std::format("{:%Y%m%dT%H%M%SZ}-{}", floor<seconds>(now),
                                   duration_cast<nanoseconds>(now.time_since_epoch()).count());
-    const auto archived = os::archiveInvalid(path, stamp, source, {.maxCopyBytes = maxStateBytes, .keep = 5});
+    const auto archived = os::archiveInvalidAt(directory, name, stamp, source,
+                                               {.maxCopyBytes = maxStateBytes, .keep = 5});
     if (!archived) return fail(invalidCode, "Could not preserve invalid theme state",
                               archived.error().systemError, ErrorOutcome::NotApplied);
     return {};
@@ -812,11 +813,13 @@ Result<void> ThemeEngine::persist(const Theme& next, Diff& diff) {
     if (!bytes) return std::unexpected(bytes.error());
     const auto backup = encodeState(committed_->theme);
     if (!backup) return std::unexpected(backup.error());
-    const auto lock = os::FileLock::acquire(stateDirectory_, false);
+    const auto directory = os::openStorageDirectory(stateDirectory_);
+    if (!directory) return fail(invalidCode, "Could not open theme state", directory.error().systemError);
+    const auto dir = directory->get();
+    const auto lock = os::FileLock::acquireAt(dir, false);
     if (!lock) return fail(invalidCode, "Could not lock theme state", lock.error().systemError);
 
-    const auto path = stateDirectory_ / activeFile;
-    const auto activeSource = os::openFileForRead(path);
+    const auto activeSource = os::openFileForReadAt(dir, activeFile);
     const auto current = readState(activeSource);
     const bool sameBase = current && stateBase_ && *current == *stateBase_;
     const bool bothMissing = !current && !stateBase_ && current.error().systemError == ENOENT &&
@@ -830,28 +833,27 @@ Result<void> ThemeEngine::persist(const Theme& next, Diff& diff) {
                     current ? std::nullopt : current.error().systemError, ErrorOutcome::NotApplied);
     }
     if (!stateIsValid_ && current) {
-        if (auto archived = preserveInvalidState(path, std::string_view(*current)); !archived) return archived;
+        if (auto archived = preserveInvalidState(dir, activeFile, std::string_view(*current)); !archived) return archived;
     } else if (bothOversized) {
-        if (auto archived = preserveInvalidState(path, activeSource->get()); !archived) return archived;
+        if (auto archived = preserveInvalidState(dir, activeFile, activeSource->get()); !archived) return archived;
     }
-    const auto recovery = stateDirectory_ / recoveryFile;
-    const auto recoverySource = os::openFileForRead(recovery);
+    const auto recoverySource = os::openFileForReadAt(dir, recoveryFile);
     const auto oldBackup = readState(recoverySource);
     if (oldBackup && !decodeState(oldBackup)) {
-        if (auto archived = preserveInvalidState(recovery, std::string_view(*oldBackup)); !archived) return archived;
+        if (auto archived = preserveInvalidState(dir, recoveryFile, std::string_view(*oldBackup)); !archived) return archived;
     } else if (recoverySource && !oldBackup && oldBackup.error().systemError == EFBIG) {
-        if (auto archived = preserveInvalidState(recovery, recoverySource->get()); !archived) return archived;
+        if (auto archived = preserveInvalidState(dir, recoveryFile, recoverySource->get()); !archived) return archived;
     } else if (!oldBackup && oldBackup.error().systemError != ENOENT) {
         return fail(invalidCode, "Last-known-good theme state is unreadable",
                     oldBackup.error().systemError, ErrorOutcome::NotApplied);
     }
-    if (auto saved = os::atomicWrite(recovery, *backup); !saved) {
+    if (auto saved = os::atomicWriteAt(dir, recoveryFile, *backup); !saved) {
         return fail(invalidCode, "Could not preserve the last-known-good theme",
                     saved.error().systemError, ErrorOutcome::NotApplied);
     }
-    if (auto saved = os::atomicWrite(path, *bytes); !saved) {
+    if (auto saved = os::atomicWriteAt(dir, activeFile, *bytes); !saved) {
         if (saved.error().outcome != ErrorOutcome::DurabilityUncertain ||
-            os::readFileBounded(path, maxStateBytes) != *bytes) {
+            os::readFileBoundedAt(dir, activeFile, maxStateBytes) != *bytes) {
             return fail(invalidCode, "Could not store active theme state", saved.error().systemError,
                         saved.error().outcome);
         }

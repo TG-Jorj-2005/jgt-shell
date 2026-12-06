@@ -88,6 +88,7 @@ struct NotificationService::State : std::enable_shared_from_this<State> {
         timer.cancel();
         due.reset();
         bridgeSlot.reset();
+        senderWatch.reset();
         object.reset();
         objectValidation.reset();
         owner.clear();
@@ -127,15 +128,54 @@ struct NotificationService::State : std::enable_shared_from_this<State> {
                 raw = nullptr;
                 const int validation = sd_bus_add_object(native, &raw, path, validateSignature, this);
                 objectValidation.reset(raw);
-                return validation;
+                if (validation < 0) return validation;
+                raw = nullptr;
+                const int matched = sd_bus_add_match_async(native, &raw,
+                    "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',"
+                    "interface='org.freedesktop.DBus',member='NameOwnerChanged',arg2=''",
+                    senderDisconnected, senderWatchInstalled, this);
+                senderWatch.reset(raw);
+                return matched;
             });
             if (!installed) {
                 object.reset();
                 objectValidation.reset();
+                senderWatch.reset();
                 publish(installed.error().code);
-                return;
             }
+            return;
         }
+        watchServiceOwner();
+    }
+
+    static int senderDisconnected(sd_bus_message* message, void* context, sd_bus_error*) noexcept {
+        const char* name{};
+        const char* previous{};
+        const char* next{};
+        if (sd_bus_message_has_signature(message, "sss") > 0 &&
+            sd_bus_message_read(message, "sss", &name, &previous, &next) > 0 &&
+            name[0] == ':' && next[0] == '\0' && std::string_view(name) == previous) {
+            static_cast<State*>(context)->model.senderDisconnected(name);
+        }
+        return 0;
+    }
+
+    static int senderWatchInstalled(sd_bus_message* message, void* context, sd_bus_error*) noexcept {
+        auto self = static_cast<State*>(context)->shared_from_this();
+        if (sd_bus_message_is_method_error(message, nullptr) > 0) {
+            self->reset();
+            self->publish(ErrorCode::DBUS_004);
+            return 0;
+        }
+        try {
+            self->watchServiceOwner();
+        } catch (const std::bad_alloc&) {
+            self->publish(ErrorCode::CORE_003);
+        }
+        return 0;
+    }
+
+    void watchServiceOwner() {
         auto tracked = bus.watchOwner(service, core::deadlineAfter(callTimeout),
             [weak = weak_from_this()](auto result) {
                 if (auto self = weak.lock(); self && self->active) self->ownerChanged(std::move(result));
@@ -349,10 +389,10 @@ struct NotificationService::State : std::enable_shared_from_this<State> {
         if (!raw) return reject(message, ErrorCode::DBUS_003);
         const std::string_view sender(raw);
         if (!sender.starts_with(':') || !validText(sender, 255)) return reject(message, ErrorCode::DBUS_003);
+        if (method == "Notify" && !model.admit(sender)) return reject(message, ErrorCode::NOTIF_001);
         expire();
         if (!available) return reject(message, ErrorCode::NOTIF_002);
         if (method == "Notify") {
-            if (!model.admit(sender)) return reject(message, ErrorCode::NOTIF_001);
             auto request = readNotify(message);
             if (!request) return reject(message, request.error().code);
             auto result = model.notify(sender, request->replaces, std::move(request->value), request->timeout);
@@ -443,6 +483,7 @@ struct NotificationService::State : std::enable_shared_from_this<State> {
     std::optional<core::MonoTime> due;
     Slot object{nullptr, sd_bus_slot_unref};
     Slot objectValidation{nullptr, sd_bus_slot_unref};
+    Slot senderWatch{nullptr, sd_bus_slot_unref};
     Slot bridgeSlot{nullptr, sd_bus_slot_unref};
     BridgeCall bridgeCall = BridgeCall::Probe;
     core::MonoTime bridgeDeadline{};
@@ -496,7 +537,7 @@ core::ResourceUsage NotificationService::resources() const noexcept {
     const auto& s = *state_;
     return {.fds = s.bus.fdCount(), .subscriptions = static_cast<std::uint64_t>(bool(s.link)) +
         bool(s.ownerWatch) + bool(s.acquisition) + bool(s.timer) + bool(s.object) +
-        bool(s.objectValidation) + bool(s.bridgeSlot)};
+        bool(s.objectValidation) + bool(s.senderWatch) + bool(s.bridgeSlot)};
 }
 
 const core::Observable<NotificationState>& NotificationService::state() const noexcept {

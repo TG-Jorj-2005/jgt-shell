@@ -17,6 +17,7 @@ namespace {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
 constexpr auto invalidCode = ErrorCode::CONFIG_001;
+constexpr auto activeName = "config.json";
 constexpr auto lkgName = "config.last-known-good.json";
 
 LoadedConfig invalidDocument() {
@@ -415,14 +416,14 @@ Result<std::string> timestamp() {
         std::to_string(duration_cast<nanoseconds>(now.time_since_epoch()).count());
 }
 
-Result<void> preserveInvalid(const fs::path& path, std::variant<std::string_view, int> source) {
+Result<void> preserveInvalid(int directory, std::variant<std::string_view, int> source) {
     const auto suffix = timestamp();
     if (!suffix) {
         return std::unexpected(suffix.error());
     }
     // Bounded on every launch: an oversized original is kept as its first archiveCopyBytes,
     // an unchanged invalid file is not archived again, and at most archiveKeep copies remain.
-    const auto archived = os::archiveInvalid(path, *suffix, source,
+    const auto archived = os::archiveInvalidAt(directory, activeName, *suffix, source,
         {.maxCopyBytes = archiveCopyBytes, .keep = archiveKeep});
     if (!archived) {
         return std::unexpected(archived.error());
@@ -430,17 +431,28 @@ Result<void> preserveInvalid(const fs::path& path, std::variant<std::string_view
     return {};
 }
 
-Result<std::string> readLastKnownGood(const fs::path& state) {
+Result<os::UniqueFd> openBackups(const fs::path& state, bool create) {
     constexpr int flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW;
-    os::UniqueFd directory(::open(state.c_str(), flags));
+    const auto directory = os::openStorageDirectory(state);
     if (!directory) {
-        return fail(ErrorCode::CONFIG_002, "Could not open application state directory", errno);
+        return std::unexpected(directory.error());
     }
-    os::UniqueFd backups(::openat(directory.get(), "backups", flags));
+    if (create && ::mkdirat(directory->get(), "backups", 0700) != 0 && errno != EEXIST) {
+        return fail(ErrorCode::CONFIG_002, "Could not create backup directory", errno);
+    }
+    os::UniqueFd backups(::openat(directory->get(), "backups", flags));
     if (!backups) {
         return fail(ErrorCode::CONFIG_002, "Could not open backup directory", errno);
     }
-    return os::readFileBoundedAt(backups.get(), lkgName, maxBytes);
+    return backups;
+}
+
+Result<std::string> readLastKnownGood(const fs::path& state) {
+    const auto backups = openBackups(state, false);
+    if (!backups) {
+        return std::unexpected(backups.error());
+    }
+    return os::readFileBoundedAt(backups->get(), lkgName, maxBytes);
 }
 
 } // namespace
@@ -511,11 +523,7 @@ Result<LoadedConfig> validateFile(const fs::path& path) {
 }
 
 fs::path ConfigStore::activePath() const {
-    return paths_.path(os::XdgDir::Config) / "config.json";
-}
-
-fs::path ConfigStore::backupsPath() const {
-    return paths_.path(os::XdgDir::State) / "backups";
+    return paths_.path(os::XdgDir::Config) / activeName;
 }
 
 Result<LoadedConfig> ConfigStore::inspect() const { return read(false); }
@@ -543,8 +551,9 @@ Result<LoadedConfig> ConfigStore::read(bool preserve) const {
     if (paths_.path(os::XdgDir::Config).empty()) {
         return fail(ErrorCode::CONFIG_002, "Config directory is unavailable");
     }
-    const auto path = activePath();
-    const auto source = os::openFileForRead(path);
+    const auto directory = os::openStorageDirectory(paths_.path(os::XdgDir::Config));
+    const auto source = directory ? os::openFileForReadAt(directory->get(), activeName) :
+        Result<os::UniqueFd>(std::unexpected(directory.error()));
     auto bytes = source ? os::readFileBounded(source->get(), maxBytes) :
         Result<std::string>(std::unexpected(source.error()));
     const bool missing = !source && source.error().systemError == ENOENT;
@@ -560,8 +569,8 @@ Result<LoadedConfig> ConfigStore::read(bool preserve) const {
         return result;
     }
     if (preserve && !missing) {
-        const auto saved = bytes ? preserveInvalid(path, std::string_view(*bytes)) :
-            source && bytes.error().systemError == EFBIG ? preserveInvalid(path, source->get()) :
+        const auto saved = bytes ? preserveInvalid(directory->get(), std::string_view(*bytes)) :
+            source && bytes.error().systemError == EFBIG ? preserveInvalid(directory->get(), source->get()) :
             Result<void>(std::unexpected(bytes.error()));
         if (!saved) {
             result.issues.push_back({"", ErrorCode::CONFIG_002});
@@ -587,17 +596,20 @@ Result<Revision> ConfigStore::commit(std::string_view edit, Revision base, Backu
     if (auto ready = paths_.ensureDir(os::XdgDir::Config); !ready) {
         return std::unexpected(ready.error());
     }
-    auto lock = os::FileLock::acquire(paths_.path(os::XdgDir::Config));
+    const auto directory = os::openStorageDirectory(paths_.path(os::XdgDir::Config));
+    if (!directory) {
+        return std::unexpected(directory.error());
+    }
+    auto lock = os::FileLock::acquireAt(directory->get(), true);
     if (!lock) {
         return std::unexpected(lock.error());
     }
-    return commitLocked(edit, base, false, backup);
+    return commitLocked(directory->get(), edit, base, false, backup);
 }
 
-Result<Revision> ConfigStore::commitLocked(std::string_view edit, Revision base, bool restore,
+Result<Revision> ConfigStore::commitLocked(int directory, std::string_view edit, Revision base, bool restore,
                                            BackupStyle backup) const {
-    const auto path = activePath();
-    const auto source = os::openFileForRead(path);
+    const auto source = os::openFileForReadAt(directory, activeName);
     const auto old = source ? os::readFileBounded(source->get(), maxBytes) :
         Result<std::string>(std::unexpected(source.error()));
     Revision current;
@@ -622,8 +634,8 @@ Result<Revision> ConfigStore::commitLocked(std::string_view edit, Revision base,
         return current;
     }
     if ((old && !validate(*old).valid()) || (!old && old.error().systemError == EFBIG)) {
-        if (auto saved = old ? preserveInvalid(path, std::string_view(*old)) :
-            preserveInvalid(path, source->get()); !saved) {
+        if (auto saved = old ? preserveInvalid(directory, std::string_view(*old)) :
+            preserveInvalid(directory, source->get()); !saved) {
             return std::unexpected(saved.error());
         }
     }
@@ -632,7 +644,7 @@ Result<Revision> ConfigStore::commitLocked(std::string_view edit, Revision base,
         if (!suffix) {
             return std::unexpected(suffix.error());
         }
-        if (auto saved = os::atomicWrite(path.parent_path() / ("config.json.backup-" + *suffix), *old); !saved) {
+        if (auto saved = os::atomicWriteAt(directory, "config.json.backup-" + *suffix, *old); !saved) {
             return std::unexpected(saved.error());
         }
     }
@@ -640,14 +652,15 @@ Result<Revision> ConfigStore::commitLocked(std::string_view edit, Revision base,
         if (auto ready = paths_.ensureDir(os::XdgDir::State); !ready) {
             return std::unexpected(ready.error());
         }
-        if (::mkdir(backupsPath().c_str(), 0700) != 0 && errno != EEXIST) {
-            return fail(ErrorCode::CONFIG_002, "Could not create backup directory", errno);
+        const auto backups = openBackups(paths_.path(os::XdgDir::State), true);
+        if (!backups) {
+            return std::unexpected(backups.error());
         }
-        if (auto saved = os::rotateBackups(backupsPath(), *old,
-                [&] { return os::atomicWrite(path, edit); }); !saved) {
+        if (auto saved = os::rotateBackupsAt(backups->get(), *old,
+                [&] { return os::atomicWriteAt(directory, activeName, edit); }); !saved) {
             return std::unexpected(saved.error());
         }
-    } else if (auto written = os::atomicWrite(path, edit); !written) {
+    } else if (auto written = os::atomicWriteAt(directory, activeName, edit); !written) {
         return std::unexpected(written.error());
     }
     return Revision{*updated};
@@ -657,11 +670,15 @@ Result<void> ConfigStore::markLastKnownGood(Revision appliedRevision) const {
     if (!appliedRevision) {
         return fail(ErrorCode::CONFIG_004, "No applied configuration revision");
     }
-    auto lock = os::FileLock::acquire(paths_.path(os::XdgDir::Config), false);
+    const auto directory = os::openStorageDirectory(paths_.path(os::XdgDir::Config));
+    if (!directory) {
+        return std::unexpected(directory.error());
+    }
+    auto lock = os::FileLock::acquireAt(directory->get(), false);
     if (!lock) {
         return std::unexpected(lock.error());
     }
-    const auto contents = os::readFileBounded(activePath(), maxBytes);
+    const auto contents = os::readFileBoundedAt(directory->get(), activeName, maxBytes);
     if (!contents) {
         return std::unexpected(contents.error());
     }
@@ -675,10 +692,11 @@ Result<void> ConfigStore::markLastKnownGood(Revision appliedRevision) const {
     if (auto ready = paths_.ensureDir(os::XdgDir::State); !ready) {
         return ready;
     }
-    if (::mkdir(backupsPath().c_str(), 0700) != 0 && errno != EEXIST) {
-        return fail(ErrorCode::CONFIG_002, "Could not create backup directory", errno);
+    const auto backups = openBackups(paths_.path(os::XdgDir::State), true);
+    if (!backups) {
+        return std::unexpected(backups.error());
     }
-    return os::atomicWrite(backupsPath() / lkgName, *contents);
+    return os::atomicWriteAt(backups->get(), lkgName, *contents);
 }
 
 Result<void> ConfigStore::restoreLastKnownGood() const {
@@ -688,7 +706,11 @@ Result<void> ConfigStore::restoreLastKnownGood() const {
     if (auto ready = paths_.ensureDir(os::XdgDir::Config); !ready) {
         return ready;
     }
-    auto lock = os::FileLock::acquire(paths_.path(os::XdgDir::Config));
+    const auto directory = os::openStorageDirectory(paths_.path(os::XdgDir::Config));
+    if (!directory) {
+        return std::unexpected(directory.error());
+    }
+    auto lock = os::FileLock::acquireAt(directory->get(), true);
     if (!lock) {
         return std::unexpected(lock.error());
     }
@@ -699,7 +721,7 @@ Result<void> ConfigStore::restoreLastKnownGood() const {
     if (!validate(*contents).valid()) {
         return fail(invalidCode, "Last-known-good configuration failed validation");
     }
-    auto committed = commitLocked(*contents, {}, true);
+    auto committed = commitLocked(directory->get(), *contents, {}, true);
     if (!committed) {
         return std::unexpected(committed.error());
     }

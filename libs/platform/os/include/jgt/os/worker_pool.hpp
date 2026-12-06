@@ -12,6 +12,10 @@ namespace jgt::os {
 
 enum class WorkerProfile { Lite, Balanced, Ultra };
 enum class JobPriority { Background, Interactive };
+// At most one Uncancellable job runs per pool, counting one whose deadline has passed while
+// its native call is still running. Other Uncancellable jobs stay queued until it returns or
+// their own deadline expires; Shared jobs keep the remaining workers.
+enum class JobLane { Shared, Uncancellable };
 
 struct JobKey {
     std::uint64_t owner;
@@ -68,7 +72,7 @@ public:
     Result<RequestHandle> submit(JobStamp stamp, core::MonoTime deadline, JobPriority priority,
                                  std::size_t peakBytes,
                                  std::move_only_function<Result<T>(CancellationToken)> work,
-                                 Completion<T> complete) {
+                                 Completion<T> complete, JobLane lane = JobLane::Shared) {
         if (!work || !complete) {
             return fail(ErrorCode::CORE_003, "Missing worker or completion callback");
         }
@@ -91,7 +95,7 @@ public:
                     } else {
                         complete(std::move(**result));
                     }
-                });
+                }, lane);
         } catch (const std::bad_alloc&) {
             return fail(ErrorCode::CORE_003, "Could not allocate worker request");
         }
@@ -108,7 +112,7 @@ private:
     struct State;
     explicit WorkerPool(std::shared_ptr<State> state) : state_(std::move(state)) {}
     Result<RequestHandle> admit(JobStamp stamp, core::MonoTime deadline, JobPriority priority,
-                                std::size_t peakBytes, Work work, Finish finish);
+                                std::size_t peakBytes, Work work, Finish finish, JobLane lane);
     std::shared_ptr<State> state_;
 };
 

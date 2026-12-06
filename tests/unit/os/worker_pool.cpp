@@ -266,3 +266,54 @@ TEST_CASE("Worker queue reserves slots for interactive requests and enforces the
     CHECK_FALSE(workers.submit({{1, capacity}, 1}, 0, ignore, JobPriority::Interactive));
     workers.keep(workers.submit({{1, capacity - 1}, 2}, 0, ignore, JobPriority::Interactive));
 }
+
+TEST_CASE("Worker pool runs one uncancellable job at a time and keeps shared work flowing", "[unit]") {
+    Workers workers;
+    std::optional<Result<int>> stuck;
+    std::optional<Result<int>> queuedExpired;
+    std::optional<Result<int>> next;
+    std::optional<Result<int>> shared;
+    bool released = false;
+    // The first job ignores its deadline, as a native rasterizer without cancellation does.
+    workers.keep(workers.pool->submit<int>({{1, 1}, 1}, deadlineAfter(100ms), JobPriority::Interactive, 0,
+        [&gate = workers.gates[0]](CancellationToken token) { return gate.run(token); },
+        [&](Result<int> result) { stuck.emplace(std::move(result)); }, JobLane::Uncancellable));
+    REQUIRE(workers.gates[0].waitUntilStarted());
+    workers.keep(workers.pool->submit<int>({{1, 2}, 1}, deadlineAfter(200ms), JobPriority::Interactive, 0,
+        [](CancellationToken) { return 2; },
+        [&](Result<int> result) { queuedExpired.emplace(std::move(result)); }, JobLane::Uncancellable));
+    workers.keep(workers.pool->submit<int>({{1, 3}, 1}, MonoTime::max(), JobPriority::Interactive, 0,
+        [](CancellationToken) { return 3; },
+        [&](Result<int> result) {
+            CHECK(released);
+            next.emplace(std::move(result));
+            workers.loop->stop();
+        }, JobLane::Uncancellable));
+    workers.keep(workers.submit({{1, 4}, 1}, 4, [&](Result<int> result) { shared.emplace(std::move(result)); },
+        JobPriority::Background));
+    // New work after the first deadline wakes the idle worker, which must still skip the lane.
+    std::optional<Result<int>> late;
+    const auto wake = workers.loop->after(150ms, [&] {
+        REQUIRE(stuck);
+        workers.keep(workers.submit({{1, 5}, 1}, 5, [&](Result<int> result) { late.emplace(std::move(result)); },
+            JobPriority::Background));
+    });
+    REQUIRE(wake);
+    const auto release = workers.loop->after(400ms, [&] {
+        CHECK(late == Result<int>(5));
+        // Both deadlines passed while the first job still held the lane.
+        CHECK(shared == Result<int>(4));
+        REQUIRE(stuck);
+        CHECK_FALSE(*stuck);
+        REQUIRE(queuedExpired);
+        REQUIRE_FALSE(*queuedExpired);
+        CHECK(queuedExpired->error().code == ErrorCode::CORE_003);
+        CHECK_FALSE(next);
+        released = true;
+        workers.gates[0].open();
+    });
+    REQUIRE(release);
+    workers.run();
+    CHECK(released);
+    CHECK(next == Result<int>(3));
+}

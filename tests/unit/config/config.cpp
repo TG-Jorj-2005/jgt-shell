@@ -1,7 +1,10 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <poll.h>
 #include <string>
+#include <sys/inotify.h>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -320,6 +323,44 @@ TEST_CASE("Config detects a stale base and keeps five backups", "[unit][config]"
     }) == 5);
 }
 
+TEST_CASE("Config publishes to its locked directory after the path is replaced", "[unit][config]") {
+    Fixture fixture;
+    const auto paths = fixture.paths();
+    const ConfigStore store(paths);
+    const auto base = store.commit(defaultJson, {});
+    REQUIRE(base);
+    REQUIRE(paths.ensureDir(os::XdgDir::State));
+    const auto backups = paths.path(os::XdgDir::State) / "backups";
+    REQUIRE(fs::create_directory(backups));
+    auto holdBackup = os::FileLock::acquire(backups);
+    REQUIRE(holdBackup);
+    const os::UniqueFd events(::inotify_init1(IN_CLOEXEC | IN_NONBLOCK));
+    REQUIRE(events);
+    REQUIRE(::inotify_add_watch(events.get(), (backups / ".lock").c_str(), IN_OPEN) >= 0);
+
+    const auto active = paths.path(os::XdgDir::Config);
+    const auto original = active.parent_path() / "original";
+    auto commit = std::async(std::launch::async, [&] { return store.commit(topBar, *base); });
+    pollfd event{events.get(), POLLIN, 0};
+    const auto reachedBackup = ::poll(&event, 1, 2000);
+    std::error_code moved;
+    std::error_code replaced;
+    if (reachedBackup == 1) {
+        fs::rename(active, original, moved);
+        fs::create_directory(active, replaced);
+    }
+    holdBackup = std::unexpected(Error{});
+    const auto result = commit.get();
+
+    REQUIRE(reachedBackup == 1);
+    REQUIRE_FALSE(moved);
+    REQUIRE_FALSE(replaced);
+    REQUIRE(result);
+    CHECK_FALSE(fs::exists(active / "config.json"));
+    CHECK(os::readFileBounded(original / "config.json", maxBytes) == topBar);
+    CHECK(os::readFileBounded(backups / "backup-1", maxBytes) == defaultJson);
+}
+
 TEST_CASE("Config preserves an oversized file through explicit recovery", "[unit][config]") {
     Fixture fixture;
     const auto paths = fixture.paths();
@@ -409,6 +450,47 @@ TEST_CASE("Config archival is bounded across repeated launches", "[unit][config]
         REQUIRE(ConfigStore(paths).load());
     }
     CHECK(archives().size() == archiveKeep);
+}
+
+TEST_CASE("Config keeps the active file when a recovery directory exceeds the scan budget", "[unit][config]") {
+    Fixture fixture;
+    const auto paths = fixture.paths();
+    const ConfigStore store(paths);
+    const auto base = store.commit(defaultJson, {});
+    REQUIRE(base);
+    const auto active = paths.path(os::XdgDir::Config) / "config.json";
+    fs::path crowded;
+    bool invalid = false;
+    SECTION("Invalid original") {
+        REQUIRE(os::atomicWrite(active, "broken"));
+        crowded = active.parent_path();
+        invalid = true;
+    }
+    SECTION("Rotating backups") {
+        REQUIRE(paths.ensureDir(os::XdgDir::State));
+        crowded = paths.path(os::XdgDir::State) / "backups";
+        REQUIRE(fs::create_directory(crowded));
+    }
+    for (int index = 0; index < 4096; ++index) {
+        std::ofstream(crowded / ("unrelated-" + std::to_string(index)));
+    }
+
+    if (invalid) {
+        const auto loaded = store.load();
+        REQUIRE(loaded);
+        CHECK(std::ranges::any_of(loaded->issues, [](const auto& issue) {
+            return issue.code == ErrorCode::CONFIG_002;
+        }));
+        CHECK(os::readFileBounded(active, maxBytes) == "broken");
+    } else {
+        const auto committed = store.commit(topBar, *base);
+        REQUIRE_FALSE(committed);
+        CHECK(committed.error().code == ErrorCode::CONFIG_002);
+        CHECK(committed.error().systemError == EOVERFLOW);
+        CHECK(committed.error().outcome == ErrorOutcome::NotApplied);
+        CHECK(os::readFileBounded(active, maxBytes) == defaultJson);
+        CHECK_FALSE(fs::exists(crowded / "backup-1"));
+    }
 }
 
 TEST_CASE("Settings validate staged edits and publish only after atomic commit", "[unit][config][settings]") {

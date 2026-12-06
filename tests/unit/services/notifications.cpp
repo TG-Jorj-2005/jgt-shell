@@ -249,3 +249,53 @@ TEST_CASE("Notification sender credit and the notification list stay bounded", "
     CHECK(extra->evicted->notification.target.id == 1);
     CHECK(model.snapshot(NotificationMode::Server, true).notifications.size() == maxNotifications);
 }
+
+TEST_CASE("Notification admission credit survives sender churn", "[unit][notifications]") {
+    core::MonoTime now{};
+    Model model([&] noexcept { return now; });
+    for (int i = 0; i < admissionBurst; ++i) {
+        const auto sender = ":1." + std::to_string(i);
+        REQUIRE(model.admit(sender));
+        model.senderDisconnected(sender);
+    }
+    CHECK_FALSE(model.admit(":2.1"));
+    now += admissionRefill;
+    CHECK(model.admit(":2.1"));
+    CHECK_FALSE(model.admit(":2.2"));
+}
+
+TEST_CASE("Notification disconnect releases a full admission table slot", "[unit][notifications]") {
+    core::MonoTime now{};
+    Model model([&] noexcept { return now; });
+    for (std::size_t i = 0; i < maxNotifications; ++i) {
+        REQUIRE(model.admit(":1." + std::to_string(i)));
+        now += admissionRefill;
+    }
+    CHECK_FALSE(model.admit(":2.1"));
+    model.senderDisconnected(":1.0");
+    CHECK(model.admit(":2.1"));
+    CHECK_FALSE(model.admit(":2.2"));
+}
+
+TEST_CASE("Notification sender over its own budget leaves the global budget intact", "[unit][notifications]") {
+    core::MonoTime now{};
+    Model model([&] noexcept { return now; });
+    int accepted = 0;
+    for (int i = 0; i < 4 * admissionBurst; ++i) accepted += model.admit(":1.1");
+    CHECK(accepted == 12);
+    for (int i = 0; i < admissionBurst - 12; ++i) REQUIRE(model.admit(":2." + std::to_string(i)));
+    CHECK_FALSE(model.admit(":3.1"));
+}
+
+TEST_CASE("Notification global budget bounds the work of all senders together", "[unit][notifications]") {
+    core::MonoTime now{};
+    Model model([&] noexcept { return now; });
+    int accepted = 0;
+    for (int sender = 0; sender < 8; ++sender) {
+        for (int i = 0; i < 12; ++i) accepted += model.admit(":1." + std::to_string(sender));
+    }
+    CHECK(accepted == admissionBurst);
+    now += admissionRefill;
+    CHECK(model.admit(":1.7"));
+    CHECK_FALSE(model.admit(":1.7"));
+}

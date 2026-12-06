@@ -168,10 +168,9 @@ public:
 
 private:
     Result<LoadedConfig> read(bool preserve) const;
-    Result<Revision> commitLocked(std::string_view edit, Revision base, bool restore,
+    Result<Revision> commitLocked(int directory, std::string_view edit, Revision base, bool restore,
                                   BackupStyle backup = BackupStyle::Rotating) const;
     std::filesystem::path activePath() const;
-    std::filesystem::path backupsPath() const;
     os::XdgPaths paths_;
 };
 

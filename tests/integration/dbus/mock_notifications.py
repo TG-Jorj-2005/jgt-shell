@@ -131,6 +131,18 @@ def server_case(client, child, address):
 
     expiring = notify(server, "expiring", timeout=40)
     until(lambda: ("closed", expiring, 1) in events)
+
+    # Each malformed request reaches admission. Stay within the global refill rate
+    # while making more unique connections than the server's admission table holds.
+    for index in range(257):
+        if index and index % 32 == 0:
+            time.sleep(0.64)
+        sender = dbus.bus.BusConnection(address)
+        try:
+            expect_error(invalid_args, "JGT-DBUS-003", lambda: notify(
+                endpoint(sender), "malformed", {"image-data": dbus.String("wrong signature")}))
+        finally:
+            sender.close()
     notify(server, "finish")
 
 

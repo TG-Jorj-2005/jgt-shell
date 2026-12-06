@@ -10,6 +10,8 @@
 #include <fstream>
 #include <future>
 #include <map>
+#include <mutex>
+#include <condition_variable>
 
 #include <jpeglib.h>
 #include <png.h>
@@ -162,14 +164,15 @@ struct CacheTest {
     bool done = false;
     std::function<void()> idle;
 
-    explicit CacheTest(std::size_t budget) {
+    explicit CacheTest(std::size_t budget, std::unique_ptr<SvgRasterizer> svg = {}) {
         auto createdLoop = os::EventLoop::create();
         REQUIRE(createdLoop);
         loop = std::move(*createdLoop);
         auto createdWorkers = os::WorkerPool::create(*loop, os::WorkerProfile::Lite, ledger);
         REQUIRE(createdWorkers);
         workers = std::move(*createdWorkers);
-        cache = std::make_unique<TextureCache>(backend, *workers, ledger, budget, [this] { tick(); });
+        cache = std::make_unique<TextureCache>(backend, *workers, ledger, budget, [this] { tick(); },
+                                               std::move(svg));
     }
 
     void request(const ImageRequest& image, os::Completion<TextureId> completion) {
@@ -402,6 +405,86 @@ TEST_CASE("TextureCache drops a stale generation after a partial upload", "[unit
     test.run();
     CHECK_FALSE(staleDelivered);
     CHECK(test.ledger.used() == 0);
+}
+
+// Holds the first render until released, as a slow librsvg call that ignores cancellation does.
+class BlockingSvg final : public SvgRasterizer {
+public:
+    struct State {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool open = false;
+        int active = 0;
+        int peak = 0;
+        int renders = 0;
+    };
+
+    explicit BlockingSvg(std::shared_ptr<State> state) : state_(std::move(state)) {}
+
+protected:
+    Result<void> render(std::string_view, DecodedImage&) const override {
+        std::unique_lock lock(state_->mutex);
+        state_->peak = std::max(state_->peak, ++state_->active);
+        ++state_->renders;
+        state_->changed.notify_all();
+        state_->changed.wait_for(lock, 10s, [&] { return state_->open; });
+        --state_->active;
+        return {};
+    }
+
+private:
+    std::shared_ptr<State> state_;
+};
+
+TEST_CASE("TextureCache keeps one SVG rasterization in flight while raster images load", "[unit][engine][images]") {
+    if (!SvgRasterizer::createDefault()) {
+        SKIP("Both SVG rasterizers are disabled");
+    }
+    constexpr std::string_view svg =
+        R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>)SVG";
+    const test::TempDirectory temp;
+    for (const auto* name : {"first.svg", "second.svg"}) {
+        std::ofstream(temp.path / name) << svg;
+    }
+    write(temp.path / "raster.png", pngFixture());
+    auto state = std::make_shared<BlockingSvg::State>();
+    CacheTest test(4096, std::make_unique<BlockingSvg>(state));
+    const auto release = [&] {
+        const std::scoped_lock lock(state->mutex);
+        state->open = true;
+        state->changed.notify_all();
+    };
+    // Release the stuck render before the fixture's pool waits for its workers.
+    struct Opener {
+        std::function<void()> open;
+        ~Opener() { open(); }
+    } opener{release};
+    std::optional<Result<TextureId>> second;
+    test.request({temp.path / "first.svg", {4, 4}, Scale{1}}, [](Result<TextureId>) {});
+    {
+        std::unique_lock lock(state->mutex);
+        REQUIRE(state->changed.wait_for(lock, 5s, [&] { return state->active == 1; }));
+    }
+    test.request({temp.path / "second.svg", {4, 4}, Scale{1}}, [&](Result<TextureId> id) {
+        second.emplace(std::move(id));
+        test.stop();
+    });
+    test.request({temp.path / "raster.png", {3, 2}, Scale{1}}, [&](Result<TextureId> id) {
+        // The PNG finished on the other worker while the first SVG still held the lane.
+        CHECK(id);
+        const std::scoped_lock lock(state->mutex);
+        CHECK(state->active == 1);
+        CHECK(state->renders == 1);
+        CHECK_FALSE(second);
+        state->open = true;
+        state->changed.notify_all();
+    });
+    test.run();
+    REQUIRE(second);
+    CHECK(*second);
+    const std::scoped_lock lock(state->mutex);
+    CHECK(state->peak == 1);
+    CHECK(state->renders == 2);
 }
 
 TEST_CASE("Icon paints a cached asset and a missing asset leaves an empty fallback", "[unit][engine][images]") {

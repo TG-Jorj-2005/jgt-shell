@@ -9,6 +9,8 @@
 namespace jgt::services::notifications {
 
 constexpr std::size_t maxNotifications = 256;
+constexpr int admissionBurst = 64;
+constexpr auto admissionRefill = std::chrono::milliseconds(20);
 constexpr std::size_t maxActions = 16;
 constexpr std::size_t maxActionKeyBytes = 128;
 constexpr std::size_t maxHints = 32;
@@ -55,6 +57,7 @@ class Model {
 public:
     explicit Model(core::MonotonicNow now);
     bool admit(std::string_view sender);
+    void senderDisconnected(std::string_view sender) noexcept;
     Result<Receipt> notify(std::string_view sender, std::uint32_t replaces, Notification notification,
                            std::int32_t timeoutMs);
     Record* find(NotificationTarget) noexcept;
@@ -75,6 +78,7 @@ private:
         core::MonoTime lastSeen;
     };
     core::MonotonicNow now_;
+    core::TokenBucket admission_;
     std::vector<Record> records_;
     std::vector<Notification> history_;
     std::map<std::string, SenderRate, std::less<>> rates_;

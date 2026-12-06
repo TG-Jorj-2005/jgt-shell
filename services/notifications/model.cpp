@@ -132,7 +132,8 @@ bool allowsToast(bool dnd, NotificationUrgency value) noexcept {
     return !dnd || value == NotificationUrgency::Critical;
 }
 
-Model::Model(core::MonotonicNow now) : now_(std::move(now)) {}
+Model::Model(core::MonotonicNow now)
+    : now_(std::move(now)), admission_(admissionBurst, admissionRefill, now_()) {}
 
 bool Model::admit(std::string_view sender) {
     const auto now = now_();
@@ -143,11 +144,20 @@ bool Model::admit(std::string_view sender) {
                 return now >= core::deadlineAfter(60s, entry.second.lastSeen);
             });
         }
-        if (rates_.size() == maxNotifications) return false;
+        // A new slot is created only with a global token, so connection churn cannot cycle
+        // the table faster than the shared budget. A fresh bucket always has its first token.
+        if (rates_.size() == maxNotifications || !admission_.tryConsume(now)) return false;
         it = rates_.emplace(std::string(sender), SenderRate{core::TokenBucket(12, 500ms, now), now}).first;
+        return it->second.bucket.tryConsume(now);
     }
     it->second.lastSeen = now;
-    return it->second.bucket.tryConsume(now);
+    // The sender's own bucket is checked first: a sender over its budget cannot drain the
+    // global budget that bounds the work of all senders together.
+    return it->second.bucket.tryConsume(now) && admission_.tryConsume(now);
+}
+
+void Model::senderDisconnected(std::string_view sender) noexcept {
+    rates_.erase(sender);
 }
 
 Result<Receipt> Model::notify(std::string_view sender, std::uint32_t replaces, Notification value,

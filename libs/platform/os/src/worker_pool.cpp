@@ -32,6 +32,7 @@ struct WorkerPool::State {
         JobStamp stamp;
         core::MonoTime deadline;
         JobPriority priority;
+        JobLane lane;
         Work work;
         Finish finish;
         std::shared_ptr<std::atomic_bool> stopped;
@@ -39,6 +40,7 @@ struct WorkerPool::State {
         core::TimerHandle timer;
 
         bool interactive() const noexcept { return priority == JobPriority::Interactive; }
+        bool uncancellable() const noexcept { return lane == JobLane::Uncancellable; }
         bool cancelled() const noexcept { return stopped->load(std::memory_order_relaxed); }
 
         void cancel() noexcept {
@@ -108,20 +110,25 @@ struct WorkerPool::State {
         }
     }
 
+    // Requires mutex. A running Uncancellable job blocks the lane even after it expires.
+    Jobs::iterator nextRunnable() noexcept {
+        const bool laneBusy = std::ranges::any_of(running, [](const auto& job) { return job->uncancellable(); });
+        const auto runnable = [laneBusy](const auto& candidate) { return !laneBusy || !candidate->uncancellable(); };
+        auto job = std::ranges::find_if(queued, [&](const auto& candidate) {
+            return candidate->interactive() && runnable(candidate);
+        });
+        return job != queued.end() ? job : std::ranges::find_if(queued, runnable);
+    }
+
     void work() {
         for (;;) {
             std::unique_lock lock(mutex);
-            ready.wait(lock, [this] { return stopping || !queued.empty(); });
+            Jobs::iterator job;
+            ready.wait(lock, [&] { return stopping || (job = nextRunnable()) != queued.end(); });
             if (stopping) {
                 --liveWorkers;
                 exited.notify_one();
                 return;
-            }
-            auto job = std::ranges::find_if(queued, [](const auto& candidate) {
-                return candidate->interactive();
-            });
-            if (job == queued.end()) {
-                job = queued.begin();
             }
             running.splice(running.end(), queued, job);
             lock.unlock();
@@ -133,6 +140,7 @@ struct WorkerPool::State {
             }
 
             lock.lock();
+            const bool freedLane = (*job)->uncancellable();
             if (stopping) {
                 Jobs discarded;
                 discarded.splice(discarded.end(), running, job);
@@ -140,6 +148,10 @@ struct WorkerPool::State {
             } else {
                 completed.splice(completed.end(), running, job);
                 control->signal.signal();
+                lock.unlock();
+                if (freedLane) {
+                    ready.notify_one(); // A queued Uncancellable job may now run on an idle worker.
+                }
             }
         }
     }
@@ -272,13 +284,13 @@ WorkerPool::~WorkerPool() {
 
 Result<RequestHandle> WorkerPool::admit(JobStamp stamp, core::MonoTime deadline,
                                        JobPriority priority, std::size_t peakBytes, Work work,
-                                       Finish finish) {
+                                       Finish finish, JobLane lane) {
     if (deadline <= core::monoNow()) {
         return std::unexpected(timedOut);
     }
 
     auto job = std::make_shared<State::Job>(State::Job{
-        stamp, deadline, priority, std::move(work), std::move(finish),
+        stamp, deadline, priority, lane, std::move(work), std::move(finish),
         std::make_shared<std::atomic_bool>(false), {}, {}});
     auto weakState = std::weak_ptr(state_);
     auto weakJob = std::weak_ptr(job);

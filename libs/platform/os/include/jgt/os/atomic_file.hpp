@@ -30,7 +30,10 @@ private:
 };
 
 Result<ContentHash> hashContent(std::string_view contents);
+// Pins a directory without following a symlink at its final component.
+Result<UniqueFd> openStorageDirectory(const std::filesystem::path& directory);
 Result<UniqueFd> openFileForRead(const std::filesystem::path& path);
+Result<UniqueFd> openFileForReadAt(int directory, std::string_view name);
 // Reads from offset zero without changing the descriptor's position.
 Result<std::string> readFileBounded(int fd, std::size_t maxBytes);
 Result<std::string> readFileBounded(const std::filesystem::path& path, std::size_t maxBytes);
@@ -38,6 +41,7 @@ Result<std::string> readFileBoundedAt(int directory, std::string_view name, std:
 
 // Replaces path with a private file. DurabilityUncertain means rename succeeded.
 Result<void> atomicWrite(const std::filesystem::path& path, std::string_view contents);
+Result<void> atomicWriteAt(int directory, std::string_view name, std::string_view contents);
 
 // Archive contents already read from path, or copy the regular file if no contents
 // are supplied. An existing archive is preserved.
@@ -60,6 +64,8 @@ enum class ArchiveOutcome { Archived, Duplicate };
 // removed; only regular files owned by the caller are considered or removed.
 Result<ArchiveOutcome> archiveInvalid(const std::filesystem::path& path, std::string_view stamp,
                                       std::variant<std::string_view, int> source, ArchivePolicy policy);
+Result<ArchiveOutcome> archiveInvalidAt(int directory, std::string_view name, std::string_view stamp,
+                                       std::variant<std::string_view, int> source, ArchivePolicy policy);
 
 // A null base expects a missing file. Holds directory/.lock during compare and write.
 Result<void> writeIfBaseHashMatches(const std::filesystem::path& path, std::string_view contents,
@@ -69,5 +75,7 @@ Result<void> writeIfBaseHashMatches(const std::filesystem::path& path, std::stri
 // If supplied, publish runs after the backup is durable and before old backups are pruned.
 Result<void> rotateBackups(const std::filesystem::path& directory, std::string_view previousContents,
                            const std::function<Result<void>()>& publish = {});
+Result<void> rotateBackupsAt(int directory, std::string_view previousContents,
+                             const std::function<Result<void>()>& publish = {});
 
 } // namespace jgt::os

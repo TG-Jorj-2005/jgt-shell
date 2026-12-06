@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <limits>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -16,7 +17,6 @@
 #include <sys/sendfile.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <vector>
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -195,13 +195,8 @@ Result<void> publish(PendingFile& pending, UniqueFd& file, const char* name, uns
     return pending.replace(name, flags);
 }
 
-struct FileIdentity {
-    dev_t device;
-    ino_t inode;
-};
-
 Result<void> writeAt(int directory, const char* name, std::string_view contents,
-                     unsigned flags = 0, FileIdentity* identity = nullptr) {
+                     unsigned flags = 0) {
     PendingFile pending(directory);
     auto file = pending.create();
     if (!file) {
@@ -217,13 +212,6 @@ Result<void> writeAt(int directory, const char* name, std::string_view contents,
             return storageError("Could not write temporary storage file", count < 0 ? errno : EIO);
         }
         contents.remove_prefix(static_cast<std::size_t>(count));
-    }
-    if (identity) {
-        struct stat status {};
-        if (::fstat(file->get(), &status) < 0) {
-            return storageError("Could not inspect temporary storage file", errno);
-        }
-        *identity = {status.st_dev, status.st_ino};
     }
     return publish(pending, *file, name, flags);
 }
@@ -275,7 +263,56 @@ struct CloseDir {
     void operator()(DIR* stream) const noexcept { ::closedir(stream); }
 };
 
+constexpr std::size_t directoryScanLimit = 4096;
+
+template <class Visit>
+Result<void> scanDirectory(int dir, Visit visit, ErrorOutcome outcome = NotApplied) {
+    UniqueFd listing(::openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if (!listing) {
+        return storageError("Could not list storage directory", errno, outcome);
+    }
+    std::unique_ptr<DIR, CloseDir> stream(::fdopendir(listing.get()));
+    if (!stream) {
+        return storageError("Could not list storage directory", errno, outcome);
+    }
+    listing.release();
+    for (std::size_t count = 0;; ++count) {
+        errno = 0;
+        const auto* entry = ::readdir(stream.get());
+        if (!entry) {
+            if (errno != 0) return storageError("Could not read storage directory", errno, outcome);
+            return {};
+        }
+        if (count == directoryScanLimit) {
+            return storageError("Storage directory scan budget exhausted", EOVERFLOW, outcome);
+        }
+        if (auto visited = visit(*entry); !visited) return visited;
+    }
+}
+
+template <class Match>
+Result<void> pruneDirectory(int dir, Match match) {
+    const auto pruned = scanDirectory(dir, [&](const dirent& entry) -> Result<void> {
+        if (!match(entry.d_name)) return {};
+        struct stat status {};
+        if (::fstatat(dir, entry.d_name, &status, AT_SYMLINK_NOFOLLOW) < 0) {
+            if (errno == ENOENT) return {};
+            return storageError("Could not inspect storage file before pruning", errno, DurabilityUncertain);
+        }
+        if (S_ISREG(status.st_mode) && status.st_uid == ::geteuid() &&
+            ::unlinkat(dir, entry.d_name, 0) < 0 && errno != ENOENT) {
+            return storageError("Could not prune storage file", errno, DurabilityUncertain);
+        }
+        return {};
+    }, DurabilityUncertain);
+    // A concurrent addition can exceed the second pass budget. Leave the rest for a later rotation.
+    if (!pruned && pruned.error().systemError != EOVERFLOW) return pruned;
+    return sync(dir, "Could not sync storage pruning", DurabilityUncertain);
+}
+
 } // namespace
+
+Result<UniqueFd> openStorageDirectory(const fs::path& directory) { return openDirectory(directory); }
 
 Result<FileLock> FileLock::acquire(const fs::path& directory, bool wait) {
     auto fd = openDirectory(directory);
@@ -330,6 +367,15 @@ Result<UniqueFd> openFileForRead(const fs::path& path) try {
     return storageError("Could not allocate storage path");
 }
 
+Result<UniqueFd> openFileForReadAt(int directory, std::string_view name) try {
+    if (!validStorageName(name)) {
+        return storageError("Invalid storage filename");
+    }
+    return openAt(directory, std::string(name).c_str());
+} catch (const std::bad_alloc&) {
+    return storageError("Could not allocate storage path");
+}
+
 Result<std::string> readFileBounded(const fs::path& path, std::size_t maxBytes) {
     const auto fd = openFileForRead(path);
     return fd ? readFileBounded(fd->get(), maxBytes) : Result<std::string>(std::unexpected(fd.error()));
@@ -359,11 +405,19 @@ Result<void> atomicWrite(const fs::path& path, std::string_view contents) try {
     if (!file) {
         return std::unexpected(file.error());
     }
-    const auto dir = file->directory.get();
-    if (auto checked = checkWritableDirectory(dir); !checked) {
+    return atomicWriteAt(file->directory.get(), file->name, contents);
+} catch (const std::bad_alloc&) {
+    return storageError("Could not allocate storage path");
+}
+
+Result<void> atomicWriteAt(int directory, std::string_view name, std::string_view contents) try {
+    if (!validStorageName(name)) {
+        return storageError("Invalid storage filename");
+    }
+    if (auto checked = checkWritableDirectory(directory); !checked) {
         return checked;
     }
-    return writeAt(dir, file->name.c_str(), contents);
+    return writeAt(directory, std::string(name).c_str(), contents);
 } catch (const std::bad_alloc&) {
     return storageError("Could not allocate storage path");
 }
@@ -418,21 +472,27 @@ Result<void> archiveFile(const fs::path& path, std::string_view archiveName,
 
 Result<ArchiveOutcome> archiveInvalid(const fs::path& path, std::string_view stamp,
                                       std::variant<std::string_view, int> source, ArchivePolicy policy) try {
-    if (policy.keep == 0) {
-        return storageError("Archive retention must keep at least one archive");
-    }
-    if (!validArchiveStamp(stamp)) {
-        return storageError("Invalid archive filename");
-    }
     const auto file = locate(path);
     if (!file) {
         return std::unexpected(file.error());
     }
-    const auto dir = file->directory.get();
+    return archiveInvalidAt(file->directory.get(), file->name, stamp, source, policy);
+} catch (const std::bad_alloc&) {
+    return storageError("Could not allocate archive path");
+}
+
+Result<ArchiveOutcome> archiveInvalidAt(int dir, std::string_view filename, std::string_view stamp,
+                                       std::variant<std::string_view, int> source, ArchivePolicy policy) try {
+    if (policy.keep == 0) {
+        return storageError("Archive retention must keep at least one archive");
+    }
+    if (!validArchiveStamp(stamp) || !validStorageName(filename)) {
+        return storageError("Invalid archive filename");
+    }
     if (auto checked = checkWritableDirectory(dir); !checked) {
         return std::unexpected(checked.error());
     }
-    const auto prefix = file->name + ".invalid-";
+    const auto prefix = std::string(filename) + ".invalid-";
 
     // Read at most maxCopyBytes of the source: a huge or growing file costs bounded time and space.
     std::string bytes;
@@ -469,48 +529,33 @@ Result<ArchiveOutcome> archiveInvalid(const fs::path& path, std::string_view sta
         bytes.resize(filled);
     }
 
-    // Sort this file's UTC-stamped archives by name. Ignore symlinks, other users' files and special files.
-    struct Archive {
-        std::string name;
-        FileIdentity identity{};
+    // Retain only the newest names needed to determine the pruning cutoff.
+    std::set<std::string, std::less<>> newest;
+    std::size_t archiveCount = 0;
+    const auto remember = [&](std::string_view name) {
+        ++archiveCount;
+        if (newest.size() < policy.keep || name > *newest.begin()) {
+            newest.emplace(name);
+            if (newest.size() > policy.keep) newest.erase(newest.begin());
+        }
     };
-    std::vector<Archive> archives;
-    {
-        UniqueFd listing(::dup(dir));
-        if (!listing) {
-            return storageError("Could not list archive directory", errno);
+    const auto scanned = scanDirectory(dir, [&](const dirent& entry) -> Result<void> {
+        if (!isArchiveName(entry.d_name, prefix)) return {};
+        struct stat status {};
+        if (::fstatat(dir, entry.d_name, &status, AT_SYMLINK_NOFOLLOW) == 0 &&
+            S_ISREG(status.st_mode) && status.st_uid == ::geteuid()) {
+            remember(entry.d_name);
         }
-        std::unique_ptr<DIR, CloseDir> stream(::fdopendir(listing.get()));
-        if (!stream) {
-            return storageError("Could not list archive directory", errno);
-        }
-        listing.release();
-        for (;;) {
-            errno = 0;
-            const auto* entry = ::readdir(stream.get());
-            if (!entry) {
-                if (errno != 0) {
-                    return storageError("Could not read archive directory", errno);
-                }
-                break;
-            }
-            const std::string_view name(entry->d_name);
-            if (!isArchiveName(name, prefix)) {
-                continue;
-            }
-            struct stat status {};
-            if (::fstatat(dir, entry->d_name, &status, AT_SYMLINK_NOFOLLOW) == 0 &&
-                S_ISREG(status.st_mode) && status.st_uid == ::geteuid()) {
-                archives.push_back({std::string(name), {status.st_dev, status.st_ino}});
-            }
-        }
+        return {};
+    });
+    if (!scanned) {
+        return std::unexpected(scanned.error());
     }
-    std::ranges::sort(archives, {}, &Archive::name);
 
     auto outcome = ArchiveOutcome::Archived;
-    if (!archives.empty() && archives.back().name.ends_with(truncatedSuffix) == truncated) {
-        const auto newest = readAt(dir, archives.back().name.c_str(), policy.maxCopyBytes);
-        if (newest && *newest == bytes) {
+    if (!newest.empty() && newest.rbegin()->ends_with(truncatedSuffix) == truncated) {
+        const auto existing = readAt(dir, newest.rbegin()->c_str(), policy.maxCopyBytes);
+        if (existing && *existing == bytes) {
             outcome = ArchiveOutcome::Duplicate;
         }
     }
@@ -519,40 +564,17 @@ Result<ArchiveOutcome> archiveInvalid(const fs::path& path, std::string_view sta
         if (truncated) {
             name += truncatedSuffix;
         }
-        archives.reserve(archives.size() + 1);
-        auto entry = std::ranges::lower_bound(archives, name, {}, &Archive::name);
-        if (entry == archives.end() || entry->name != name) {
-            entry = archives.insert(entry, Archive{std::move(name)});
-        }
-        if (auto written = writeAt(dir, entry->name.c_str(), bytes, RENAME_NOREPLACE,
-                                   &entry->identity); !written) {
+        remember(name);
+        if (auto written = writeAt(dir, name.c_str(), bytes, RENAME_NOREPLACE); !written) {
             return std::unexpected(written.error());
         }
     }
 
-    // After publication, pruning uses only the existing records and filesystem calls.
-    if (archives.size() <= policy.keep) {
-        return outcome;
-    }
-    for (std::size_t index = 0; index + policy.keep < archives.size(); ++index) {
-        const auto& archive = archives[index];
-        struct stat status {};
-        if (::fstatat(dir, archive.name.c_str(), &status, AT_SYMLINK_NOFOLLOW) < 0) {
-            if (errno == ENOENT) {
-                continue;
-            }
-            return storageError("Could not inspect archive before pruning", errno, DurabilityUncertain);
-        }
-        if (!S_ISREG(status.st_mode) || status.st_uid != ::geteuid() ||
-            status.st_dev != archive.identity.device || status.st_ino != archive.identity.inode) {
-            continue;
-        }
-        if (::unlinkat(dir, archive.name.c_str(), 0) < 0 && errno != ENOENT) {
-            return storageError("Archive was written but pruning failed", errno, DurabilityUncertain);
-        }
-    }
-    if (auto synced = sync(dir, "Could not sync archive pruning", DurabilityUncertain); !synced) {
-        return std::unexpected(synced.error());
+    if (archiveCount > policy.keep) {
+        const auto pruned = pruneDirectory(dir, [&](std::string_view name) {
+            return name < *newest.begin() && isArchiveName(name, prefix);
+        });
+        if (!pruned) return std::unexpected(pruned.error());
     }
     return outcome;
 } catch (const std::bad_alloc&) {
@@ -595,38 +617,31 @@ Result<void> writeIfBaseHashMatches(const fs::path& path, std::string_view conte
 }
 
 Result<void> rotateBackups(const fs::path& directory, std::string_view previousContents,
-                           const std::function<Result<void>()>& publish) try {
-    auto fd = openDirectory(directory);
+                           const std::function<Result<void>()>& publish) {
+    const auto fd = openDirectory(directory);
     if (!fd) {
         return std::unexpected(fd.error());
     }
-    auto lock = FileLock::acquireAt(fd->get(), true);
+    return rotateBackupsAt(fd->get(), previousContents, publish);
+}
+
+Result<void> rotateBackupsAt(int dir, std::string_view previousContents,
+                             const std::function<Result<void>()>& publish) try {
+    auto lock = FileLock::acquireAt(dir, true);
     if (!lock) {
         return std::unexpected(lock.error());
     }
-    std::unique_ptr<DIR, CloseDir> stream(::fdopendir(fd->get()));
-    if (!stream) {
-        return storageError("Could not list backup directory", errno);
-    }
-    const int dir = fd->release();
     // Find the four largest previous revisions with fixed-size storage. Prune only
     // after the newest snapshot is durable, so a failed write preserves all history.
     std::array<std::uint64_t, 4> newest{};
-    for (;;) {
-        errno = 0;
-        const auto* entry = ::readdir(stream.get());
-        if (!entry) {
-            if (errno != 0) {
-                return storageError("Could not read backup directory", errno);
-            }
-            break;
-        }
-        const auto sequence = backupSequence(entry->d_name);
+    std::size_t backupCount = 0;
+    const auto scanned = scanDirectory(dir, [&](const dirent& entry) -> Result<void> {
+        const auto sequence = backupSequence(entry.d_name);
         if (sequence == 0) {
-            continue;
+            return {};
         }
         struct stat status {};
-        if (::fstatat(dir, entry->d_name, &status, AT_SYMLINK_NOFOLLOW) < 0) {
+        if (::fstatat(dir, entry.d_name, &status, AT_SYMLINK_NOFOLLOW) < 0) {
             return storageError("Could not inspect backup", errno);
         }
         if (!S_ISREG(status.st_mode) || status.st_uid != ::geteuid() ||
@@ -635,7 +650,10 @@ Result<void> rotateBackups(const fs::path& directory, std::string_view previousC
         }
         const auto oldestKept = std::ranges::min_element(newest);
         *oldestKept = std::max(*oldestKept, sequence);
-    }
+        ++backupCount;
+        return {};
+    });
+    if (!scanned) return scanned;
     const auto latest = std::ranges::max(newest);
     if (latest == std::numeric_limits<std::uint64_t>::max()) {
         return storageError("Backup sequence is exhausted");
@@ -662,28 +680,14 @@ Result<void> rotateBackups(const fs::path& directory, std::string_view previousC
         }
     }
 
-    const auto cutoff = std::ranges::min(newest);
-    if (cutoff == 0) {
+    if (backupCount <= newest.size()) {
         return {};
     }
-    ::rewinddir(stream.get());
-    for (;;) {
-        errno = 0;
-        const auto* entry = ::readdir(stream.get());
-        if (!entry) {
-            if (errno != 0) {
-                return storageError("Backup was written but listing for pruning failed", errno,
-                                    DurabilityUncertain);
-            }
-            break;
-        }
-        const auto sequence = backupSequence(entry->d_name);
-        if (sequence != 0 && sequence < cutoff &&
-            ::unlinkat(dir, entry->d_name, 0) < 0 && errno != ENOENT) {
-            return storageError("Backup was written but pruning failed", errno, DurabilityUncertain);
-        }
-    }
-    return sync(dir, "Could not sync backup pruning", DurabilityUncertain);
+    const auto cutoff = std::ranges::min(newest);
+    return pruneDirectory(dir, [&](std::string_view name) {
+        const auto sequence = backupSequence(name);
+        return sequence != 0 && sequence < cutoff;
+    });
 } catch (const std::bad_alloc&) {
     return storageError("Could not allocate backup rotation state");
 }

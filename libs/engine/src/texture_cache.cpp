@@ -202,7 +202,7 @@ struct TextureCache::Impl : std::enable_shared_from_this<TextureCache::Impl> {
                 if (auto self = weak.lock(); self && self->generation == started) {
                     self->decoded(serial, std::move(result));
                 }
-            });
+            }, isSvg(entry.key.path) ? os::JobLane::Uncancellable : os::JobLane::Shared);
         if (!job) {
             return std::unexpected(job.error());
         }
