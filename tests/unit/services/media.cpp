@@ -43,7 +43,7 @@ struct TestMessage {
 } // namespace
 
 TEST_CASE("MPRIS metadata validates known fields and keeps permitted art URLs", "[media]") {
-    const std::array fields{
+    const std::array entries{
         MetadataEntry{"mpris:trackid", ObjectPath{"/track/one"}},
         MetadataEntry{"xesam:title", std::string_view("title")},
         MetadataEntry{"xesam:artist", std::vector<std::string_view>{"artist", "é"}},
@@ -52,7 +52,7 @@ TEST_CASE("MPRIS metadata validates known fields and keeps permitted art URLs", 
         MetadataEntry{"mpris:artUrl", std::string_view("https://example.invalid/art")},
         MetadataEntry{"ignored:key", {}},
     };
-    const auto parsed = parseMetadata(fields);
+    const auto parsed = parseMetadata(entries);
     REQUIRE(parsed);
     CHECK(parsed->trackId == "/track/one");
     CHECK(parsed->title == "title");
@@ -61,7 +61,7 @@ TEST_CASE("MPRIS metadata validates known fields and keeps permitted art URLs", 
     CHECK(parsed->length == 1500ms);
     CHECK(parsed->artUrl == "https://example.invalid/art");
 
-    auto art = fields;
+    auto art = entries;
     art[5].second = std::string_view("file:///media/art");
     CHECK(parseMetadata(art)->artUrl == "file:///media/art");
     art[5].second = std::string_view("http://example.invalid/art");

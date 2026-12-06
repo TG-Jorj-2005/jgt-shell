@@ -349,8 +349,8 @@ struct TrayService::State : std::enable_shared_from_this<State> {
         if (sd_bus_get_unique_name(bus.get(), &unique) < 0 || !unique) return false;
         ownName = unique;
         constexpr const char* rules[]{
-            "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',"
-            "interface='org.freedesktop.DBus',member='NameOwnerChanged'",
+            ("type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',"
+             "interface='org.freedesktop.DBus',member='NameOwnerChanged'"),
             "type='signal',path='/StatusNotifierWatcher',interface='org.kde.StatusNotifierWatcher'",
             "type='signal',interface='org.kde.StatusNotifierItem'",
             "type='signal',interface='com.canonical.dbusmenu'",
