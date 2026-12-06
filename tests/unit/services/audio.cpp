@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -8,8 +9,14 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
+#include <jgt/audio/pw_cli_backend.hpp>
 #include <jgt/audio/service.hpp>
+#include <jgt/os/event_loop.hpp>
+#include <jgt/os/unique_fd.hpp>
 
 #include "pw_protocol.hpp"
 
@@ -23,6 +30,60 @@ namespace {
 float sine(std::size_t sample, unsigned bin, unsigned size) {
     return std::sin(2.0F * std::numbers::pi_v<float> * static_cast<float>(sample) *
                     static_cast<float>(bin) / static_cast<float>(size));
+}
+
+constexpr std::string_view duplicateSink =
+    R"({"id":35,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Sink","node.name":"jgt-test-sink","object.serial":123}}})";
+constexpr std::string_view fixtureSerial = "4294967297";
+
+std::string readDump() {
+    std::ifstream input(JGT_AUDIO_FIXTURE);
+    REQUIRE(input.good());
+    return {std::istreambuf_iterator<char>(input), {}};
+}
+
+class MonitorFixture {
+public:
+    MonitorFixture() {
+        char name[] = "/tmp/jgt-audio-test.XXXXXX";
+        REQUIRE(::mkdtemp(name));
+        directory_ = name;
+        input_ = directory_ + "/monitor";
+    }
+
+    ~MonitorFixture() {
+        ::unlink(input_.c_str());
+        ::rmdir(directory_.c_str());
+    }
+
+    os::UniqueFd fifo() const {
+        REQUIRE(::mkfifo(input_.c_str(), S_IRUSR | S_IWUSR) == 0);
+        os::UniqueFd fd(::open(input_.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC));
+        REQUIRE(fd);
+        return fd;
+    }
+
+    void file(std::string_view document) const {
+        std::ofstream output(input_);
+        output << document;
+        output.close();
+        REQUIRE(output.good());
+    }
+
+    PwCliOptions options() const {
+        return {.pwDump = JGT_PROCESS_TEST_CHILD, .wpctl = JGT_PROCESS_TEST_CHILD,
+            .pwCat = JGT_PROCESS_TEST_CHILD,
+            .environment = {"JGT_TEST_MONITOR_INPUT=" + input_,
+                            "JGT_TEST_CAPTURE_SERIAL=" + std::string(fixtureSerial)}};
+    }
+
+private:
+    std::string directory_;
+    std::string input_;
+};
+
+bool sendDocument(const os::UniqueFd& fd, std::string_view document) {
+    return ::write(fd.get(), document.data(), document.size()) == static_cast<ssize_t>(document.size());
 }
 
 class TestBackend final : public AudioBackend {
@@ -174,11 +235,8 @@ TEST_CASE("PipeWire JSON splitter frames partial and concatenated arrays", "[aud
 }
 
 TEST_CASE("PipeWire monitor applies nodes, defaults, deltas and removals", "[audio]") {
-    std::ifstream input(JGT_AUDIO_FIXTURE);
-    REQUIRE(input.good());
-    const std::string fixture{std::istreambuf_iterator<char>(input), {}};
     detail::PwState pw;
-    REQUIRE(pw.apply(fixture));
+    REQUIRE(pw.apply(readDump()));
     auto state = pw.snapshot();
     CHECK(state.availability == core::Availability::Available);
     CHECK_FALSE(state.stale);
@@ -190,11 +248,14 @@ TEST_CASE("PipeWire monitor applies nodes, defaults, deltas and removals", "[aud
     CHECK(state.sources[0].volume == 1.5F);
     CHECK(state.defaultSink == 31);
     CHECK(state.defaultSource == 32);
+    CHECK(pw.captureSerial(31) == 4294967297ULL);
+    CHECK_FALSE(pw.captureSerial(32));
 
     REQUIRE(pw.apply(R"([{"id":31,"type":"PipeWire:Interface:Node","info":{"params":{"Props":[{"mute":true}]}}}])"));
     REQUIRE(pw.node(31));
     CHECK(pw.node(31)->muted);
     CHECK(pw.node(31)->volume == 0.5F);
+    CHECK(pw.captureSerial(31) == 4294967297ULL);
     REQUIRE(pw.apply(R"([
         {"id":34,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},
          "metadata":[
@@ -210,6 +271,169 @@ TEST_CASE("PipeWire monitor applies nodes, defaults, deltas and removals", "[aud
     CHECK_FALSE(state.defaultSink);
     CHECK_FALSE(state.defaultSource);
     CHECK_FALSE(pw.apply("[invalid]"));
+}
+
+TEST_CASE("PipeWire capture refuses duplicate sink names", "[audio]") {
+    MonitorFixture fixture;
+    const auto fd = fixture.fifo();
+    auto dump = readDump();
+    dump.replace(dump.rfind(']'), 1, "," + std::string(duplicateSink) + "]");
+    REQUIRE(sendDocument(fd, dump));
+    auto loop = os::EventLoop::create();
+    REQUIRE(loop);
+    auto backend = makePwCliBackend(**loop, fixture.options());
+    REQUIRE(backend);
+    AudioState state;
+    REQUIRE((*backend)->start([&](AudioState value) {
+        state = std::move(value);
+        (*loop)->stop();
+    }, {}));
+    auto guard = (*loop)->after(1s, [&] { (*loop)->stop(); });
+    REQUIRE(guard);
+    REQUIRE((*loop)->run());
+    REQUIRE(state.sinks.size() == 2);
+    CHECK_FALSE(state.defaultSink);
+    for (const auto& sink : state.sinks) {
+        const auto capture = (*backend)->startCapture(sink.id, {}, [](auto) {}, {});
+        REQUIRE_FALSE(capture);
+        CHECK(capture.error().code == ErrorCode::AUDIO_002);
+    }
+}
+
+TEST_CASE("PipeWire capture stops when the verified sink binding is lost", "[audio]") {
+    auto initial = readDump();
+    std::string update;
+    SECTION("same ID and name with a different serial") {
+        update = initial;
+        update.replace(update.find(fixtureSerial), fixtureSerial.size(), "4294967300");
+    }
+    SECTION("node removed") {
+        update = R"([{"id":31,"info":null}])";
+    }
+    SECTION("name becomes ambiguous") {
+        update = "[" + std::string(duplicateSink) + "]";
+    }
+    MonitorFixture fixture;
+    const auto fd = fixture.fifo();
+    REQUIRE(sendDocument(fd, initial));
+    auto loop = os::EventLoop::create();
+    REQUIRE(loop);
+    auto backend = makePwCliBackend(**loop, fixture.options());
+    REQUIRE(backend);
+    bool admission = false;
+    bool sent = false;
+    bool failed = false;
+    std::optional<ErrorCode> fault;
+    std::uint64_t monitorFds = 0;
+    AudioBackend::CaptureHandle handle;
+    REQUIRE((*backend)->start([&](AudioState state) {
+        if (handle || !state.defaultSink) {
+            return;
+        }
+        monitorFds = (*backend)->resources().fds;
+        auto capture = (*backend)->startCapture(*state.defaultSink, {}, [&](std::span<const float> samples) {
+            if (samples.size() == 2 && samples[0] == 0.25F && samples[1] == -0.25F) {
+                sent = sendDocument(fd, update);
+            }
+        }, [&] {
+            failed = true;
+            (*loop)->stop();
+        });
+        admission = capture.has_value();
+        if (capture) {
+            handle = std::move(*capture);
+        }
+    }, [&](ErrorCode code, unsigned) { fault = code; }));
+    auto guard = (*loop)->after(1s, [&] { (*loop)->stop(); });
+    REQUIRE(guard);
+    REQUIRE((*loop)->run());
+    CHECK(admission);
+    CHECK(sent); // The fake pw-cat produces frames only for the expected serial argv.
+    CHECK(failed);
+    CHECK(fault == ErrorCode::AUDIO_002);
+    CHECK((*backend)->resources().fds == monitorFds);
+}
+
+TEST_CASE("PipeWire monitor deadlines invalidate the audio service", "[audio]") {
+    MonitorFixture fixture;
+    const auto fd = fixture.fifo();
+    bool expectReady = false;
+    SECTION("monitor emits no document bytes") {
+        // Leave the FIFO empty and open.
+    }
+    SECTION("stalled initial document") {
+        REQUIRE(sendDocument(fd, "["));
+    }
+    SECTION("stalled partial document after a complete snapshot") {
+        REQUIRE(sendDocument(fd, readDump() + "["));
+        expectReady = true;
+    }
+    auto loop = os::EventLoop::create();
+    REQUIRE(loop);
+    auto options = fixture.options();
+    options.documentTimeout = 75ms;
+    auto backend = makePwCliBackend(**loop, std::move(options));
+    REQUIRE(backend);
+    auto service = AudioService::create(std::move(*backend));
+    REQUIRE(service);
+    auto& audio = **service;
+    REQUIRE(audio.initialize());
+    std::optional<core::MonoTime> ready;
+    std::optional<core::MonoTime> unavailable;
+    auto health = audio.health().subscribe([&](const auto& revision) {
+        if (revision.value && revision.value->state == core::LifecycleState::Unavailable) {
+            unavailable = core::monoNow();
+            (*loop)->stop();
+        }
+    });
+    auto state = audio.state().subscribe([&](const auto& revision) {
+        if (revision.availability == core::Availability::Available) {
+            ready = core::monoNow();
+        }
+    });
+    REQUIRE(health);
+    REQUIRE(state);
+    const auto started = core::monoNow();
+    REQUIRE(audio.activate());
+    auto guard = (*loop)->after(400ms, [&] { (*loop)->stop(); });
+    REQUIRE(guard);
+    REQUIRE((*loop)->run());
+    CHECK(ready.has_value() == expectReady);
+    REQUIRE(unavailable);
+    const auto elapsed = *unavailable - ready.value_or(started);
+    CHECK(elapsed >= 65ms);
+    CHECK(elapsed < 175ms);
+    CHECK(audio.state().snapshot().availability == core::Availability::Unavailable);
+    CHECK_FALSE(audio.state().snapshot().value);
+    REQUIRE(audio.health().snapshot().value);
+    CHECK(audio.health().snapshot().value->reason == ErrorCode::AUDIO_001);
+}
+
+TEST_CASE("PipeWire monitor rejects an over-budget JSON document without publishing it", "[audio]") {
+    auto dump = readDump();
+    dump.resize(dump.rfind(']'));
+    for (std::size_t i = 0; i < detail::PwState::maxJsonNodes; ++i) {
+        dump += ",0";
+    }
+    dump += ']';
+    MonitorFixture fixture;
+    fixture.file(dump);
+    auto loop = os::EventLoop::create();
+    REQUIRE(loop);
+    auto backend = makePwCliBackend(**loop, fixture.options());
+    REQUIRE(backend);
+    std::vector<AudioState> published;
+    std::optional<ErrorCode> fault;
+    REQUIRE((*backend)->start([&](AudioState state) { published.push_back(std::move(state)); },
+        [&](ErrorCode code, unsigned) {
+            fault = code;
+            (*loop)->stop();
+        }));
+    auto guard = (*loop)->after(1s, [&] { (*loop)->stop(); });
+    REQUIRE(guard);
+    REQUIRE((*loop)->run());
+    CHECK(fault == ErrorCode::AUDIO_001);
+    CHECK(published == std::vector<AudioState>{AudioState{}});
 }
 
 TEST_CASE("wpctl argv is explicit and volume formatting is bounded", "[audio]") {

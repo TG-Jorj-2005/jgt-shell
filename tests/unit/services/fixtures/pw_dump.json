@@ -6,6 +6,7 @@
     "info": {
       "props": {
         "media.class": "Audio/Sink",
+        "object.serial": "4294967297",
         "node.name": "jgt-test-sink",
         "node.description": "JGT test sink",
         "audio.channels": 2
@@ -22,6 +23,7 @@
     "info": {
       "props": {
         "media.class": "Audio/Source",
+        "object.serial": 4294967298,
         "node.name": "jgt-test-source",
         "node.description": "JGT test source",
         "audio.channels": "1"

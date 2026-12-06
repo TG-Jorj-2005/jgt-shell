@@ -13,6 +13,7 @@ public:
     using Document = std::move_only_function<Result<void>(std::string_view) const>;
     explicit JsonDocuments(std::size_t limit = maxDocumentSize) : limit_(limit) {}
     Result<void> push(std::string_view bytes, const Document& document);
+    bool pending() const noexcept { return depth_ != 0; }
     void reset() noexcept;
 
 private:
@@ -26,14 +27,24 @@ private:
 
 class PwState {
 public:
+    // A desktop pw-dump holds about 90 values per object and up to ~900 for one
+    // device; 262,144 leaves room for multichannel interfaces and many streams.
+    static constexpr std::size_t maxJsonNodes = 262144;
+
     Result<void> apply(std::string_view document);
     AudioState snapshot() const;
     const AudioNode* node(NodeId id) const noexcept;
+    std::optional<std::uint64_t> captureSerial(NodeId id) const noexcept;
 
 private:
-    void resolveDefault(const AudioNode& node, AudioState& out) const;
+    struct Node {
+        AudioNode audio;
+        std::optional<std::uint64_t> serial;
+    };
 
-    std::map<NodeId, AudioNode> nodes_;
+    const Node* uniqueSink(std::string_view name) const noexcept;
+
+    std::map<NodeId, Node> nodes_;
     std::optional<NodeId> metadata_;
     std::optional<std::string> defaultSink_;
     std::optional<std::string> defaultSource_;

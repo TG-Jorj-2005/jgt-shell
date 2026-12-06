@@ -10,6 +10,8 @@ struct PwCliOptions {
     std::string wpctl = "/usr/bin/wpctl";
     std::string pwCat = "/usr/bin/pw-cat";
     std::vector<std::string> environment; // Explicit NAME=value child allowlist.
+    // Measured from monitor startup or from the first bytes of a subsequent document.
+    core::MonoDuration documentTimeout = std::chrono::seconds(2);
 };
 
 Result<std::unique_ptr<AudioBackend>> makePwCliBackend(core::EventLoop& loop, PwCliOptions options);

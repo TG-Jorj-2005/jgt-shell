@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <random>
@@ -27,23 +26,10 @@ auto captureError(std::string_view message) {
     return fail(ErrorCode::AUDIO_002, message);
 }
 
-bool captureName(const std::string& name) {
-    // pw-cat treats integer targets as object serials and "auto" as a selector.
-    if (name.empty() || name == "auto" || name.find_first_of("\r\n\t") != name.npos) {
-        return false;
-    }
-    char* end = nullptr;
-    (void)std::strtoull(name.c_str(), &end, 0);
-    if (end == name.c_str() + name.size()) {
-        return false;
-    }
-    (void)std::strtoull(name.c_str(), &end, 10);
-    return end != name.c_str() + name.size();
-}
-
 struct CaptureRun {
     std::unique_ptr<Process> process;
     NodeId target;
+    std::uint64_t serial;
     std::string name;
     unsigned channels;
     AudioBackend::Frames frames;
@@ -100,6 +86,8 @@ struct Session : std::enable_shared_from_this<Session> {
     std::optional<core::MonoTime> retryUntil;
     core::TimerHandle retry;
     std::unique_ptr<Process> monitor;
+    core::TimerHandle documentTimer;
+    core::MonoTime documentDeadline;
     detail::JsonDocuments documents;
     detail::PwState nodes;
     AudioState last;
@@ -110,12 +98,27 @@ struct Session : std::enable_shared_from_this<Session> {
     void stop() noexcept {
         running = false;
         retry.cancel();
+        documentTimer.cancel();
         monitor.reset();
         actions.clear();
         if (auto active = capture.lock()) {
             active->stop();
         }
         capture.reset();
+    }
+
+    bool armDocumentDeadline(core::MonoTime start) {
+        documentDeadline = core::deadlineAfter(options.documentTimeout, start);
+        auto timer = loop.at(documentDeadline, [weak = weak_from_this()] {
+            if (auto self = weak.lock()) {
+                self->lost();
+            }
+        });
+        if (!timer) {
+            return false;
+        }
+        documentTimer = std::move(*timer);
+        return true;
     }
 
     void connect() noexcept {
@@ -135,7 +138,9 @@ struct Session : std::enable_shared_from_this<Session> {
                 });
             if (process) {
                 monitor = std::move(*process);
-                return;
+                if (armDocumentDeadline(core::monoNow())) {
+                    return;
+                }
             }
         } catch (const std::bad_alloc&) {
         }
@@ -144,18 +149,45 @@ struct Session : std::enable_shared_from_this<Session> {
 
     void receive(std::span<const std::byte> bytes) noexcept {
         try {
+            const auto received = core::monoNow();
+            if (documentTimer && received >= documentDeadline) {
+                lost();
+                return;
+            }
             bool complete = false;
+            bool targetLost = false;
             const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
             const auto parsed = documents.push(text, [&](std::string_view document) {
                 complete = true;
-                return nodes.apply(document);
+                auto applied = nodes.apply(document);
+                if (auto active = capture.lock(); applied && active && !targetLost) {
+                    const auto* bound = nodes.node(active->target);
+                    targetLost = !bound || bound->name != active->name ||
+                        nodes.captureSerial(active->target) != active->serial;
+                }
+                return applied;
             });
             if (!parsed) {
                 lost();
                 return;
             }
+            if (complete) {
+                documentTimer.cancel();
+            }
+            if (documents.pending() && !documentTimer && !armDocumentDeadline(received)) {
+                lost();
+                return;
+            }
             if (!complete) {
                 return;
+            }
+            if (targetLost) {
+                if (auto active = capture.lock()) {
+                    captureFailed(active);
+                }
+                if (!running) {
+                    return;
+                }
             }
             auto snapshot = nodes.snapshot();
             if (snapshot == last) {
@@ -164,15 +196,7 @@ struct Session : std::enable_shared_from_this<Session> {
             retryCount = 0;
             retryUntil.reset();
             last = snapshot;
-            if (auto active = capture.lock()) {
-                const auto* node = nodes.node(active->target);
-                if (!node || node->kind != NodeKind::Sink || node->name != active->name) {
-                    captureFailed(active);
-                }
-            }
-            if (running) {
-                reportState(std::move(snapshot));
-            }
+            reportState(std::move(snapshot));
         } catch (const std::bad_alloc&) {
             lost();
         }
@@ -225,6 +249,7 @@ struct Session : std::enable_shared_from_this<Session> {
         if (!running) {
             return;
         }
+        documentTimer.cancel();
         monitor.reset();
         documents = detail::JsonDocuments{};
         nodes = {};
@@ -334,19 +359,20 @@ struct Session : std::enable_shared_from_this<Session> {
     Result<AudioBackend::CaptureHandle> startCapture(NodeId id, CaptureFormat format,
                                                      AudioBackend::Frames frames, core::Task failed) {
         const auto* node = nodes.node(id);
-        if (!running || !node || node->kind != NodeKind::Sink || !captureName(node->name) ||
+        const auto serial = nodes.captureSerial(id);
+        if (!running || !node || !serial ||
             !capture.expired() || !frames || format.rate < 8000 || format.rate > 192000 ||
             format.channels == 0 || format.channels > 8) {
             return captureError("Invalid or unavailable capture target or format");
         }
         auto active = std::make_shared<CaptureRun>(CaptureRun{
-            {}, id, node->name, format.channels, std::move(frames), std::move(failed)});
+            {}, id, *serial, node->name, format.channels, std::move(frames), std::move(failed)});
         AudioBackend::CaptureHandle handle([active]() noexcept { active->stop(); });
         const auto weak = std::weak_ptr(active);
         auto process = Process::spawn(loop, {{options.pwCat, "--record", "--raw", "--format", "f32",
             "--rate", std::to_string(format.rate), "--channels", std::to_string(format.channels),
-            "--target", active->name, "-P",
-            "{ stream.capture.sink=true node.dont-fallback=true node.dont-reconnect=true }", "-"},
+            "--target", std::to_string(active->serial), "-P",
+            "{ stream.capture.sink=true node.dont-fallback=true node.dont-reconnect=true node.dont-move=true }", "-"},
             options.environment},
             [weak](std::span<const std::byte> bytes) {
                 if (auto run = weak.lock()) {

@@ -59,7 +59,8 @@ public:
     virtual Result<void> setVolume(NodeId id, float volume, Completion done) = 0;
     virtual Result<void> setMute(NodeId id, bool mute, Completion done) = 0;
     virtual Result<void> setDefault(NodeId id, Completion done) = 0;
-    // Release the handle to stop capture. Runtime failure stops capture and invokes failed.
+    // Admit only an unambiguous sink. Release the handle to stop capture.
+    // Runtime failure or loss of the target identity stops capture and invokes failed.
     virtual Result<CaptureHandle> startCapture(NodeId sink, CaptureFormat format, Frames frames,
                                                 core::Task failed) = 0;
     virtual core::ResourceUsage resources() const noexcept = 0;

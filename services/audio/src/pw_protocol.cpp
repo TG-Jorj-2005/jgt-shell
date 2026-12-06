@@ -40,6 +40,28 @@ std::optional<NodeId> id(const Json& value) {
     return {};
 }
 
+std::optional<std::uint64_t> objectSerial(const Json& value) {
+    std::uint64_t serial = 0;
+    if (value.is_number_unsigned()) {
+        serial = value.get<std::uint64_t>();
+    } else {
+        const auto text = string(value);
+        if (text.empty()) {
+            return {};
+        }
+        const auto end = text.data() + text.size();
+        const auto result = std::from_chars(text.data(), end, serial);
+        if (result.ec != std::errc{} || result.ptr != end) {
+            return {};
+        }
+    }
+    // pw-cat reserves zero. Reject the all-ones invalid serial as well.
+    if (serial == 0 || serial == std::numeric_limits<std::uint64_t>::max()) {
+        return {};
+    }
+    return serial;
+}
+
 std::optional<std::string> name(const Json& value) {
     const auto text = string(value);
     if (text.empty() || text.size() > maxName || text.find('\0') != text.npos) {
@@ -113,7 +135,7 @@ std::optional<std::string> metadataName(const Json& value) {
     if (text.empty() || text.size() > 4096) {
         return {};
     }
-    if (const auto parsed = core::detail::BoundedJson::parse(text, 4)) {
+    if (const auto parsed = core::detail::BoundedJson::parse(text, 4, 64)) {
         return name(member(*parsed, "name"));
     }
     return {};
@@ -181,9 +203,9 @@ Result<void> JsonDocuments::push(std::string_view bytes, const Document& documen
 
 Result<void> PwState::apply(std::string_view document) {
     try {
-        const auto objects = core::detail::BoundedJson::parse(document, 64);
+        const auto objects = core::detail::BoundedJson::parse(document, 64, maxJsonNodes);
         if (!objects || !objects->is_array()) {
-            return protocolError("Invalid PipeWire JSON document");
+            return protocolError("Invalid PipeWire JSON document or JSON limits exceeded");
         }
 
         for (const auto& object : *objects) {
@@ -235,17 +257,27 @@ Result<void> PwState::apply(std::string_view document) {
             const auto& props = member(info, "props");
             const auto existing = nodes_.find(*nodeId);
             const auto mediaClass = string(member(props, "media.class"));
-            if (!mediaClass.empty() && mediaClass != "Audio/Sink" && mediaClass != "Audio/Source") {
+            if (props.contains("media.class") && mediaClass != "Audio/Sink" && mediaClass != "Audio/Source") {
                 nodes_.erase(*nodeId);
                 continue;
             }
-            if (existing == nodes_.end() && (nodes_.size() == maxNodes || mediaClass.empty())) {
+            auto node = existing == nodes_.end() ? Node{} : existing->second;
+            if (props.contains("object.serial")) {
+                const auto serial = objectSerial(member(props, "object.serial"));
+                if (node.serial != serial) {
+                    // A reused registry ID must not inherit the previous object's properties.
+                    node = {};
+                    node.serial = serial;
+                }
+            }
+            if (node.audio.name.empty() && mediaClass.empty()) {
+                nodes_.erase(*nodeId);
                 continue;
             }
-            auto node = existing == nodes_.end() ? AudioNode{} : existing->second;
-            node.id = *nodeId;
+            auto& audio = node.audio;
+            audio.id = *nodeId;
             if (!mediaClass.empty()) {
-                node.kind = mediaClass == "Audio/Source" ? NodeKind::Source : NodeKind::Sink;
+                audio.kind = mediaClass == "Audio/Source" ? NodeKind::Source : NodeKind::Sink;
             }
             if (props.contains("node.name")) {
                 auto newName = name(member(props, "node.name"));
@@ -253,18 +285,23 @@ Result<void> PwState::apply(std::string_view document) {
                     nodes_.erase(*nodeId);
                     continue;
                 }
-                node.name = std::move(*newName);
+                audio.name = std::move(*newName);
             }
-            if (node.name.empty()) {
+            if (audio.name.empty()) {
+                nodes_.erase(*nodeId);
                 continue;
             }
             if (props.contains("node.description")) {
-                node.description = description(member(props, "node.description"));
+                audio.description = description(member(props, "node.description"));
             }
             if (const auto count = channels(member(props, "audio.channels")); count != 0) {
-                node.channels = count;
+                audio.channels = count;
             }
-            applyProps(node, member(member(info, "params"), "Props"));
+            applyProps(audio, member(member(info, "params"), "Props"));
+            if (existing == nodes_.end() && nodes_.size() == maxNodes) {
+                // Ignoring extra sinks could hide another node with the capture target's name.
+                return protocolError("PipeWire audio node limit exceeded");
+            }
             nodes_.insert_or_assign(*nodeId, std::move(node));
         }
         return {};
@@ -275,23 +312,45 @@ Result<void> PwState::apply(std::string_view document) {
 
 const AudioNode* PwState::node(NodeId id) const noexcept {
     const auto found = nodes_.find(id);
-    return found == nodes_.end() ? nullptr : &found->second;
+    return found == nodes_.end() ? nullptr : &found->second.audio;
 }
 
-void PwState::resolveDefault(const AudioNode& node, AudioState& out) const {
-    const auto& name = node.kind == NodeKind::Sink ? defaultSink_ : defaultSource_;
-    auto& target = node.kind == NodeKind::Sink ? out.defaultSink : out.defaultSource;
-    if (name && *name == node.name && !target) {
-        target = node.id;
+const PwState::Node* PwState::uniqueSink(std::string_view name) const noexcept {
+    const Node* match = nullptr;
+    for (const auto& [id, node] : nodes_) {
+        if (node.audio.kind == NodeKind::Sink && node.audio.name == name) {
+            if (match) {
+                return nullptr;
+            }
+            match = &node;
+        }
     }
+    return match;
+}
+
+std::optional<std::uint64_t> PwState::captureSerial(NodeId id) const noexcept {
+    const auto found = nodes_.find(id);
+    if (found == nodes_.end() || !found->second.serial ||
+        uniqueSink(found->second.audio.name) != &found->second) {
+        return {};
+    }
+    return found->second.serial;
 }
 
 AudioState PwState::snapshot() const {
     AudioState out;
     out.availability = core::Availability::Available;
     out.stale = false;
-    for (const auto& [id, node] : nodes_) {
-        resolveDefault(node, out);
+    if (defaultSink_) {
+        if (const auto* sink = uniqueSink(*defaultSink_)) {
+            out.defaultSink = sink->audio.id;
+        }
+    }
+    for (const auto& [id, record] : nodes_) {
+        const auto& node = record.audio;
+        if (node.kind == NodeKind::Source && defaultSource_ == node.name && !out.defaultSource) {
+            out.defaultSource = id;
+        }
         auto& list = node.kind == NodeKind::Sink ? out.sinks : out.sources;
         list.push_back(node);
     }
