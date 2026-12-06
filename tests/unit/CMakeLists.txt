@@ -125,3 +125,16 @@ target_sources(jgt_unit_tests PRIVATE services/media.cpp)
 target_sources(jgt_unit_tests PRIVATE services/network_bluetooth.cpp)
 
 target_sources(jgt_unit_tests PRIVATE desktop/t6c.cpp desktop/launcher.cpp desktop/style.cpp desktop/list_panel.cpp)
+
+add_executable(jgt_lock_unit_tests lock/password.cpp "${PROJECT_SOURCE_DIR}/apps/lock/password.cpp")
+target_include_directories(jgt_lock_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/apps/lock")
+target_link_libraries(jgt_lock_unit_tests PRIVATE Catch2::Catch2WithMain)
+jgt_set_warnings(jgt_lock_unit_tests)
+jgt_enable_sanitizers(jgt_lock_unit_tests)
+catch_discover_tests(jgt_lock_unit_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS unit TIMEOUT 20)
+
+if(NOT JGT_LOCK_TEST_AUTH)
+    add_test(NAME lock_production_auth_only COMMAND "${CMAKE_COMMAND}"
+        "-DBINARY=$<TARGET_FILE:jgt-lock>" -P "${CMAKE_CURRENT_SOURCE_DIR}/lock/production-auth.cmake")
+    set_tests_properties(lock_production_auth_only PROPERTIES LABELS unit TIMEOUT 20)
+endif()

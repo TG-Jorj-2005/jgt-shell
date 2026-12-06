@@ -40,6 +40,9 @@
     },
     {
       "name": "debug",
+      "cacheVariables": {
+        "JGT_LOCK_TEST_AUTH": "ON"
+      },
       "inherits": [
         "mode-debug",
         "toolchain-gcc",
@@ -56,6 +59,9 @@
     },
     {
       "name": "debug-clang",
+      "cacheVariables": {
+        "JGT_LOCK_TEST_AUTH": "ON"
+      },
       "inherits": [
         "mode-debug",
         "toolchain-clang",
@@ -134,6 +140,9 @@
     },
     {
       "name": "asan-ubsan",
+      "cacheVariables": {
+        "JGT_LOCK_TEST_AUTH": "ON"
+      },
       "inherits": [
         "mode-asan-ubsan",
         "toolchain-clang",
@@ -183,6 +192,9 @@
     },
     {
       "name": "tsan",
+      "cacheVariables": {
+        "JGT_LOCK_TEST_AUTH": "ON"
+      },
       "inherits": [
         "mode-tsan",
         "toolchain-clang",
