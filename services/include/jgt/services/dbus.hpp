@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <span>
@@ -11,6 +12,7 @@
 #include <jgt/core/observable.hpp>
 
 struct sd_bus_message;
+struct sd_bus;
 
 namespace jgt::services::dbus {
 
@@ -74,6 +76,9 @@ public:
     void stop() noexcept;
     const core::Observable<BusStatus>& status() const noexcept;
     unsigned fdCount() const noexcept;
+    // Register a server object or send through the ready connection, then refresh loop interest.
+    // The operation must be nonblocking and must not retain the borrowed bus pointer.
+    Result<void> withNative(const std::function<int(sd_bus*)>& operation);
 
     Result<core::Subscription> call(const Endpoint&, const char* method,
                                     std::span<const BasicValue> arguments,

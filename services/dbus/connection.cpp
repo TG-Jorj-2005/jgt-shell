@@ -443,6 +443,21 @@ const core::Observable<BusStatus>& BusConnection::status() const noexcept {
 
 unsigned BusConnection::fdCount() const noexcept { return impl_->watchedFd >= 0 ? 1 : 0; }
 
+Result<void> BusConnection::withNative(const std::function<int(sd_bus*)>& operation) {
+    auto self = impl_;
+    if (!self->ready()) return disconnected();
+    if (!operation) return callFailed(EINVAL);
+    try {
+        const int result = operation(self->bus.get());
+        const bool armed = self->refresh();
+        if (result < 0) return callFailed(-result);
+        if (!armed) return exhausted();
+        return {};
+    } catch (const std::bad_alloc&) {
+        return exhausted();
+    }
+}
+
 Result<core::Subscription> BusConnection::call(const Endpoint& endpoint, const char* method,
     std::span<const BasicValue> arguments, std::span<const BasicType> types,
     core::MonoTime deadline, Reply callback) {

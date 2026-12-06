@@ -814,6 +814,32 @@
       "action": "Refresh the player state and choose an advertised action.",
       "recovery": "Preserve the current player state.",
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-NOTIF-001",
+      "area": "NOTIF",
+      "number": 1,
+      "severity": "info",
+      "subsystem": "Notifications",
+      "title": "Notification rate limit reached",
+      "causes": "A sender exceeded its token bucket or the sender table is full.",
+      "impact": "The incoming notification is discarded.",
+      "action": "Reduce notification frequency and retry later.",
+      "recovery": "Refill sender credit and retire idle senders.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-NOTIF-002",
+      "area": "NOTIF",
+      "number": 2,
+      "severity": "info",
+      "subsystem": "Notifications",
+      "title": "Notification action is unavailable",
+      "causes": "The notification or action changed, the provider is unavailable, or the deadline elapsed.",
+      "impact": "The action is discarded.",
+      "action": "Select an action on a current notification.",
+      "recovery": "Keep the current notification model.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
     }
   ]
 }

@@ -26,6 +26,7 @@ add_executable(jgt_unit_tests
     os/xdg.cpp
     services/clipboard.cpp
     services/power.cpp
+    services/notifications.cpp
     config/config.cpp
     theme/theme.cpp
     ipc/ipc.cpp
