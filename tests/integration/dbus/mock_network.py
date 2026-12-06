@@ -1,6 +1,6 @@
 """A private NetworkManager fixture for the native proxy."""
 
-from mock_service import Properties, dbus, run
+from mock_service import GLib, Properties, dbus, run
 
 NM = "org.freedesktop.NetworkManager"
 ROOT = "/org/freedesktop/NetworkManager"
@@ -22,17 +22,31 @@ class Wireless(Properties):
     def __init__(self, bus, values):
         super().__init__(bus, WLAN, values)
         self.points = [POINT]
+        self.delay_next_scan = False
+        self.delayed_reply_sent = False
 
     @dbus.service.method(WIFI, out_signature="ao")
     def GetAllAccessPoints(self):
         return self.points
 
-    @dbus.service.method(WIFI, in_signature="a{sv}", out_signature="")
-    def RequestScan(self, options):
+    @dbus.service.method(WIFI, in_signature="a{sv}", out_signature="", async_callbacks=("reply", "error"))
+    def RequestScan(self, options, reply, error):
         if options:
-            raise dbus.exceptions.DBusException("unexpected options")
+            error(dbus.exceptions.DBusException("unexpected options"))
+            return
+        if self.delay_next_scan:
+            self.delay_next_scan = False
+
+            def late_reply():
+                reply()
+                self.delayed_reply_sent = True
+                return GLib.SOURCE_REMOVE
+
+            GLib.timeout_add(750, late_reply)
+            return
         self.points.append(EXTRA_POINT)
         self.AccessPointAdded(EXTRA_POINT)
+        reply()
 
     @dbus.service.signal(WIFI, signature="o")
     def AccessPointAdded(self, path):
@@ -122,6 +136,11 @@ class Network(Properties):
             self.wireless.AccessPointRemoved(EXTRA_POINT)
         elif step == "malformed":
             self.PropertiesChanged(NM, {"WirelessEnabled": "wrong"}, [])
+        elif step == "delay-scan":
+            self.wireless.delay_next_scan = True
+        elif step == "check-late-reply":
+            if not self.wireless.delayed_reply_sent:
+                raise dbus.exceptions.DBusException("delayed reply was not sent")
         else:
             raise dbus.exceptions.DBusException("unknown step")
 

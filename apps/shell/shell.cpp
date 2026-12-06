@@ -722,6 +722,8 @@ private:
     const os::XdgPaths& paths_;
     const config::ConfigSnapshot config_;
     config::Revision configRevision_;
+    bool configPromotionRetried_ = false;
+    bool configPromotionDegraded_ = false; // configHealth_ reports a failed last-known-good promotion
     static desktop::Accessibility accessibility(const config::ConfigSnapshot::Accessibility& config) noexcept {
         return {config.textScale, config.highContrast};
     }
@@ -2978,9 +2980,30 @@ void Shell::scheduleConfigPromotion() {
                     return fail(ErrorCode::CONFIG_002, "Configuration promotion was cancelled");
                 }
                 return config::ConfigStore(paths).markLastKnownGood(revision);
-            }, [this](Result<void> result) {
-                if (!result) {
-                    log(ModuleId::Config, result.error().code);
+            }, [this, revision](Result<void> result) {
+                // Promotion owns config health only while it is Ready or reports a promotion
+                // failure; a degraded load reason is never replaced.
+                if (result) {
+                    if (std::exchange(configPromotionDegraded_, false)) {
+                        configHealth_ = {.state = core::LifecycleState::Ready, .reason = {},
+                                         .operation = core::LifecycleOperation::Run};
+                    }
+                    return;
+                }
+                const auto code = result.error().code;
+                log(ModuleId::Config, code);
+                if (code != ErrorCode::CONFIG_002) {
+                    return;
+                }
+                if (configPromotionDegraded_ || configHealth_.state == core::LifecycleState::Ready) {
+                    configPromotionDegraded_ = true;
+                    configHealth_ = {.state = core::LifecycleState::Degraded, .reason = code,
+                                     .operation = core::LifecycleOperation::Run,
+                                     .cause = core::HealthCause::Dependency};
+                }
+                if (!std::exchange(configPromotionRetried_, true)) {
+                    configRevision_ = revision;
+                    scheduleConfigPromotion();
                 }
             });
         if (promoted) {

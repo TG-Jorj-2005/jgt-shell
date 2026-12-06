@@ -12,6 +12,25 @@ add_test(NAME jgtctl_report_privacy
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/jgtctl_report.py" $<TARGET_FILE:jgtctl>)
 set_tests_properties(jgtctl_report_privacy PROPERTIES LABELS integration TIMEOUT 30)
 
+if(NOT JGT_SANITIZERS)
+    add_library(jgt_storage_fault SHARED storage_fault.cpp)
+    target_link_libraries(jgt_storage_fault PRIVATE ${CMAKE_DL_LIBS})
+    jgt_set_warnings(jgt_storage_fault)
+    foreach(mode IN ITEMS report interrupt)
+        add_test(NAME "storage_fault_${mode}" COMMAND "${Python3_EXECUTABLE}" -E -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/storage_faults.py" "${mode}" $<TARGET_FILE:jgt_storage_fault>
+            --jgtctl $<TARGET_FILE:jgtctl>)
+        set_tests_properties("storage_fault_${mode}" PROPERTIES LABELS "integration;fault" TIMEOUT 45)
+    endforeach()
+    foreach(mode IN ITEMS enospc eacces)
+        add_test(NAME "storage_fault_${mode}" COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+            "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/storage_faults.py" "${mode}"
+            $<TARGET_FILE:jgt_storage_fault> --shell $<TARGET_FILE:jgt-shell>)
+        set_tests_properties("storage_fault_${mode}" PROPERTIES LABELS "integration;wayland;fault"
+            SKIP_RETURN_CODE 77 TIMEOUT 90)
+    endforeach()
+endif()
+
 add_subdirectory(dbus)
 
 add_executable(jgt_wayland_smoke wayland_smoke.cpp)
@@ -174,7 +193,8 @@ if(NOT JGT_SANITIZERS OR (JGT_SANITIZERS STREQUAL "address,undefined" AND JGT_EN
         if(JGT_FAULT_INJECTION)
             # Task 4: supervision state machine, Safe Mode and watchdog through test-only fault hooks.
             foreach(mode escalation clean-reset last-known-good safe-flags watchdog watchdog-disabled
-                         runtime-audio runtime-provider runtime-wallpaper runtime-memory storage-latch)
+                         runtime-audio audio-disconnect runtime-provider runtime-wallpaper runtime-memory partial-ipc
+                         storage-latch)
                 add_test(NAME "supervision_e2e_${mode}" COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
                     "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/supervision_e2e.py"
                     $<TARGET_FILE:jgt-shell> "${mode}" --jgtctl $<TARGET_FILE:jgtctl>)

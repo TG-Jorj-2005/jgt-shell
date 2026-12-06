@@ -7,6 +7,7 @@
 #include <type_traits>
 #include <vector>
 
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 
@@ -321,6 +322,61 @@ TEST_CASE("IPC closes an idle connection", "[unit][ipc]") {
     fixture.runUntilReadable(client.get());
     CHECK(jgt::core::monoNow() - start >= idle);
     checkClosed(client.get());
+    CHECK(fixture.rejections.empty());
+}
+
+TEST_CASE("IPC drops an unread reply at the idle deadline while serving another peer", "[unit][ipc]") {
+    constexpr auto idle = 300ms;
+    const std::string payload(768 * 1024, 'x');
+    Fixture fixture({}, false);
+    auto dispatched = false;
+    fixture.start({
+        {"large", {jgt::ipc::MethodClass::Query, [&](const Json&) -> jgt::Result<Json> {
+            dispatched = true;
+            return Json(payload);
+        }}},
+    }, {.idle = idle});
+    const auto slow = fixture.connect();
+    const auto healthy = fixture.connect();
+    const auto start = jgt::core::monoNow();
+    sendBytes(slow.get(), frame(hello) + frame(R"({"id":2,"method":"large","params":{}})"));
+    const auto probe = fixture.loop->after(40ms, [&] {
+        REQUIRE(dispatched);
+        pollfd state{slow.get(), POLLIN | POLLRDHUP, 0};
+        REQUIRE(::poll(&state, 1, 0) == 1);
+        CHECK((state.revents & (POLLIN | POLLRDHUP)) == POLLIN);
+        sendBytes(healthy.get(), frame(hello));
+    });
+    bool replied = false;
+    const auto healthyWatch = fixture.loop->watch(healthy.get(), jgt::core::ReadyMask::Read, [&](auto) {
+        CHECK(readReply(healthy.get()).at("result").at("version") == 1);
+        CHECK(jgt::core::monoNow() - start < idle);
+        replied = true;
+    });
+    const auto slowWatch = fixture.loop->watch(slow.get(), jgt::core::ReadyMask::PeerClosed, [&](auto) {
+        CHECK(jgt::core::monoNow() - start >= idle);
+        fixture.loop->stop();
+    });
+    bool expired = false;
+    const auto deadline = fixture.loop->after(2s, [&] {
+        expired = true;
+        fixture.loop->stop();
+    });
+    REQUIRE(probe);
+    REQUIRE(healthyWatch);
+    REQUIRE(slowWatch);
+    REQUIRE(deadline);
+    REQUIRE(fixture.loop->run());
+    REQUIRE_FALSE(expired);
+    CHECK(replied);
+    std::array<char, 8192> buffer{};
+    std::size_t delivered = 0;
+    for (ssize_t count; (count = ::recv(slow.get(), buffer.data(), buffer.size(), 0)) != 0;) {
+        REQUIRE(count > 0);
+        delivered += static_cast<std::size_t>(count);
+    }
+    CHECK(delivered > 0);
+    CHECK(delivered < payload.size());
     CHECK(fixture.rejections.empty());
 }
 

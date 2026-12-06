@@ -17,6 +17,7 @@
 #include <sys/file.h>
 #include <sys/sendfile.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <openssl/evp.h>
@@ -27,6 +28,8 @@ namespace {
 
 namespace fs = std::filesystem;
 using enum ErrorOutcome;
+
+constexpr std::string_view temporaryPrefix = ".jgt-tmp-";
 
 std::unexpected<Error> storageError(std::string_view message, std::optional<int> error = {},
                                     ErrorOutcome outcome = NotApplied) noexcept {
@@ -63,7 +66,7 @@ struct FileLocation {
 
 bool validStorageName(std::string_view name) {
     return !name.empty() && name != "." && name != ".." && name != ".lock" &&
-        !name.starts_with(".jgt-tmp-") && name.find_first_of(std::string_view("/\0", 2)) == name.npos;
+        !name.starts_with(temporaryPrefix) && name.find_first_of(std::string_view("/\0", 2)) == name.npos;
 }
 
 Result<FileLocation> locate(const fs::path& path) {
@@ -214,6 +217,8 @@ Result<ContentHash> hashAt(int dir, const char* name, std::size_t limit) {
     return hash;
 }
 
+void pruneTemporaryFiles(int directory);
+
 class PendingFile {
 public:
     explicit PendingFile(int directory) : directory_(directory) {}
@@ -225,39 +230,39 @@ public:
     }
 
     Result<UniqueFd> create() {
-        constexpr std::string_view prefix = ".jgt-tmp-";
-        constexpr std::string_view hex = "0123456789abcdef";
-        std::ranges::copy(prefix, name_.begin());
-        for (int attempt = 0; attempt < 8; ++attempt) {
-            std::array<unsigned char, 16> random{};
-            if (::RAND_bytes(random.data(), static_cast<int>(random.size())) != 1) {
-                return storageError("Could not generate temporary filename");
-            }
-            auto offset = prefix.size();
-            for (const auto byte : random) {
-                name_[offset++] = hex[byte >> 4];
-                name_[offset++] = hex[byte & 15];
-            }
-            UniqueFd fd(::openat(directory_, name_.data(),
-                                 O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600));
-            if (fd) {
-                pending_ = true;
-                return fd;
-            }
-            if (errno != EEXIST) {
-                return storageError("Could not create temporary storage file", errno);
-            }
+        UniqueFd file(::openat(directory_, ".", O_WRONLY | O_CLOEXEC | O_TMPFILE, 0600));
+        if (file) return file;
+        const auto openError = errno;
+        if (openError != EOPNOTSUPP && openError != EISDIR && openError != EINVAL) {
+            return storageError("Could not create anonymous storage file", openError);
         }
-        return storageError("Could not find an unused temporary filename", EEXIST);
+        const auto named = useName([&](const char* name) {
+            file = UniqueFd(::openat(directory_, name, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600));
+            return static_cast<bool>(file);
+        }, "Could not create temporary storage file");
+        if (!named) return std::unexpected(named.error());
+        return file;
     }
 
-    Result<void> replace(const char* target, unsigned flags, const std::function<bool()>& cancelled) {
+    Result<void> replace(UniqueFd& file, const char* target, unsigned flags,
+                         const std::function<bool()>& cancelled) {
         if (cancelled && cancelled()) {
             return fail(ErrorCode::CORE_003, "Storage write cancelled", {}, NotApplied);
         }
+        if (!pending_) {
+            std::array<char, 32> source{};
+            std::snprintf(source.data(), source.size(), "/proc/self/fd/%d", file.get());
+            const auto named = useName([&](const char* name) {
+                return ::linkat(AT_FDCWD, source.data(), directory_, name, AT_SYMLINK_FOLLOW) == 0;
+            }, "Could not link anonymous storage file");
+            if (!named) return named;
+        }
+        if (::close(file.release()) < 0) {
+            return storageError("Could not close temporary storage file", errno);
+        }
         if (::renameat2(directory_, name_.data(), directory_, target, flags) == 0) {
             pending_ = false;
-            return sync(directory_, "Could not sync storage directory after rename", DurabilityUncertain);
+            return finish("Could not sync storage directory after rename");
         }
         const auto renameError = errno;
         if (flags != RENAME_NOREPLACE || (renameError != EINVAL && renameError != ENOSYS)) {
@@ -271,14 +276,45 @@ public:
         }
         const auto unlinkError = ::unlinkat(directory_, name_.data(), 0) < 0 ? errno : 0;
         pending_ = unlinkError != 0 && unlinkError != ENOENT;
-        const auto synced = sync(directory_, "Could not sync storage directory after link", DurabilityUncertain);
         if (pending_) {
+            (void)sync(directory_, "Could not sync storage directory after link", DurabilityUncertain);
             return storageError("Could not remove temporary storage file after link", unlinkError, DurabilityUncertain);
         }
-        return synced;
+        return finish("Could not sync storage directory after link");
     }
 
 private:
+    template <class Create>
+    Result<void> useName(Create create, std::string_view error) {
+        constexpr std::string_view hex = "0123456789abcdef";
+        std::ranges::copy(temporaryPrefix, name_.begin());
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            std::array<unsigned char, 16> random{};
+            if (::RAND_bytes(random.data(), static_cast<int>(random.size())) != 1) {
+                return storageError("Could not generate temporary filename");
+            }
+            auto offset = temporaryPrefix.size();
+            for (const auto byte : random) {
+                name_[offset++] = hex[byte >> 4];
+                name_[offset++] = hex[byte & 15];
+            }
+            if (create(name_.data())) {
+                pending_ = true;
+                return {};
+            }
+            if (errno != EEXIST) {
+                return storageError(error, errno);
+            }
+        }
+        return storageError("Could not find an unused temporary filename", EEXIST);
+    }
+
+    Result<void> finish(std::string_view message) {
+        const auto synced = sync(directory_, message, DurabilityUncertain);
+        if (synced) pruneTemporaryFiles(directory_);
+        return synced;
+    }
+
     int directory_;
     std::array<char, 42> name_{};
     bool pending_ = false;
@@ -290,10 +326,7 @@ Result<void> publish(PendingFile& pending, UniqueFd& file, const char* name, uns
         !synced) {
         return synced;
     }
-    if (::close(file.release()) < 0) {
-        return storageError("Could not close temporary storage file", errno);
-    }
-    return pending.replace(name, flags, cancelled);
+    return pending.replace(file, name, flags, cancelled);
 }
 
 Result<void> writeAt(int directory, const char* name, std::string_view contents,
@@ -392,7 +425,8 @@ Result<void> scanDirectory(int dir, Visit visit, ErrorOutcome outcome = NotAppli
 }
 
 template <class Match>
-Result<void> pruneDirectory(int dir, Match match) {
+Result<void> pruneDirectory(int dir, Match match, std::optional<timespec> cutoff = {}) {
+    bool removed = false;
     const auto pruned = scanDirectory(dir, [&](const dirent& entry) -> Result<void> {
         if (!match(entry.d_name)) return {};
         struct stat status {};
@@ -400,15 +434,30 @@ Result<void> pruneDirectory(int dir, Match match) {
             if (errno == ENOENT) return {};
             return storageError("Could not inspect storage file before pruning", errno, DurabilityUncertain);
         }
-        if (S_ISREG(status.st_mode) && status.st_uid == ::geteuid() &&
-            ::unlinkat(dir, entry.d_name, 0) < 0 && errno != ENOENT) {
+        if (!S_ISREG(status.st_mode) || status.st_uid != ::geteuid()) return {};
+        if (cutoff && std::pair(status.st_mtim.tv_sec, status.st_mtim.tv_nsec) >
+                          std::pair(cutoff->tv_sec, cutoff->tv_nsec)) return {};
+        if (::unlinkat(dir, entry.d_name, 0) == 0) {
+            removed = true;
+        } else if (errno != ENOENT) {
             return storageError("Could not prune storage file", errno, DurabilityUncertain);
         }
         return {};
     }, DurabilityUncertain);
-    // A concurrent addition can exceed the second pass budget. Leave the rest for a later rotation.
+    // Leave entries beyond the scan budget for a later publication or rotation.
     if (!pruned && pruned.error().systemError != EOVERFLOW) return pruned;
+    if (cutoff && !removed) return {};
     return sync(dir, "Could not sync storage pruning", DurabilityUncertain);
+}
+
+void pruneTemporaryFiles(int directory) {
+    timespec cutoff{};
+    if (::clock_gettime(CLOCK_REALTIME, &cutoff) != 0) return;
+    cutoff.tv_sec -= std::chrono::seconds(std::chrono::minutes(10)).count();
+    // Publication is already durable. Retry cleanup after a later publication if necessary.
+    (void)pruneDirectory(directory, [](std::string_view name) {
+        return name.starts_with(temporaryPrefix);
+    }, cutoff);
 }
 
 } // namespace

@@ -22,12 +22,15 @@ Memory ([ADR-0013](docs/adr/0013-memory-metrics.md)): every performance run repo
 
 ### Fault injection
 
+The Task 4 fault matrix records coverage and execution evidence for each §13 failure. Stable diagnostics for support-bundle publication errors are pending in R8. [Fault matrix](docs/reports/evidence/task-04/fault-matrix.md)
+
 | Inject | Assert |
 |---|---|
 | Malformed IPC and connection loss | Bounded parsing and buffering, typed diagnostics, stale-state invalidation, deduplicated reconnect and complete resync. |
 | Corrupt configuration, themes and images, and oversized images | Preserve the last valid configuration or theme. Skip bad images or use the fallback. Reject oversized input before unbounded allocation. |
 | Memory pressure | Test PSI and `MemAvailable` paths, cache reduction, dropped thumbnails and optional effects, hysteresis, cooldown and recovery. |
-| Disk full and permission failures | Inject `ENOSPC`, `EACCES` and `EROFS` at atomic-write boundaries. Preserve the previous valid file and verify cleanup, error reporting and restart behavior. |
+| Disk full and permission failures | Inject `ENOSPC` and `EACCES` at atomic publication and exercise read-only storage separately. Verify previous bytes, cleanup and typed health. Config promotion logs JGT-CONFIG-002, IPC reports Degraded with cause Dependency, and a successful retry restores Ready. |
+| Interrupted configuration writes | Verify a pending file remains unnamed until publication on filesystems supporting `O_TMPFILE`. Kill migration before rename and check that the original still validates. Age the remnant before retry and verify that stale temp files are pruned and fresh temp files survive. |
 | Worker failures | Check queue backpressure, exceptions or typed failures, cancellation, stale-result rejection and continued handling of critical control work. |
 | GPU initialization failure | Verify actionable diagnostics and that offline Doctor still runs. Separately test one context recreation attempt, then a controlled exit after a second failure. |
 | Output removal | Clean up the surface, in-flight buffers, focus and callbacks. Leave remaining outputs interactive. |
@@ -47,6 +50,9 @@ Debug and sanitizer presets build the shell with `JGT_FAULT_INJECTION=ON`; relea
 | `startup-abort` | `abort()` before the Wayland connection; in Safe Mode, a startup failure instead (exit 78 path). |
 | `crash-after-ready=MS` | `abort()` MS milliseconds after READY. |
 | `hang-main-loop=MS` | Blocks the main loop for MS milliseconds, 2 s after READY. |
+| `audio-backoff-ms=MS` | Sets the initial audio reconnect delay for bounded private PipeWire tests. |
+| `provider-failure` | Makes the calculator provider fail so the launcher can exercise provider isolation. |
+| `runtime-memory-pressure` | Injects low and restored MemAvailable samples into the running shell. |
 
 `supervision_e2e_*` (label `supervision`, private headless Sway, `RLIMIT_CORE=0`) checks:
 - `escalation`: abort → Recovery → Safe Mode → exit 78 with `mode: refused`; a refused state persists and opens no IPC socket;
@@ -55,8 +61,12 @@ Debug and sanitizer presets build the shell with `JGT_FAULT_INJECTION=ON`; relea
 - `safe-flags`: `--no-extensions` and `--no-effects` alone, and `--safe-mode` implying both;
 - `watchdog`: `WATCHDOG=1` at half of `WATCHDOG_USEC`, a gap during the hang, one JGT-CORE-002 history entry, and pings resuming;
 - `watchdog-disabled`: a foreign `WATCHDOG_PID` disables pings without failing startup.
+- `partial-ipc`: a client sends half a frame and waits while a second client observes a bar redraw. The first client is disconnected at the frame deadline and JGT-IPC-004 is logged.
+- `audio-disconnect`: the private PipeWire daemon exits and restarts. The audio service reports the disconnect and records successful recovery.
 
-These tests emulate the supervisor through `NOTIFY_SOCKET`; they never start a systemd unit.
+The tests emulate the supervisor through a private `NOTIFY_SOCKET`.
+
+The `fault` CTest label includes ENOSPC and EACCES at shell storage publication and support bundle creation, plus a SIGKILL during an offline configuration migration. `dbus_network` delays a mock scan reply beyond its deadline and verifies event-loop progress and a successful follow-up scan. The Studio integration rejects a ZIP containing traversal and overwrite entries. The IPC unit suite checks that an unread reply expires without blocking a second peer.
 
 ## Isolated environments
 

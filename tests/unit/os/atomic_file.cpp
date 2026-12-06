@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cerrno>
+#include <fcntl.h>
 #include <poll.h>
 #include <string>
 #include <sys/inotify.h>
@@ -15,6 +16,18 @@ using namespace jgt;
 using namespace jgt::os;
 using namespace jgt::test;
 namespace fs = std::filesystem;
+
+namespace {
+
+bool supportsAnonymousFile(int directory) {
+    const UniqueFd file(::openat(directory, ".", O_WRONLY | O_CLOEXEC | O_TMPFILE, 0600));
+    if (file) return true;
+    const auto error = errno;
+    REQUIRE((error == EOPNOTSUPP || error == EISDIR || error == EINVAL));
+    return false;
+}
+
+} // namespace
 
 TEST_CASE("Atomic write replaces a private file and cleans up on failed rename", "[unit]") {
     TempDirectory temp;
@@ -128,10 +141,13 @@ TEST_CASE("A cancelled new storage write removes its temporary file before publi
     TempDirectory temp;
     const auto directory = openStorageDirectory(temp.path);
     REQUIRE(directory);
+    const bool anonymous = supportsAnonymousFile(directory->get());
     const auto deadline = core::deadlineAfter(std::chrono::seconds(5));
     constexpr std::string_view contents = "contents";
     bool hadTemporaryContents = false;
+    bool checkedCancellation = false;
     const auto cancelled = [&] {
+        checkedCancellation = true;
         hadTemporaryContents = std::ranges::any_of(fs::directory_iterator(temp.path), [&](const auto& entry) {
             return entry.path().filename().native().starts_with(".jgt-tmp-") &&
                 entry.file_size() == contents.size();
@@ -142,9 +158,67 @@ TEST_CASE("A cancelled new storage write removes its temporary file before publi
     REQUIRE_FALSE(result);
     CHECK(result.error().code == ErrorCode::CORE_003);
     CHECK(result.error().outcome == ErrorOutcome::NotApplied);
-    CHECK(hadTemporaryContents);
+    CHECK(checkedCancellation);
+    CHECK(hadTemporaryContents == !anonymous);
     CHECK_FALSE(fs::exists(temp.path / "new.json"));
     CHECK(std::distance(fs::directory_iterator(temp.path), fs::directory_iterator()) == 1);
+}
+
+TEST_CASE("An anonymous storage write has no name until publication", "[unit]") {
+    TempDirectory temp;
+    const auto directory = openStorageDirectory(temp.path);
+    REQUIRE(directory);
+    if (!supportsAnonymousFile(directory->get())) {
+        SKIP("Test filesystem does not support O_TMPFILE");
+    }
+
+    bool checkedBeforePublication = false;
+    const auto beforeLink = [&] {
+        checkedBeforePublication = true;
+        // The vacant-name write holds its lock while the already-synced inode is unnamed.
+        CHECK(std::distance(fs::directory_iterator(temp.path), fs::directory_iterator()) == 1);
+        CHECK(fs::exists(temp.path / ".lock"));
+        return false;
+    };
+    const auto deadline = core::deadlineAfter(std::chrono::seconds(5));
+    REQUIRE(writeNewAt(directory->get(), "new.json", "contents", deadline, {}, beforeLink));
+    CHECK(checkedBeforePublication);
+    CHECK(readFileBounded(temp.path / "new.json", 64) == "contents");
+    CHECK(std::distance(fs::directory_iterator(temp.path), fs::directory_iterator()) == 2);
+}
+
+TEST_CASE("Atomic publication prunes only stale regular temporary siblings", "[unit]") {
+    TempDirectory temp;
+    const auto stale = temp.path / ".jgt-tmp-stale";
+    const auto fresh = temp.path / ".jgt-tmp-fresh";
+    const auto unrelated = temp.path / "other.json";
+    const auto directory = temp.path / ".jgt-tmp-directory";
+    const auto symlink = temp.path / ".jgt-tmp-symlink";
+    const auto fifo = temp.path / ".jgt-tmp-fifo";
+    REQUIRE(atomicWrite(unrelated, "unrelated"));
+    for (const auto& file : {stale, fresh}) {
+        const UniqueFd fd(::open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
+        REQUIRE(fd);
+    }
+    REQUIRE(fs::create_directory(directory));
+    fs::create_symlink(unrelated, symlink);
+    REQUIRE(::mkfifo(fifo.c_str(), 0600) == 0);
+    const auto old = fs::file_time_type::clock::now() - std::chrono::minutes(11);
+    for (const auto& path : {stale, unrelated, directory, fifo}) {
+        fs::last_write_time(path, old);
+    }
+    struct stat status {};
+    REQUIRE(::stat(stale.c_str(), &status) == 0);
+    const timespec times[] = {status.st_atim, status.st_mtim};
+    REQUIRE(::utimensat(AT_FDCWD, symlink.c_str(), times, AT_SYMLINK_NOFOLLOW) == 0);
+
+    REQUIRE(atomicWrite(temp.path / "config.json", "published"));
+    CHECK_FALSE(fs::exists(stale));
+    CHECK(fs::is_regular_file(fresh));
+    CHECK(fs::is_directory(directory));
+    CHECK(fs::is_symlink(fs::symlink_status(symlink)));
+    CHECK(fs::is_fifo(fifo));
+    CHECK(readFileBounded(unrelated, 64) == "unrelated");
 }
 
 TEST_CASE("A base hash guards config creation and replacement", "[unit]") {

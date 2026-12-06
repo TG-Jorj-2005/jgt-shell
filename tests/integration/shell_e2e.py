@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import time
+import zipfile
 import zlib
 
 from fake_niri import FakeNiri
@@ -1228,6 +1229,21 @@ def studio_settings(args, env, pointer, keyboard, log, expect, timeout):
     assert installed["installed"] is True and installed["error"] is None, installed
     assert imported_file.is_file()
     expect(lambda item: item["studio"]["themes"] == studio["themes"] + 1, "Studio catalogue refresh after import")
+    archive_path = runtime / "archive-input/private-studio-archive.json"
+    archive_path.parent.mkdir(mode=0o700)
+    sentinels = [parent / "outside-theme-registry.json" for parent in (runtime, data)]
+    for sentinel in sentinels:
+        sentinel.write_bytes(b"fixture intact")
+    original = imported_file.read_bytes()
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("../outside-theme-registry.json", import_path.read_bytes())
+        archive.writestr("e2e-import.json", b"would overwrite existing theme")
+    refused = studio_file_action(runtime, timeout, expect, "import", {"path": str(archive_path), "install": True})
+    assert refused["state"] == "failed" and refused["error"] == "JGT-THEME-003", refused
+    assert imported_file.read_bytes() == original
+    assert all(sentinel.read_bytes() == b"fixture intact" for sentinel in sentinels)
+    expect(lambda item: item["studio"]["themes"] == studio["themes"] + 1 and item["theme"]["id"] == start["id"],
+           "rejected archive left the catalogue and active theme intact")
     shell_request(runtime, timeout, "studio.import", {"path": import_path.name}, expected_error="JGT-IPC-002")
     shell_request(runtime, timeout, "studio.import", {"path": str(import_path), "install": 1},
                   expected_error="JGT-IPC-002")

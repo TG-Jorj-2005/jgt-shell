@@ -1,6 +1,7 @@
-#include <optional>
 #include <array>
+#include <cerrno>
 #include <iostream>
+#include <optional>
 #include <type_traits>
 
 #include <jgt/os/event_loop.hpp>
@@ -43,6 +44,7 @@ private:
 
     void tick() {
         if (core::monoNow() >= end || !schedule()) return failStage();
+        if (stage == 13 && waiting) ++ticksWhileWaiting;
         if (waiting) return;
         auto model = service.state().snapshot().value;
         if (!model) return;
@@ -103,8 +105,38 @@ private:
         }
         case 12:
             if (initial(*model) && healthy()) {
-                finished = true;
-                loop.stop();
+                if constexpr (std::is_same_v<Service, NetworkService>) command("delay-scan");
+                else finish();
+            }
+            break;
+        case 13:
+            if constexpr (std::is_same_v<Service, NetworkService>) {
+                waiting = true;
+                scanStarted = core::monoNow();
+                if (!service.requestScan(core::deadlineAfter(200ms), [this](Result<void> result) {
+                    if (stage != 13 || result || result.error().code != ErrorCode::DBUS_004 ||
+                        result.error().systemError != ETIMEDOUT || ticksWhileWaiting < 5 ||
+                        core::monoNow() >= scanStarted + 700ms) return failStage();
+                    waiting = false;
+                    ++stage;
+                })) failStage();
+            }
+            break;
+        case 14:
+            if constexpr (std::is_same_v<Service, NetworkService>) {
+                if (core::monoNow() >= scanStarted + 1s) command("check-late-reply");
+            }
+            break;
+        case 15:
+            if constexpr (std::is_same_v<Service, NetworkService>) {
+                if (!initial(*model) || !healthy()) return failStage();
+                waiting = true;
+                if (!service.requestScan(core::deadlineAfter(2s), completion())) failStage();
+            }
+            break;
+        case 16:
+            if constexpr (std::is_same_v<Service, NetworkService>) {
+                if (model->accessPoints.size() == 2 && healthy()) finish();
             }
             break;
         }
@@ -209,12 +241,19 @@ private:
         loop.stop();
     }
 
+    void finish() {
+        finished = true;
+        loop.stop();
+    }
+
     os::EventLoop& loop;
     dbus::BusConnection bus;
     Service service;
     core::Subscription timerHandle, controlRequest;
     const core::MonoTime end = core::deadlineAfter(12s);
     unsigned stage = 0;
+    unsigned ticksWhileWaiting = 0;
+    core::MonoTime scanStarted{};
     bool waiting = false, finished = false;
 };
 

@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -160,6 +161,25 @@ TEST_CASE("Worker profiles start lazily and enforce their thread caps", "[unit]"
         workers.keep(workers.submit({{1, id}, 1}, 0, ignore));
     }
     CHECK(workers.pool->workerCount() == cap);
+}
+
+TEST_CASE("Worker exceptions release the reservation and allow a follow-up job", "[unit]") {
+    Workers workers;
+    workers.keep(workers.pool->submit<int>(
+        {{0, 0}, 1}, MonoTime::max(), JobPriority::Background, 64,
+        [](CancellationToken) -> Result<int> { throw std::runtime_error("fixture failure"); },
+        [&](Result<int> result) {
+            REQUIRE_FALSE(result);
+            CHECK(result.error().code == ErrorCode::CORE_001);
+            REQUIRE(workers.loop->post([&] {
+                workers.keep(workers.submit({{0, 0}, 2}, 42, [&](Result<int> next) {
+                    REQUIRE(next);
+                    CHECK(*next == 42);
+                    workers.loop->stop();
+                }, JobPriority::Interactive, 64));
+            }));
+        }));
+    workers.run();
 }
 
 TEST_CASE("Queued requests coalesce and cancelled work never runs", "[unit]") {
