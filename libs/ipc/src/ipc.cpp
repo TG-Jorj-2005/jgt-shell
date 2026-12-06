@@ -386,9 +386,11 @@ struct Server::State : std::enable_shared_from_this<State> {
                 return wouldBlock() || errno == EINTR;
             }
             if (count == 0) {
+                // A frame cut off by end-of-stream is malformed. Replies to the complete requests
+                // before it are still delivered, as they are before a malformed-frame error.
                 if (peer.frameDeadline) {
                     report(malformed);
-                    return false;
+                    peer.frameDeadline.reset();
                 }
                 peer.closing = true;
                 return !peer.output.empty();

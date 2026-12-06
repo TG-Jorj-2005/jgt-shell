@@ -13,6 +13,14 @@ include(JgtAssets)
 include(CTest)
 
 option(JGT_BUILD_SVG_SPIKE "Build the librsvg and LunaSVG comparison benchmark" OFF)
+option(JGT_BUILD_FUZZERS "Link the parser fuzzing harnesses with libFuzzer (Clang only)" OFF)
+if(JGT_BUILD_FUZZERS)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        message(FATAL_ERROR "JGT_BUILD_FUZZERS requires Clang")
+    endif()
+    # Coverage instrumentation for every JGT target; only the harnesses link the fuzzer driver.
+    add_compile_options(-fsanitize=fuzzer-no-link)
+endif()
 
 find_package(Git QUIET)
 set(jgt_build_info_dir "${PROJECT_BINARY_DIR}/generated")

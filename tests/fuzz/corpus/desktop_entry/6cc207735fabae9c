@@ -1,0 +1,23 @@
+# a fixture
+[Desktop Entry]
+Type = Application
+Name=Example
+Exec=fixture %U
+Name[pt]=Aplicativo
+Name[pt_BR]=Aplicação\sbrasileira
+GenericName=Editor
+GenericName[pt]=Edição
+Terminal=true
+Path=/work/with\sspace
+Icon=org.example.App
+Keywords=unused;
+Keywords[pt]=one\;two;new\nline;tab\there;return\rhere;slash\\here;last
+Actions=New;Missing;Broken;New;
+[Desktop Action New]
+Name=New Item
+Name[pt]=Novo
+Exec=fixture "new tab"
+Icon=folder
+[Desktop Action Broken]
+Name=Broken
+Exec=fixture %d

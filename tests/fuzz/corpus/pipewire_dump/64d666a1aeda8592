@@ -1,0 +1,2 @@
+[{"id":34,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[{"subject":42,"key":"default.audio.sink","value":{"name":"jgt-test-sink"}},{"subject":0,"key":"default.audio.source","value":{"name":"jgt-test-source"}}]}]
+[{"id":34,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[{"subject":42,"key":"default.audio.sink","value":{"name":"jgt-test-sink"}},{"subject":0,"key":"default.audio.source","value":{"name":"jgt-test-source"}}]}]

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Name[ro]=Fișiere
+Exec=/usr/bin/files --new-window %U
+Icon=folder
+Actions=open;
+Keywords=file;folder;
+
+[Desktop Action open]
+Name=Open
+Exec=files %f

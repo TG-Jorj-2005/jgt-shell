@@ -1,0 +1,2 @@
+[{"id":52,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Source","node.name":"alsa_input.pci.analog-stereo","audio.channels":"1"},"params":{"Props":[{"mute":true,"volume":0.125}]}}}]
+[{"id": 51, "info": null}]

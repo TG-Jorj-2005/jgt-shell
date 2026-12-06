@@ -1,0 +1,1 @@
+{"Ok":{"Outputs":{"DP-1":{"name":"DP-1","make":"Make","model":"Model","serial":null,"physical_size":[600,340],"modes":[{"width":2560,"height":1440,"refresh_rate":144000,"is_preferred":true}],"current_mode":0,"vrr_supported":false,"vrr_enabled":false,"logical":{"x":0,"y":0,"width":2560,"height":1440,"scale":1.0,"transform":"Normal"}}}}}

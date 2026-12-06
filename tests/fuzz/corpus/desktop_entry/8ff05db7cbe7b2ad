@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Example
+Icon=/untrusted/icon.svg
+Name[ro]=Nume %i local
+Exec="/fixture/space bin" "he said \\"hi\\"" "C:\\\\Paths" "\\$HOME" "a;b" "" %F %i %c --desktop=%k 100%% "20%%"

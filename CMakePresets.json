@@ -157,6 +157,23 @@
       ]
     },
     {
+      "name": "mode-fuzz",
+      "hidden": true,
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "JGT_SANITIZERS": "address,undefined",
+        "JGT_BUILD_FUZZERS": "ON"
+      }
+    },
+    {
+      "name": "fuzz",
+      "inherits": [
+        "mode-fuzz",
+        "toolchain-clang",
+        "base"
+      ]
+    },
+    {
       "name": "mode-tsan",
       "hidden": true,
       "cacheVariables": {
@@ -237,6 +254,10 @@
     {
       "name": "asan-ubsan-clang",
       "configurePreset": "asan-ubsan-clang"
+    },
+    {
+      "name": "fuzz",
+      "configurePreset": "fuzz"
     },
     {
       "name": "tsan",
@@ -350,6 +371,9 @@
       },
       "execution": {
         "noTestsAction": "error"
+      },
+      "environment": {
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
       }
     },
     {
@@ -360,6 +384,9 @@
       },
       "execution": {
         "noTestsAction": "error"
+      },
+      "environment": {
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
       }
     },
     {
@@ -370,6 +397,27 @@
       },
       "execution": {
         "noTestsAction": "error"
+      },
+      "environment": {
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+      }
+    },
+    {
+      "name": "fuzz",
+      "configurePreset": "fuzz",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      },
+      "filter": {
+        "include": {
+          "label": "fuzz"
+        }
+      },
+      "environment": {
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
       }
     },
     {

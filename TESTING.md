@@ -138,3 +138,43 @@ ctest --preset tsan --output-on-failure
 ```
 
 The final runs used private Unix sockets for IPC, fake niri and headless Sway. TSan suppressions cover calls from uninstrumented GLib, Pango, fontconfig and librsvg libraries, plus data-race reports with a frame in Mesa's uninstrumented `libgallium`; lock-order and JGT-only races are still reported. Because TSan cannot see the driver's own copy loops, TSan builds read every texture-upload byte in instrumented code before the GL call. Its presets exclude the decoder test that exercises the libpng/libjpeg `longjmp` path. Sanitizer builds do not build `jgt_gles_allocation_tests`. It replaces the global `operator new` to count heap allocations per frame, which conflicts with the sanitizer runtime's allocator: TSan's static runtime defines `operator new` itself. Debug, release and Clang builds run it. Automated compositor evidence is Tier 1. [TSan suppressions](tests/sanitizers/tsan.supp), [Recorded results](docs/reports/evidence/task-02/ORCHESTRATION.md)
+
+## Parser fuzzing (Task 3, T9)
+
+Every untrusted-input parser has a libFuzzer harness in [tests/fuzz](tests/fuzz). Each harness also checks the guarantees its parser gives consumers, not only the absence of crashes. A broken guarantee aborts through `JGT_FUZZ_CHECK`.
+
+| Harness | Input surface | Checked guarantees |
+|---|---|---|
+| `bounded_json` | JSON DOM builder used by IPC, niri and pw-dump | Depth and node limits hold; accepted text is valid JSON; serialization round-trips under the same limits |
+| `niri_protocol` | niri event stream and replies | Line splitting is independent of read boundaries; casts ≤ 4096; the active layout index is in range |
+| `config_text` | `config.json`, shortcut chords | Validation is deterministic; chord normalization is idempotent and UTF-8 |
+| `desktop_entry` | Desktop entries from any `XDG_DATA_DIRS` | Every argv element is UTF-8 without NUL; the executable is bare or absolute and has no `=`; the byte budget holds |
+| `calculator` | Launcher queries | Results are short, printable ASCII |
+| `notification_text` | Notification markup | Plain text ≤ 4096 bytes and UTF-8; truncation keeps a code-point-boundary prefix |
+| `pipewire_dump` | pw-dump document stream | State is independent of chunk boundaries; node limits hold; defaults name a node of the right kind |
+| `proc_files` | `/proc/pressure/memory`, `/proc/meminfo` | Finite percentages; consistent memory totals |
+| `dbus_messages` | Property maps, PropertiesChanged, BlueZ managed objects, MPRIS, Notify, SNI, dbusmenu, NetworkManager path lists | Keys and types match the schema; text bounds and UTF-8; pixmap sizes match dimensions; menu depth, node count and unique ids |
+| `image_decoder` | PNG, JPEG and WebP | Output is the requested size, premultiplied, with no colour channel above alpha |
+| `svg_document` | SVG through the allowlist sanitizer and librsvg | Same as images |
+| `ipc_frames` | The real IPC server on a private socket | Every reply is one bounded frame with an id and exactly one of result or error; a half-closed peer is closed within 5 s; a sensitive method is never allowed |
+
+`dbus_messages` is structure-aware: sd-bus has no public parser for raw wire bytes, so the input drives a generator that builds and seals a real message for the reader's expected signature. In half of the `{sv}` entries, the key comes from the reader's own schema with the signature it expects. One input in eight uses a random signature instead. `ipc_frames` runs the server on an event-loop thread in a private `/tmp/jgt-fuzz-ipc-*` runtime directory and removes it at exit. A run that crashes can leave this directory behind.
+
+```sh
+# Corpus replay. Every preset runs it as label `fuzz`, through a replay driver, without libFuzzer.
+ctest --preset debug -L fuzz --output-on-failure
+# libFuzzer build (Clang, ASan and UBSan, coverage instrumentation on every JGT target)
+cmake --preset fuzz && cmake --build --preset fuzz && ctest --preset fuzz
+# Bounded campaign: seconds per target (default 60), all or named targets, run in parallel
+scripts/fuzz/run.sh 300
+scripts/fuzz/run.sh 120 dbus_messages ipc_frames
+# Source coverage that the seeds plus campaign corpora reach
+scripts/fuzz/coverage.sh
+# Regenerate the committed seeds from the unit-test fixtures. Seeds are added, never rewritten.
+python3 -I scripts/fuzz/make_seeds.py
+```
+
+- **Inputs.** Campaigns only read [tests/fuzz/corpus](tests/fuzz/corpus). New inputs go to `build/fuzz/campaign/<target>`, reproducers to `build/fuzz/artifacts/<target>`.
+- **Regression seeds.** A reproducer becomes a regression seed only after review. Name it by the first 16 hex digits of its SHA-256, and add a unit test for the fixed fault.
+- **UBSan.** The `asan-ubsan` and `fuzz` test presets set `UBSAN_OPTIONS=halt_on_error=1`, so undefined behaviour fails the test instead of only printing a report.
+- **Theme import (OPEN).** Fuzzing of theme import and archive paths waits for the ThemeEngine import package (T5b).

@@ -334,6 +334,54 @@ TEST_CASE("IPC rejects malformed JSON", "[unit][ipc]") {
     checkClosed(client.get());
 }
 
+TEST_CASE("IPC delivers earlier replies when the stream ends inside a frame", "[unit][ipc]") {
+    // Regression input from the ipc_frames fuzzer: two complete requests, one header byte of a
+    // third, then end-of-stream. The cut frame is malformed, but the two replies still arrive.
+    const auto streamEndsInFrame = GENERATE(true, false);
+    Fixture fixture;
+    const auto client = fixture.connect();
+    std::string bytes = frame(hello) + frame(R"({"id":2,"method":"status","params":{}})");
+    if (streamEndsInFrame) {
+        bytes += '{';
+    }
+    sendBytes(client.get(), bytes);
+    REQUIRE(::shutdown(client.get(), SHUT_WR) == 0);
+    // Read until the server closes the connection; wait on the loop only while nothing is ready.
+    std::string received;
+    bool closed = false;
+    for (int attempt = 0; attempt < 32 && !closed; ++attempt) {
+        std::array<char, 512> chunk{};
+        const auto size = ::recv(client.get(), chunk.data(), chunk.size(), 0);
+        if (size == 0) {
+            closed = true;
+            continue;
+        }
+        if (size < 0) {
+            REQUIRE(errno == EAGAIN);
+            fixture.runUntilReadable(client.get());
+            continue;
+        }
+        received.append(chunk.data(), static_cast<std::size_t>(size));
+    }
+    REQUIRE(closed);
+    std::vector<Json> replies;
+    for (std::string_view rest = received; !rest.empty();) {
+        REQUIRE(rest.size() > 4);
+        std::size_t size = 0;
+        for (std::size_t i = 0; i < 4; ++i) {
+            size |= static_cast<std::size_t>(static_cast<unsigned char>(rest[i])) << (8 * i);
+        }
+        REQUIRE(rest.size() >= 4 + size);
+        replies.push_back(Json::parse(rest.substr(4, size)));
+        rest.remove_prefix(4 + size);
+    }
+    REQUIRE(replies.size() == 2);
+    CHECK(replies[0].at("result").at("protocol") == "jgt.ipc.v1");
+    CHECK(replies[1].at("id") == 2);
+    CHECK(replies[1].at("result").at("ready") == true);
+    CHECK(fixture.rejections == (streamEndsInFrame ? std::vector{ErrorCode::IPC_004} : std::vector<ErrorCode>{}));
+}
+
 TEST_CASE("IPC rejects a JSON frame with a raw NUL", "[unit][ipc]") {
     Fixture fixture;
     const auto client = fixture.connect();
