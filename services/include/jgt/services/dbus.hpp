@@ -10,6 +10,8 @@
 #include <jgt/core/event_loop.hpp>
 #include <jgt/core/observable.hpp>
 
+struct sd_bus_message;
+
 namespace jgt::services::dbus {
 
 enum class BusKind { Session, System };
@@ -59,6 +61,9 @@ public:
     using PropertiesReply = std::move_only_function<void(Result<PropertyMap>)>;
     using PropertyReply = std::move_only_function<void(Result<PropertyValue>)>;
     using PropertiesChanged = std::move_only_function<void(Result<PropertyChanges>)>;
+    // Codecs borrow the message for the duration of the callback.
+    using MessageReply = std::move_only_function<void(Result<sd_bus_message*>)>;
+    using Encode = std::move_only_function<int(sd_bus_message*)>;
 
     BusConnection(core::EventLoop& loop, BusOptions options);
     ~BusConnection();
@@ -87,6 +92,11 @@ public:
                                    core::MonoTime deadline, Completion);
     Result<core::Subscription> watchProperties(const Endpoint&, const PropertySchema&,
                                                PropertiesChanged, Completion installed);
+    Result<core::Subscription> callMessage(const Endpoint&, const char* method, Encode,
+                                           core::MonoTime deadline, MessageReply);
+    // An empty destination matches unique senders; callers must check their owner allowlist.
+    Result<core::Subscription> watchSignal(const Endpoint&, const char* member,
+                                           MessageReply, Completion installed);
 
 private:
     struct Impl;

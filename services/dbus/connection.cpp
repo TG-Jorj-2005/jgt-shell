@@ -460,6 +460,37 @@ Result<core::Subscription> BusConnection::call(const Endpoint& endpoint, const c
     });
 }
 
+Result<core::Subscription> BusConnection::callMessage(const Endpoint& endpoint, const char* method,
+    Encode encode, core::MonoTime deadline, MessageReply callback) {
+    if (!callback) return callFailed(EINVAL);
+    return admit([&] {
+        return impl_->request(endpoint, method, [&](auto* message) {
+            return encode ? encode(message) : 0;
+        }, deadline, [callback = std::move(callback)](auto* message) mutable {
+            deliver(message, [](auto* reply) -> Result<sd_bus_message*> { return reply; }, callback);
+        });
+    });
+}
+
+Result<core::Subscription> BusConnection::watchSignal(const Endpoint& endpoint, const char* member,
+    MessageReply callback, Completion installed) {
+    if (!callback || !installed || !member ||
+        !validIdentifier(endpoint.path, sd_bus_object_path_is_valid) ||
+        !validIdentifier(endpoint.interface, sd_bus_interface_name_is_valid) ||
+        (!endpoint.destination.empty() && !validOwner(endpoint.destination) && endpoint.destination != daemon) ||
+        sd_bus_member_name_is_valid(member) <= 0) return callFailed(EINVAL);
+    return admit([&] {
+        const auto* sender = endpoint.destination.empty() ? nullptr : endpoint.destination.c_str();
+        return impl_->match(sender, endpoint.path.c_str(), endpoint.interface.c_str(),
+            member, [sender = endpoint.destination, callback = std::move(callback)](auto* message) mutable {
+                const auto* actual = sd_bus_message_get_sender(message);
+                if (actual && (sender.empty() ? actual[0] == ':' : sender == actual)) callback(message);
+            }, [installed = std::move(installed)](auto* message) mutable {
+                installed(checkEmptyReply(message));
+            });
+    });
+}
+
 Result<core::Subscription> BusConnection::acquireName(const std::string& name,
     core::MonoTime deadline, Completion callback) {
     if (!callback || name.starts_with(':') || !validIdentifier(name, sd_bus_service_name_is_valid)) {

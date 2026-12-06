@@ -788,6 +788,32 @@
       "action": "Close an unused tray application or host.",
       "recovery": "Keep existing registrations and reclaim entries when their owners leave.",
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-MPRIS-001",
+      "area": "MPRIS",
+      "number": 1,
+      "severity": "info",
+      "subsystem": "Media",
+      "title": "Media player unavailable",
+      "impact": "The requested player cannot provide state or receive media actions.",
+      "causes": "The player lost its session-bus name or the session bus is unavailable.",
+      "action": "Open a media player and select its current instance.",
+      "recovery": "Rediscover players on name-owner and bus connection changes.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-MPRIS-002",
+      "area": "MPRIS",
+      "number": 2,
+      "severity": "info",
+      "subsystem": "Media",
+      "title": "Media action refused",
+      "impact": "The requested action was not sent to the player.",
+      "causes": "A capability is absent, the track changed, the request expired, an argument is invalid or an action is pending.",
+      "action": "Refresh the player state and choose an advertised action.",
+      "recovery": "Preserve the current player state.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
     }
   ]
 }

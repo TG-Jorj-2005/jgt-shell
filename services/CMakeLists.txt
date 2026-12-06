@@ -13,3 +13,4 @@ add_subdirectory(launcher)
 add_subdirectory(clipboard)
 
 target_sources(jgt_services PRIVATE tray/tray.cpp)
+target_sources(jgt_services PRIVATE media/media.cpp)

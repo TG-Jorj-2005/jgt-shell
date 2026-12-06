@@ -112,3 +112,4 @@ jgt_enable_sanitizers(jgt_audio_tests)
 catch_discover_tests(jgt_audio_tests PROPERTIES LABELS unit TIMEOUT 20)
 
 target_sources(jgt_unit_tests PRIVATE services/tray.cpp)
+target_sources(jgt_unit_tests PRIVATE services/media.cpp)
