@@ -221,8 +221,25 @@ def safe_flags(shell, runtime, log):
         assert status["mode"] == "safe" and status["safe_mode"], status
         assert status["no_extensions"] and status["no_effects"], status
         assert running.terminate() == 0
-    # An explicit Safe Mode request that exits cleanly is not a failure.
-    assert startup()["consecutiveFailures"] == 0 and startup()["phase"] == "stopped", startup()
+    # An explicit Safe Mode request that exits cleanly is not a failure, and it lasts for that start only.
+    after = startup()
+    assert after["consecutiveFailures"] == 0 and after["phase"] == "stopped", after
+    assert after["mode"] == "normal" and not after["safeMode"], after
+    with ExitStack() as stack:
+        running = Shell(stack, shell, base_env(), log, runtime)
+        running.wait_ready()
+        assert running.status()["mode"] == "normal", "explicit --safe-mode latched Safe Mode"
+        assert running.terminate() == 0
+    # An explicit Safe Mode start that fails counts as an ordinary startup failure, never a refusal.
+    assert run_once(shell, dict(base_env(), JGT_FAULT="startup-abort"), log, ("--safe-mode",)) == 1
+    failed = startup()
+    assert failed["mode"] == "safe" and not failed["safeMode"], failed
+    assert failed["lastExit"]["kind"] == "startup-failure", failed
+    with ExitStack() as stack:
+        running = Shell(stack, shell, base_env(), log, runtime)
+        running.wait_ready()
+        assert running.status()["mode"] == "recovery"
+        assert running.terminate() == 0
 
 
 def watchdog(shell, runtime, log):

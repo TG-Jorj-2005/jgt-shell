@@ -132,7 +132,8 @@ Result<StartupState> readStartup(int directory) {
     }
     StartupState state;
     state.consecutiveFailures = (*parsed)["consecutiveFailures"].get<std::uint64_t>();
-    state.mode = (*parsed)["safeMode"].get<bool>() ? Mode::Safe : Mode::Normal;
+    state.safeLatched = (*parsed)["safeMode"].get<bool>();
+    state.mode = state.safeLatched ? Mode::Safe : Mode::Normal;
     if (parsed->contains("mode")) state.mode = parseToken<Mode>(token(*parsed, "mode"), modes);
     state.phase = parseToken<Phase>(token(*parsed, "phase"), phases);
     state.lastStart = timeToken(*parsed, "lastStart");
@@ -151,7 +152,7 @@ Result<void> writeStartup(int directory, const StartupState& state) {
     if (state.lastExit.status) exit["status"] = *state.lastExit.status;
     if (!state.lastExit.at.empty()) exit["at"] = state.lastExit.at;
     Json value{{"schema", "jgt.startup.v1"}, {"consecutiveFailures", state.consecutiveFailures},
-               {"safeMode", state.mode == Mode::Safe || state.mode == Mode::Refused},
+               {"safeMode", (state.mode == Mode::Safe && state.safeLatched) || state.mode == Mode::Refused},
                {"phase", phases[static_cast<std::size_t>(state.phase)]}, {"mode", modeName(state.mode)},
                {"lastStart", state.lastStart}, {"lastExit", std::move(exit)}};
     if (!state.readyAt.empty()) value["readyAt"] = state.readyAt;
@@ -179,12 +180,14 @@ StartupState beginStartup(StartupState previous, std::optional<CrashMarker> mark
         ++previous.consecutiveFailures;
     }
 
-    if (abnormal && previous.mode == Mode::Safe) {
+    const bool latched = previous.mode == Mode::Safe && previous.safeLatched;
+    if (abnormal && latched) {
         previous.mode = Mode::Refused;
         previous.lastExit.status = 78;
         return previous;
     }
-    previous.mode = forceSafe || previous.consecutiveFailures >= 2 || previous.mode == Mode::Safe ? Mode::Safe :
+    previous.safeLatched = latched || previous.consecutiveFailures >= 2;
+    previous.mode = forceSafe || previous.safeLatched ? Mode::Safe :
         previous.consecutiveFailures == 1 ? Mode::Recovery : Mode::Normal;
     previous.phase = Phase::Starting;
     previous.lastStart = std::move(now);
@@ -201,10 +204,11 @@ void finishStartup(StartupState& state, bool clean, int status, std::string now)
     if (clean) {
         state.phase = Phase::Stopped;
         state.consecutiveFailures = 0;
+        if (state.mode == Mode::Safe && !state.safeLatched) state.mode = Mode::Normal;
         state.lastExit = {ExitKind::Clean, {}, status, std::move(now)};
     } else {
         const bool early = startupFailed(state.phase);
-        if (state.mode == Mode::Safe) {
+        if (state.mode == Mode::Safe && state.safeLatched) {
             state.mode = Mode::Refused;
             if (early && state.consecutiveFailures < std::numeric_limits<std::uint64_t>::max()) {
                 ++state.consecutiveFailures;

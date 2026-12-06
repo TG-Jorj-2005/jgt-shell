@@ -2789,7 +2789,7 @@ Result<void> run(const Options& requested) {
     const auto start = [&]() -> Result<void> {
 #ifdef JGT_FAULT_INJECTION
         if (supervision.abortStartup()) {
-            if (options.safeMode) return fail(ErrorCode::SUP_004, "Injected Safe Mode startup failure");
+            if (options.safeMode) return fail(ErrorCode::CORE_001, "Injected Safe Mode startup failure");
             std::abort();
         }
 #endif

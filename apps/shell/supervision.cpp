@@ -220,7 +220,8 @@ void Supervision::stopping() {
 Result<void> Supervision::finish(Result<void> result) {
     stopping();
     if (state_.mode == Mode::Refused) return fail(ErrorCode::SUP_004, "Clear Safe Mode from a TTY after repair");
-    const bool refuse = !result && stateWritable_ && state_.mode == Mode::Safe;
+    // Only an escalated Safe Mode failure latches the refusal; an explicit --safe-mode start counts as a failure.
+    const bool refuse = !result && stateWritable_ && state_.mode == Mode::Safe && state_.safeLatched;
     finishStartup(state_, result.has_value(), refuse ? 78 : result ? 0 : 1, wallTime());
     save();
     if (refuse) record(ErrorCode::SUP_004, Strategy::RefuseStartup, RecoveryOutcome::Failed);

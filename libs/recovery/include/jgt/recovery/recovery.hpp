@@ -32,6 +32,9 @@ struct StartupState {
     std::uint64_t consecutiveFailures = 0;
     Phase phase = Phase::Unknown;
     Mode mode = Mode::Normal;
+    // Safe Mode selected by escalation (persisted as `safeMode`). An explicit --safe-mode start
+    // runs in Safe Mode without latching it, so it lasts for that start only.
+    bool safeLatched = false;
     std::string lastStart;
     std::string readyAt;
     LastExit lastExit;

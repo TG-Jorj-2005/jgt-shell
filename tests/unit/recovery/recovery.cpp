@@ -33,10 +33,47 @@ TEST_CASE("Recovery classifies startups, escalates and clears", "[unit][recovery
     CHECK(beginStartup(state, {}, true, "again").mode == Mode::Refused);
     CHECK(beginStartup({}, {}, false, "cleared").mode == Mode::Normal);
     CHECK(beginStartup({}, {}, true, "explicit").mode == Mode::Safe);
-    auto explicitSafe = beginStartup({}, {}, true, "explicit");
-    finishStartup(explicitSafe, false, 78, "failed");
-    CHECK(explicitSafe.mode == Mode::Refused);
-    CHECK(explicitSafe.lastExit.status == 78);
+}
+
+TEST_CASE("Recovery latches escalated Safe Mode but runs explicit Safe Mode for one start", "[unit][recovery]") {
+    auto oneShot = beginStartup({}, {}, true, "explicit");
+    CHECK(oneShot.mode == Mode::Safe);
+    CHECK_FALSE(oneShot.safeLatched);
+    finishStartup(oneShot, true, 0, "stop");
+    CHECK(oneShot.mode == Mode::Normal);
+    CHECK(beginStartup(oneShot, {}, false, "after").mode == Mode::Normal);
+
+    // An explicit Safe Mode start that fails is an ordinary startup failure, not a refusal.
+    auto explicitFailure = beginStartup({}, {}, true, "explicit");
+    finishStartup(explicitFailure, false, 1, "failed");
+    CHECK(explicitFailure.mode == Mode::Safe);
+    CHECK(explicitFailure.lastExit.kind == ExitKind::StartupFailure);
+    auto next = beginStartup(explicitFailure, {}, false, "next");
+    CHECK(next.mode == Mode::Recovery);
+    CHECK(next.consecutiveFailures == 1);
+    // Also when the explicit Safe Mode run crashed after READY.
+    auto crashed = beginStartup({}, {}, true, "explicit");
+    crashed.phase = Phase::Running;
+    CHECK(beginStartup(crashed, CrashMarker{1, 0, SIGSEGV}, false, "next").mode == Mode::Normal);
+
+    // Escalated Safe Mode survives a clean exit and an explicit request, and its failure refuses.
+    StartupState escalated;
+    escalated.consecutiveFailures = 1;
+    escalated.phase = Phase::Starting;
+    escalated = beginStartup(escalated, {}, false, "safe");
+    CHECK(escalated.mode == Mode::Safe);
+    CHECK(escalated.safeLatched);
+    finishStartup(escalated, true, 0, "stop");
+    CHECK(escalated.mode == Mode::Safe);
+    auto again = beginStartup(escalated, {}, false, "again");
+    CHECK(again.mode == Mode::Safe);
+    CHECK(again.safeLatched);
+    finishStartup(again, false, 78, "failed");
+    CHECK(again.mode == Mode::Refused);
+    CHECK(again.lastExit.status == 78);
+    auto runningSafe = beginStartup(escalated, {}, true, "explicit-too");
+    runningSafe.phase = Phase::Running;
+    CHECK(beginStartup(runningSafe, CrashMarker{1, 0, SIGSEGV}, false, "next").mode == Mode::Refused);
 }
 
 TEST_CASE("Recovery distinguishes running crashes from failures and resets on health or clean exit",
@@ -74,7 +111,17 @@ TEST_CASE("Recovery startup files accept legacy clear and reject symlinks or rea
     REQUIRE(legacy);
     CHECK(legacy->mode == Mode::Safe);
     CHECK(legacy->consecutiveFailures == 2);
-    auto active = beginStartup({}, {}, true, wallTime());
+    CHECK(legacy->safeLatched);
+    const auto explicitSafe = beginStartup({}, {}, true, wallTime());
+    REQUIRE(writeStartup(fd, explicitSafe));
+    const auto oneShot = readStartup(fd);
+    REQUIRE(oneShot);
+    CHECK(oneShot->mode == Mode::Safe);
+    CHECK_FALSE(oneShot->safeLatched);
+    StartupState twice;
+    twice.consecutiveFailures = 2;
+    auto active = beginStartup(twice, {}, false, wallTime());
+    REQUIRE(active.safeLatched);
     finishStartup(active, false, 78, wallTime());
     REQUIRE(writeStartup(fd, active));
     const auto persisted = readStartup(fd);
