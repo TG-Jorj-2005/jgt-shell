@@ -225,6 +225,11 @@ bool checkLiveGraphics(Report& report, const Result<Json>& status) {
         "Shell graphics health is " + name, code, vendorSelectionDetail(report, *status));
     auto& check = report.checks.back();
     check["health"] = name;
+    const auto cause = graphics->find("cause");
+    if (cause != graphics->end() && (*cause == "None" || *cause == "OptionalUnavailable" ||
+                                    *cause == "Dependency" || *cause == "Failure")) {
+        check["cause"]["kind"] = *cause;
+    }
     const auto recovery = graphics->find("recovery");
     if (recovery != graphics->end() && recovery->is_object()) {
         const auto attempt = recovery->find("attempt");

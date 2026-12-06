@@ -30,6 +30,14 @@ struct Managed {
 
 Result<Managed> readManaged(sd_bus_message*);
 
+inline void applyAdapterHealth(core::HealthReport& report, const BluetoothState& model,
+                               bool providerPresent) noexcept {
+    if (!providerPresent || (model.availability == core::Availability::Available && model.adapters.empty())) {
+        report.state = core::LifecycleState::Unavailable;
+        report.cause = core::HealthCause::OptionalUnavailable;
+    }
+}
+
 inline Result<BluetoothAdapter> adapter(std::string path, const PropertyMap& values) {
     const auto* alias = textField(values, "Alias");
     const auto* powered = field<bool>(values, "Powered");

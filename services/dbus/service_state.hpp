@@ -103,8 +103,12 @@ struct Daemon : std::enable_shared_from_this<Derived> {
 
     void ownerChanged(Result<std::string> result) {
         auto pending = clear();
-        if (result) owner = std::move(*result);
-        else providerError = result.error().code;
+        if (result) {
+            owner = std::move(*result);
+            ownerKnown = true;
+        } else {
+            providerError = result.error().code;
+        }
         const auto epoch = generation;
         publish();
         complete(std::move(pending), interrupted());
@@ -115,6 +119,7 @@ struct Daemon : std::enable_shared_from_this<Derived> {
         ++generation;
         matches.clear();
         owner.clear();
+        ownerKnown = false;
         outstandingMatches = 0;
         providerError.reset();
         action.cancel();
@@ -154,6 +159,7 @@ struct Daemon : std::enable_shared_from_this<Derived> {
             if (publication != revision) return;
             core::HealthReport report{core::LifecycleState::Unavailable, {}, operation};
             if (active && !connected) {
+                report.cause = core::HealthCause::Dependency;
                 auto status = bus.status().snapshot().value;
                 if (status) {
                     report.reason = status->reason;
@@ -162,17 +168,24 @@ struct Daemon : std::enable_shared_from_this<Derived> {
                 }
             } else if (active) {
                 report.reason = providerError ? providerError : derived().fault();
-                if (report.reason) report.state = core::LifecycleState::Degraded;
-                else if (model.availability == core::Availability::Available) {
+                if (report.reason) {
+                    report.state = core::LifecycleState::Degraded;
+                    if (report.reason == ErrorCode::CORE_003) report.cause = core::HealthCause::Failure;
+                } else if (model.availability == core::Availability::Available) {
                     report.state = core::LifecycleState::Ready;
+                }
+                if constexpr (requires { derived().applyOptionalHealth(report); }) {
+                    if (!report.reason) derived().applyOptionalHealth(report);
                 }
             }
             auto old = healthUpdates.observable().snapshot().value;
             if (!old || old->state != report.state || old->reason != report.reason ||
                 old->operation != report.operation || old->recovery != report.recovery ||
-                old->recoveryAttempt != report.recoveryAttempt) (void)healthUpdates.publish(report);
+                old->recoveryAttempt != report.recoveryAttempt ||
+                old->cause != report.cause) (void)healthUpdates.publish(report);
         } catch (const std::bad_alloc&) {
-            (void)healthUpdates.publish({core::LifecycleState::Degraded, ErrorCode::CORE_003, operation});
+            (void)healthUpdates.publish({core::LifecycleState::Degraded, ErrorCode::CORE_003, operation,
+                                         0, core::RecoveryOutcome::NotAttempted, core::HealthCause::Failure});
         }
     }
 
@@ -220,7 +233,7 @@ struct Daemon : std::enable_shared_from_this<Derived> {
     std::optional<ErrorCode> providerError;
     std::size_t outstandingMatches = 0;
     std::uint64_t generation = 0, linkEpoch = 0, publication = 0;
-    bool initialized = false, active = false, connected = false, closed = false;
+    bool initialized = false, active = false, connected = false, closed = false, ownerKnown = false;
 };
 
 } // namespace jgt::services::dbus::detail

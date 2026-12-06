@@ -1081,6 +1081,7 @@ ipc::Json Shell::graphicsHealth() const {
     };
     using ipc::Json;
     return {{"state", healthName(graphics_.state)},
+        {"cause", diagnostics::healthCauseName(graphics_.cause)},
         {"code", graphics_.reason ? Json(errorInfo(*graphics_.reason)->id) : Json(nullptr)},
         {"recovery", {{"attempt", graphics_.recoveryAttempt}, {"result", recovery()}}}};
 }
@@ -2556,6 +2557,7 @@ void Shell::scheduleConfigPromotion() {
 }
 
 void Shell::pump() {
+    logger_.drainRealtime();
     if (textures_ && !textureTick_ && textures_->hasPendingUploads()) {
         textures_->uploadFrame(mib);
         // Keep upload work bounded even when unrelated events trigger extra pumps.

@@ -14,6 +14,7 @@ namespace jgt::core {
 enum class LifecycleState { Starting, Ready, Degraded, Unavailable, Recovering, Disabled, Failed };
 enum class LifecycleOperation { Initialize, Activate, Run, Deactivate, Shutdown, Restart };
 enum class RecoveryOutcome { NotAttempted, Succeeded, Failed, Deferred };
+enum class HealthCause { None, OptionalUnavailable, Dependency, Failure };
 
 struct HealthReport {
     LifecycleState state = LifecycleState::Starting;
@@ -21,6 +22,7 @@ struct HealthReport {
     LifecycleOperation operation = LifecycleOperation::Initialize;
     std::uint32_t recoveryAttempt = 0;
     RecoveryOutcome recovery = RecoveryOutcome::NotAttempted;
+    HealthCause cause = HealthCause::None;
 };
 
 struct ModuleDescriptor {

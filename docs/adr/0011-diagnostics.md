@@ -11,14 +11,16 @@ Evidence: `peer-codex-noctalia-analysis.md`, `peer-codex-qml-audit.md`, `DECISIO
 
 ## Decision
 
-- Emit `ts_mono`, `ts_wall`, `level`, `module`, `code`, `op`, `msg`, allowlisted `fields`, and `recovery{attempt,result}`.
+- Emit `seq`, `ts_mono`, `ts_wall`, `level`, `module`, `code`, `op`, `msg`, allowlisted `fields`, and `recovery{attempt,result}`. Allocate an optional `op_id` once for a correlated operation.
 - Support TRACE, DEBUG, INFO, WARN, ERROR and FATAL with per-module verbosity and token buckets per `(module, code)`.
-- Send structured records through `sd_journal_send` with `JGT_MODULE`, `JGT_CODE` and `PRIORITY`.
+- Send structured records through `sd_journal_send` with `JGT_MODULE`, `JGT_CODE`, `JGT_OP`, `JGT_SEQ` and `PRIORITY`.
+- Report identical admitted records through one first event and a `repeated` summary. The default window is 10 seconds. A write, a main-loop drain, eviction from the bounded tracker, or an explicit flush can close a window. Token buckets keep their independent `suppressed` counts.
+- Use only `Logger::noteRealtime` for logging in real-time audio or PipeWire callbacks. The main loop drains fixed atomic counters into ordinary records. Stop callback producers before destroying the logger. Shutdown drains and closes the sinks, and counts subsequent writes as dropped.
 - Fall back to four files of up to 5 MiB each under `$XDG_STATE_HOME/jgt-shell/logs`. Bound the recent in-memory ring to 512 KiB.
 - Use fixed message templates with allowlisted fields (ids, codes, counts, durations, `app_id`). Render home paths with `~`. Redact before sink fan-out.
 - Never log window titles, clipboard content, notification summaries or bodies, or credentials, at any level. There is no opt-in. `jgtctl inspect` may show titles live on the terminal only; they never reach logs, the ring or support bundles.
-- Publish Starting, Ready, Degraded, Unavailable, Recovering, Disabled or Failed with a reason and recovery result.
-- Generate the error enum, the Doctor output and the documentation from one machine-readable catalogue (`DECISIONS.md` v2 §5: 43 codes in 13 areas). Each entry has severity, impact, probable causes with confidence, user action, and automatic recovery with its outcome. The CLI exit contract is 0–6 and 64.
+- Publish Starting, Ready, Degraded, Unavailable, Recovering, Disabled or Failed with a reason, recovery result and a cause kind of None, OptionalUnavailable, Dependency or Failure.
+- Use one machine-readable catalogue for the generated C++ enum, Doctor and the troubleshooting table. Each v2 entry has a severity, certainty, impact, user action and automatic recovery. Record the actual recovery outcome separately. The CLI exit contract is 0–6 and 64.
 - Run Doctor offline and keep reports local, opt-in and redacted. Exclude private title data from support bundles.
 
 ## Alternatives considered

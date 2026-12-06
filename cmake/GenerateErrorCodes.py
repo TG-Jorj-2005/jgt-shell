@@ -9,10 +9,11 @@ import sys
 def main():
     source, output = map(Path, sys.argv[1:])
     catalogue = json.loads(source.read_text(encoding="utf-8"))
-    if catalogue["schema"] != "jgt.errors.v1":
+    if catalogue["schema"] != "jgt.errors.v2":
         raise ValueError("Unsupported error catalogue schema")
 
     severity = {"info": "Info", "warning": "Warning", "error": "Error", "fatal": "Fatal"}
+    certainty = {"confirmed": "Confirmed", "suspected": "Suspected"}
     identifiers = set()
     members = []
     entries = []
@@ -27,11 +28,11 @@ def main():
         identifiers.add(identifier)
         member = f"{area}_{number:03}"
         members.append(f"    {member},")
-        title = json.dumps(entry["title"], ensure_ascii=False)
-        impact = json.dumps(entry["impact"], ensure_ascii=False)
+        text = ", ".join(json.dumps(entry[key], ensure_ascii=False)
+                         for key in ("title", "impact", "subsystem", "action", "recovery", "anchor"))
         entries.append(
             f'    {{ErrorCode::{member}, "{identifier}", Severity::{severity[entry["severity"]]},'
-            f' {title}, {impact}}},'
+            f' {text}, Certainty::{certainty[entry["certainty"]]}}},'
         )
     if not members or len(members) >= 65535:
         raise ValueError("Error catalogue size does not fit the generated enum")
@@ -51,6 +52,7 @@ def main():
 namespace jgt {{
 
 enum class Severity {{ Info, Warning, Error, Fatal }};
+enum class Certainty {{ Confirmed, Suspected }};
 enum class ErrorCode : std::uint16_t {{
 {enum_members}
 }};
@@ -61,6 +63,11 @@ struct ErrorInfo {{
     Severity severity;
     std::string_view title;
     std::string_view impact;
+    std::string_view subsystem;
+    std::string_view action;
+    std::string_view recovery;
+    std::string_view anchor;
+    Certainty certainty;
 }};
 
 inline constexpr std::array<ErrorInfo, {len(entries)}> errorCatalogue{{{{

@@ -1,5 +1,5 @@
 {
-  "schema": "jgt.errors.v1",
+  "schema": "jgt.errors.v2",
   "comment": "Single source of truth for JGT error codes. CMake generates jgt/core/error_codes.hpp from this file. Never reuse a retired code.",
   "errors": [
     {
@@ -12,7 +12,8 @@
       "impact": "Process exits.",
       "action": "Record the build and failure stage. Use Safe Mode after repeated startup failures.",
       "recovery": "Exit safely. User supervision can restart within its limit.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-CORE-002",
@@ -24,7 +25,8 @@
       "impact": "Shell stops responding.",
       "action": "Check the user journal and correlate the last operation with the watchdog event.",
       "recovery": "Optional watchdog and user supervisor perform a bounded restart.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-CORE-003",
@@ -36,7 +38,8 @@
       "impact": "Optional work can be rejected. Essential failure can prevent startup or continued operation.",
       "action": "Check the resource named in the event and repeat under Safe Mode if needed.",
       "recovery": "Backpressure or shedding optional work where safe. Exit if essential work cannot continue safely.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-GPU-001",
@@ -48,7 +51,8 @@
       "impact": "Graphical shell may not start.",
       "action": "Run graphics Doctor and the TTY procedure below.",
       "recovery": "Evaluate the supported EGL path. Exit with diagnostics if initialization still fails.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-GPU-002",
@@ -60,7 +64,8 @@
       "impact": "Rendering cannot start on that path.",
       "action": "Compare the probe's renderer and context version with the required baseline.",
       "recovery": "Preserve CLI diagnostics. A software renderer is used only as graphics.softwareRendering allows.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-GPU-003",
@@ -72,7 +77,8 @@
       "impact": "Rendering pauses or the shell exits.",
       "action": "Check the recovery result. Collect a redacted report if the loss recurs.",
       "recovery": "Recreate the context once. Exit on a second failure.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-GPU-004",
@@ -84,7 +90,8 @@
       "impact": "The shell may render on an unintended GPU.",
       "action": "Compare both device reports and inspect session graphics configuration.",
       "recovery": "Report the mismatch. No automatic GPU override.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-GPU-005",
@@ -96,7 +103,8 @@
       "impact": "Higher CPU load and lower responsiveness.",
       "action": "Check the session graphics configuration and the Doctor explanation.",
       "recovery": "Per graphics.softwareRendering: notify (default) runs in forced Lite with health Degraded, a persistent bar indicator and one notification; refuse exits with an actionable report; allow (tests and CI only) runs without an indicator. Never silent by default.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-GPU-006",
@@ -108,7 +116,8 @@
       "impact": "EGL uses the system vendor selection.",
       "action": "Check the EGL selection reason in Doctor. Choose system to leave selection to EGL.",
       "recovery": "Continue with the system vendor selection.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-GPU-007",
@@ -120,7 +129,8 @@
       "impact": "Rendering pauses or the shell exits.",
       "action": "Check the recovery result and collect a redacted report if the failure recurs.",
       "recovery": "Recreate the renderer and its EGL targets once. Exit if recreation fails or presentation fails again.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-WAYLAND-001",
@@ -132,7 +142,8 @@
       "impact": "Shell surfaces are unavailable.",
       "action": "Check the actual graphical session and compositor journal. TTY results apply to the environment from which Doctor ran.",
       "recovery": "Report the failure. A fresh start can connect when the display is available.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-WAYLAND-002",
@@ -144,7 +155,8 @@
       "impact": "Shell surfaces cannot be created.",
       "action": "Verify that the session uses a supported compositor with layer-shell.",
       "recovery": "Exit the graphical path with an actionable diagnostic.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-WAYLAND-003",
@@ -156,7 +168,8 @@
       "impact": "Its feature may be disabled or use a fallback.",
       "action": "Check which capability and feature Doctor identifies.",
       "recovery": "Use a supported fallback or disable the affected feature.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-WAYLAND-004",
@@ -168,7 +181,8 @@
       "impact": "The display connection may be unusable.",
       "action": "Save the sanitized protocol diagnostic and version details.",
       "recovery": "Tear down the invalid connection. Use a fresh supervised process when appropriate.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-NIRI-001",
@@ -180,7 +194,8 @@
       "impact": "Workspace, window and focus models become unavailable.",
       "action": "Check niri and the session's socket context. Follow the disconnect procedure below.",
       "recovery": "Invalidate stale state; reconnect with 0.5–30 s backoff and ±20% jitter; replace state with the next complete snapshot. Timer retries stop after 10 minutes; then only the socket reappearing, a Wayland output change or jgtctl reload starts a new bounded schedule.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-NIRI-002",
@@ -192,7 +207,8 @@
       "impact": "The bad input is rejected. Stream state may need resync.",
       "action": "Check the niri version and sanitized parser diagnostic.",
       "recovery": "Reject the input and resynchronize if the stream must be reset.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-NIRI-003",
@@ -204,7 +220,8 @@
       "impact": "Affected capabilities may be unavailable.",
       "action": "Compare the niri version and affected capability with the compatibility matrix.",
       "recovery": "Tolerate unknown additive fields and events. Keep incompatible state or actions unavailable until validated.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-NIRI-004",
@@ -216,7 +233,8 @@
       "impact": "Requested action did not complete successfully.",
       "action": "Refresh state and reselect the target before intentionally retrying.",
       "recovery": "Return the typed failure. Avoid blind replay of actions.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-NIRI-005",
@@ -228,7 +246,8 @@
       "impact": "The missing domains are flagged stale; the rest is usable.",
       "action": "Check the niri version against the compatibility matrix; reconnect with jgtctl reload if it persists.",
       "recovery": "Publish what arrived with per-domain stale flags; complete the snapshot when the events arrive.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-NIRI-006",
@@ -241,7 +260,8 @@
       "causes": "The Version handshake has not succeeded, or the relevant event domain has not been observed.",
       "action": "Check the connection and the action's advertised capability.",
       "recovery": "Reevaluate capabilities after the handshake and event updates.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-NIRI-007",
@@ -254,7 +274,8 @@
       "causes": "A focus-output name is empty, exceeds 64 bytes, contains control characters or is invalid UTF-8.",
       "action": "Select an output from the current connector list.",
       "recovery": "Reject the action locally.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-IPC-001",
@@ -266,7 +287,8 @@
       "impact": "The command did not complete.",
       "action": "Retry once; if it repeats, run jgtctl doctor.",
       "recovery": "Cancel the request; the connection stays usable.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-IPC-002",
@@ -278,7 +300,8 @@
       "impact": "The action did not run.",
       "action": "Read the reason; confirm in the UI or leave Safe Mode first.",
       "recovery": "None; rejection is final for that request.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-IPC-003",
@@ -290,7 +313,8 @@
       "impact": "The client cannot talk to this shell.",
       "action": "Use a jgtctl built for the running shell version.",
       "recovery": "Close the connection.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-IPC-004",
@@ -302,7 +326,8 @@
       "impact": "The connection is closed.",
       "action": "Check the client build; report a reproducible case.",
       "recovery": "Drop the frame and close the connection.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-IPC-005",
@@ -314,7 +339,8 @@
       "impact": "New requests wait or are refused.",
       "action": "Find the client holding connections (jgtctl diagnostics).",
       "recovery": "Refuse the excess; Doctor queries stay responsive.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-IPC-006",
@@ -326,7 +352,8 @@
       "impact": "Bar keyboard navigation did not start.",
       "action": "Use jgtctl status to find an output with a mapped bar and retry.",
       "recovery": "Keep the current keyboard mode.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-AUDIO-001",
@@ -338,7 +365,8 @@
       "impact": "Audio controls and dependent features may be unavailable.",
       "action": "Check PipeWire and WirePlumber and run audio Doctor.",
       "recovery": "Invalidate stale state, reconnect with bounded backoff and refresh devices.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-AUDIO-002",
@@ -350,7 +378,8 @@
       "impact": "Visualizer or affected capture information is unavailable.",
       "action": "Check target availability and permissions in audio Doctor.",
       "recovery": "Stop the capture, clear stale samples and resume only on a valid target.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-DBUS-001",
@@ -362,7 +391,8 @@
       "impact": "Dependent modules lose access to their services.",
       "action": "Identify the session or system bus shown in Doctor and check its availability.",
       "recovery": "Keep dependent features unavailable until the bus and owners can be verified.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-DBUS-002",
@@ -374,7 +404,8 @@
       "impact": "The optional server or watcher cannot own that name.",
       "action": "Verify that the active provider is the one you expect.",
       "recovery": "Keep the incumbent. Use the notification bridge or tray host where configured.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-DBUS-003",
@@ -387,7 +418,8 @@
       "impact": "The affected update is rejected.",
       "action": "Check the provider and its interface version.",
       "recovery": "Keep unvalidated values out of the service model.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-DBUS-004",
@@ -400,7 +432,8 @@
       "impact": "The requested read or action could not be confirmed.",
       "action": "Check the provider and retry an explicit action only when the target is available.",
       "recovery": "Wait for a verified provider and fresh state before accepting dependent actions.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-CONFIG-001",
@@ -412,7 +445,8 @@
       "impact": "Shell loads a validated fallback. Recent settings may be absent.",
       "action": "Run jgtctl config validate, then use the reported JSON pointer and preserve the original.",
       "recovery": "Preserve the invalid original and load validated fallback settings.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-CONFIG-002",
@@ -424,7 +458,8 @@
       "impact": "Settings may fail to persist.",
       "action": "Check the exact file or directory role and follow the storage procedure below.",
       "recovery": "Use atomic writes. Surface durability failures and keep validated backups available.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-CONFIG-003",
@@ -436,7 +471,8 @@
       "impact": "Upgraded settings cannot be activated.",
       "action": "Keep the original and inspect the migration diagnostic before another attempt.",
       "recovery": "Reject the failed migration and retain or restore validated settings.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-CONFIG-004",
@@ -448,7 +484,8 @@
       "impact": "This write was not applied; the file stays valid.",
       "action": "Re-read and re-apply; key-level edits are re-applied automatically.",
       "recovery": "Re-apply key-level edits to the fresh file; report the rest for a retry.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-SETTINGS-001",
@@ -460,7 +497,8 @@
       "impact": "An unknown setting, incompatible type, or invalid value prevented staging or applying settings.",
       "action": "Check the setting's type, limits and monitor scope.",
       "recovery": "Keep the current snapshot and configuration.",
-      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration"
+      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-SETTINGS-002",
@@ -472,7 +510,8 @@
       "impact": "The chord has an unsupported key, invalid modifier, or reserved combination.",
       "action": "Choose a supported, non-reserved niri chord.",
       "recovery": "Keep the current shortcuts.",
-      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration"
+      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-SETTINGS-003",
@@ -484,7 +523,8 @@
       "impact": "More than one shell action uses the same canonical chord.",
       "action": "Assign a distinct chord or clear a binding.",
       "recovery": "Keep the current shortcuts.",
-      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration"
+      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-MIGRATE-001",
@@ -496,7 +536,8 @@
       "impact": "The source is missing, unreadable, malformed, oversized, or uses an unsupported version.",
       "action": "Select a directory containing a supported QML config.json.",
       "recovery": "Leave both configurations unchanged.",
-      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration"
+      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-MIGRATE-002",
@@ -508,7 +549,8 @@
       "impact": "The QML source and JGT destination share a directory tree or configuration file.",
       "action": "Use separate source and destination directories.",
       "recovery": "Refuse the migration before writing.",
-      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration"
+      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-MIGRATE-003",
@@ -520,7 +562,8 @@
       "impact": "Imported values conflict with native rules, the source changed, or the destination cannot be merged.",
       "action": "Review the preview and correct the source or destination before retrying.",
       "recovery": "Leave active settings unchanged.",
-      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration"
+      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-THEME-001",
@@ -532,7 +575,8 @@
       "impact": "Requested theme is unavailable.",
       "action": "Inspect the validation pointer or asset diagnostic.",
       "recovery": "Keep or restore the last-known-good theme. Use a validated built-in theme in Safe Mode.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-THEME-002",
@@ -544,7 +588,8 @@
       "impact": "Text or controls may be hard to read.",
       "action": "Review the affected tokens or select another theme.",
       "recovery": "For translucent surfaces, raise the backing alpha or switch to opaque until both backdrops pass. Token pairs are reported, not changed.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-THEME-003",
@@ -556,7 +601,8 @@
       "impact": "Candidate is not installed.",
       "action": "Inspect the reported category and obtain a clean copy if needed.",
       "recovery": "Abort staging and retain the current theme.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-IMG-001",
@@ -568,7 +614,8 @@
       "impact": "That image is not shown.",
       "action": "Replace or remove the file; check the path Doctor reports (shown with ~).",
       "recovery": "Use the fallback (next valid wallpaper, solid colour or placeholder).",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-IMG-002",
@@ -580,7 +627,8 @@
       "impact": "That image is rejected or delayed.",
       "action": "Use a smaller image or a higher profile.",
       "recovery": "Reject before allocating; never decode unbounded.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-EXT-001",
@@ -592,7 +640,8 @@
       "impact": "Its feature is unavailable.",
       "action": "Retry with --no-extensions to confirm scope, then inspect the provider diagnostic.",
       "recovery": "Isolate or disable the failing provider.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
     },
     {
       "id": "JGT-EXT-002",
@@ -604,7 +653,8 @@
       "impact": "The provider stays disabled.",
       "action": "Install or enable the control, or explicitly allow the provider to run unsandboxed (the UI marks it).",
       "recovery": "Keep the provider disabled.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-SEC-001",
@@ -616,7 +666,8 @@
       "impact": "Request is denied.",
       "action": "If unexpected, check which user and runtime environment invoked the client.",
       "recovery": "Reject the peer.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-SEC-002",
@@ -628,7 +679,8 @@
       "impact": "The secure state cannot be declared; a suspend that waits for the lock does not start. An already confirmed lock stays protected.",
       "action": "Follow the approved locker recovery path and confirm the lock before relying on it.",
       "recovery": "Fail closed. Never issue an unlock as recovery. Process-name checks are never proof.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-SEC-003",
@@ -640,7 +692,8 @@
       "impact": "Input is not acted on.",
       "action": "Use the sanitized rejection category to correct or discard the input.",
       "recovery": "Reject it and preserve the prior valid state where applicable.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-RES-001",
@@ -652,7 +705,8 @@
       "impact": "Thumbnails, caches or optional effects may be reduced.",
       "action": "Check memory pressure and wait for recovery before evaluating effects or cache performance.",
       "recovery": "Shrink caches, drop thumbnails and disable optional effects. Restore under hysteresis and cooldown rules.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-RES-002",
@@ -664,7 +718,8 @@
       "impact": "The work waits, or is dropped if optional.",
       "action": "Close heavy surfaces, or use a higher profile if the machine allows.",
       "recovery": "Queue interactive work in its reserved slots; drop optional work.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-CORE-004",
@@ -677,7 +732,8 @@
       "causes": "Registered dependencies form a cycle.",
       "action": "Remove the cycle in the module descriptors.",
       "recovery": "Reject the graph before calling lifecycle methods.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-CORE-005",
@@ -690,7 +746,8 @@
       "causes": "A required dependency ID has no registered module.",
       "action": "Register the required module or correct the dependency ID.",
       "recovery": "Reject the graph before calling lifecycle methods.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-CORE-006",
@@ -703,7 +760,8 @@
       "causes": "A descriptor is invalid, an ID is duplicated, or registration is closed.",
       "action": "Check the descriptor and register all modules before activation.",
       "recovery": "Preserve the existing registrations.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-LAUNCHER-001",
@@ -716,7 +774,8 @@
       "causes": "The file violates the desktop-entry format or size bounds.",
       "action": "Check the desktop file with a validator.",
       "recovery": "Skip the invalid entry.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-LAUNCHER-002",
@@ -729,7 +788,8 @@
       "causes": "The request was cancelled or its deadline elapsed.",
       "action": "Retry the query or action if it is still needed.",
       "recovery": "Discard unfinished work.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-LAUNCHER-003",
@@ -742,7 +802,8 @@
       "causes": "The result disappeared after refresh or was superseded.",
       "action": "Search again and select a current result.",
       "recovery": "Reject the action.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-LAUNCHER-004",
@@ -755,7 +816,8 @@
       "causes": "The expression contains an unexpected token, name or argument count.",
       "action": "Correct the expression and use explicit multiplication.",
       "recovery": "Discard the invalid expression.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-LAUNCHER-005",
@@ -768,7 +830,8 @@
       "causes": "A divisor is zero or a zero base has a negative exponent.",
       "action": "Use a nonzero divisor or correct the exponent.",
       "recovery": "Stop evaluation.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-LAUNCHER-006",
@@ -781,7 +844,8 @@
       "causes": "A function or power received an unsupported operand.",
       "action": "Check the operands for the selected operation.",
       "recovery": "Stop evaluation.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-LAUNCHER-007",
@@ -794,7 +858,8 @@
       "causes": "A literal or intermediate result cannot be represented as a finite double.",
       "action": "Use a representable magnitude.",
       "recovery": "Stop evaluation.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-LAUNCHER-008",
@@ -807,7 +872,8 @@
       "causes": "The input exceeds the byte, nesting or token limit.",
       "action": "Shorten or simplify the expression.",
       "recovery": "Stop evaluation.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-LAUNCHER-009",
@@ -820,7 +886,8 @@
       "causes": "The window closed or the compositor snapshot became stale.",
       "action": "Refresh the launcher results and select an available window.",
       "recovery": "Reject the action before contacting the compositor.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-CLIPBOARD-001",
@@ -833,7 +900,8 @@
       "causes": "Invalid history format, unsafe permissions or an invalid state directory.",
       "action": "Check the state directory and verify that clipboard.json is owned by your user and has mode 0600.",
       "recovery": "Preserve the rejected file and keep the in-memory history available.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-SNI-001",
@@ -846,7 +914,8 @@
       "causes": "The item vanished, the action is invalid for this item, or the menu changed.",
       "action": "Reopen the tray or menu and select a current item.",
       "recovery": "Reject stale targets and discard results tied to a vanished item or changed layout.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-SNI-002",
@@ -859,7 +928,8 @@
       "causes": "The watcher reached its bounded item or host capacity.",
       "action": "Close an unused tray application or host.",
       "recovery": "Keep existing registrations and reclaim entries when their owners leave.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-MPRIS-001",
@@ -872,7 +942,8 @@
       "causes": "The player lost its session-bus name or the session bus is unavailable.",
       "action": "Open a media player and select its current instance.",
       "recovery": "Rediscover players on name-owner and bus connection changes.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-MPRIS-002",
@@ -885,7 +956,8 @@
       "causes": "A capability is absent, the track changed, the request expired, an argument is invalid or an action is pending.",
       "action": "Refresh the player state and choose an advertised action.",
       "recovery": "Preserve the current player state.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-NOTIF-001",
@@ -898,7 +970,8 @@
       "impact": "The incoming notification is discarded.",
       "action": "Reduce notification frequency and retry later.",
       "recovery": "Refill sender credit and retire idle senders.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-NOTIF-002",
@@ -911,7 +984,8 @@
       "impact": "The action is discarded.",
       "action": "Select an action on a current notification.",
       "recovery": "Keep the current notification model.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-NET-001",
@@ -924,7 +998,8 @@
       "causes": "The provider or target is unavailable, an action is pending, or the request deadline is invalid.",
       "action": "Check the current state and retry the action when available.",
       "recovery": "Rebind when the provider appears and require a new explicit action.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-BT-001",
@@ -937,7 +1012,8 @@
       "causes": "The provider or target is unavailable, an action is pending, or the request deadline is invalid.",
       "action": "Check the current state and retry the action when available.",
       "recovery": "Rebind when the provider appears and require a new explicit action.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-CC-001",
@@ -950,7 +1026,8 @@
       "causes": "There is no usable output or the current service snapshot has no eligible target.",
       "action": "Check the output and service state before trying the control again.",
       "recovery": "Use the next valid snapshot and require a new explicit action.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-NOTIFUI-001",
@@ -963,7 +1040,8 @@
       "causes": "The output is disconnected or the compositor refused the surface.",
       "action": "Check whether the requested display is connected.",
       "recovery": "Keep the notification service state.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-WALL-001",
@@ -976,7 +1054,8 @@
       "causes": "The file is missing, unsupported, outside the gallery or too large.",
       "action": "Choose a supported regular image inside the configured directory.",
       "recovery": "Keep the last applied background.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-WALL-002",
@@ -989,7 +1068,8 @@
       "causes": "The directory is missing or unreadable, or the worker could not finish.",
       "action": "Check that the configured gallery is readable and contains supported images.",
       "recovery": "Keep the current background and retry on request.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-LAUNCHUI-001",
@@ -1002,7 +1082,8 @@
       "causes": "The executable or working directory is unavailable, or the launch request expired.",
       "action": "Check the desktop entry and try again.",
       "recovery": "Keep the launcher open.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-LAUNCHUI-002",
@@ -1015,7 +1096,8 @@
       "causes": "No terminal command was configured.",
       "action": "Set launcher.terminal to an explicit terminal argv.",
       "recovery": "Keep the launcher open.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     },
     {
       "id": "JGT-LAUNCHUI-003",
@@ -1028,7 +1110,255 @@
       "causes": "The output, provider result, clipboard port or application index is unavailable.",
       "action": "Reopen the panel, rescan, or check clipboard support.",
       "recovery": "Keep available results.",
-      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-DIAG-001",
+      "area": "DIAG",
+      "number": 1,
+      "severity": "warning",
+      "subsystem": "Logging",
+      "title": "Invalid JGT_LOG setting",
+      "impact": "Default verbosity stays in effect.",
+      "action": "Use a level or module=level entries and check the size and entry limits.",
+      "recovery": "Discard the entire setting and emit one warning.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-MEM-001",
+      "area": "MEM",
+      "number": 1,
+      "severity": "warning",
+      "subsystem": "Memory pressure",
+      "title": "Memory pressure warning threshold crossed",
+      "impact": "Optional allocations may be deferred.",
+      "action": "Check available memory if the warning persists.",
+      "recovery": "Defer optional work under the configured pressure policy.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-MEM-002",
+      "area": "MEM",
+      "number": 2,
+      "severity": "error",
+      "subsystem": "Memory pressure",
+      "title": "Critical memory pressure triggered shedding",
+      "impact": "Optional effects, thumbnails or caches may be reduced.",
+      "action": "Reduce memory load and check which work was shed.",
+      "recovery": "Shed optional work and restore it only after pressure subsides under policy.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-MEM-003",
+      "area": "MEM",
+      "number": 3,
+      "severity": "warning",
+      "subsystem": "Memory ledger",
+      "title": "Allocation refused by the ledger or budget",
+      "impact": "The requested work may be delayed or dropped.",
+      "action": "Check the reported budget and reduce the requested resource size or load.",
+      "recovery": "Defer eligible work and reject work that cannot fit.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-SUP-001",
+      "area": "SUP",
+      "number": 1,
+      "severity": "warning",
+      "subsystem": "Supervision",
+      "title": "Startup failure counted",
+      "impact": "Repeated failures can change the next startup mode.",
+      "action": "Check the preceding startup diagnostic for the failure phase.",
+      "recovery": "Record the failure and apply the bounded startup policy.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-SUP-002",
+      "area": "SUP",
+      "number": 2,
+      "severity": "warning",
+      "subsystem": "Supervision",
+      "title": "Recovery startup selected",
+      "impact": "Some optional features may be unavailable.",
+      "action": "Inspect the previous startup result and verify the shell starts.",
+      "recovery": "Start with the configured recovery restrictions.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-SUP-003",
+      "area": "SUP",
+      "number": 3,
+      "severity": "warning",
+      "subsystem": "Supervision",
+      "title": "Safe Mode entered",
+      "impact": "Extensions, effects and user overrides are restricted.",
+      "action": "Review startup diagnostics and clear Safe Mode after repair.",
+      "recovery": "Start with validated built-in settings and essentials.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-SUP-004",
+      "area": "SUP",
+      "number": 4,
+      "severity": "fatal",
+      "subsystem": "Supervision",
+      "title": "Safe Mode failed and the shell stops",
+      "impact": "The graphical shell cannot start.",
+      "action": "Use a TTY or the existing desktop fallback and run Doctor.",
+      "recovery": "Stop with the failure recorded for diagnostics.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-SUP-005",
+      "area": "SUP",
+      "number": 5,
+      "severity": "warning",
+      "subsystem": "Supervision",
+      "title": "Previous crash marker found",
+      "impact": "The previous instance terminated abnormally.",
+      "action": "Correlate the recorded signal with the previous local diagnostics.",
+      "recovery": "Record the marker in startup and recovery history.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-SUP-006",
+      "area": "SUP",
+      "number": 6,
+      "severity": "warning",
+      "subsystem": "Watchdog",
+      "title": "Watchdog disabled or misconfigured",
+      "impact": "Automatic detection of a stalled main loop is unavailable.",
+      "action": "Check the watchdog settings for the supervised process if it should be enabled.",
+      "recovery": "Continue without watchdog notifications.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-SUP-007",
+      "area": "SUP",
+      "number": 7,
+      "severity": "warning",
+      "subsystem": "Supervision",
+      "title": "State directory unavailable or read-only",
+      "impact": "Startup and recovery state may be unavailable between runs.",
+      "action": "Check the state directory permissions, free space and mount mode.",
+      "recovery": "Use process-local state while durable recording is unavailable.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-RECOVERY-001",
+      "area": "RECOVERY",
+      "number": 1,
+      "severity": "warning",
+      "subsystem": "Recovery",
+      "title": "Recovery attempt budget exhausted",
+      "impact": "Automatic retries stop for the current campaign.",
+      "action": "Check the last failed attempt and repair the reported problem before retrying.",
+      "recovery": "Keep the affected feature degraded or unavailable.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-RECOVERY-002",
+      "area": "RECOVERY",
+      "number": 2,
+      "severity": "info",
+      "subsystem": "Recovery",
+      "title": "Recovery cooldown active",
+      "impact": "Recovery is deferred until the cooldown expires.",
+      "action": "Check the last attempt and wait for the cooldown before retrying.",
+      "recovery": "Defer the next attempt according to policy.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-AUDIO-003",
+      "area": "AUDIO",
+      "number": 3,
+      "severity": "info",
+      "subsystem": "Audio reconnect",
+      "title": "Audio reconnect scheduled with backoff",
+      "impact": "Audio state or controls may be temporarily unavailable.",
+      "action": "Check PipeWire availability if retrying continues.",
+      "recovery": "Retry after the bounded backoff delay.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-AUDIO-004",
+      "area": "AUDIO",
+      "number": 4,
+      "severity": "warning",
+      "subsystem": "Audio reconnect",
+      "title": "Audio reconnect attempts stopped",
+      "impact": "Audio features remain unavailable until a new recovery trigger.",
+      "action": "Restore PipeWire and trigger a fresh recovery campaign.",
+      "recovery": "Stop scheduled retries and wait for an eligible trigger.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-REPORT-001",
+      "area": "REPORT",
+      "number": 1,
+      "severity": "info",
+      "subsystem": "Support bundle",
+      "title": "Local support bundle created",
+      "impact": "A redacted archive is available for local inspection.",
+      "action": "Inspect the bundle before deciding whether to share it.",
+      "recovery": "Keep the archive local.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-REPORT-002",
+      "area": "REPORT",
+      "number": 2,
+      "severity": "info",
+      "subsystem": "Support bundle",
+      "title": "Collection item skipped by the allowlist",
+      "impact": "The archive omits the item.",
+      "action": "Use the documented bundle contents to identify available evidence.",
+      "recovery": "Skip the item and continue with allowed diagnostics.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-INSPECT-001",
+      "area": "INSPECT",
+      "number": 1,
+      "severity": "warning",
+      "subsystem": "Inspector",
+      "title": "Inspector disabled or request refused",
+      "impact": "Live inspector data is unavailable for the request.",
+      "action": "Check whether inspection is enabled and permitted for the current session.",
+      "recovery": "Keep inspection data private and reject the request.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
+    },
+    {
+      "id": "JGT-DOCTOR-001",
+      "area": "DOCTOR",
+      "number": 1,
+      "severity": "error",
+      "subsystem": "Doctor",
+      "title": "Doctor check failed internally",
+      "impact": "The result for that check is unavailable.",
+      "action": "Record the affected check and build revision if the error recurs.",
+      "recovery": "Report the internal failure and continue independent checks where possible.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "confirmed"
     }
   ]
 }

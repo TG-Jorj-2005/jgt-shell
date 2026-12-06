@@ -108,6 +108,12 @@ struct BluetoothService::State : wire::Daemon<State, BluetoothState, ErrorCode::
 
     std::optional<ErrorCode> fault() const noexcept { return error ? error : discoveryError; }
 
+    void applyOptionalHealth(core::HealthReport& report) const noexcept {
+        if (ownerKnown) {
+            applyAdapterHealth(report, model, !owner.empty());
+        }
+    }
+
     void bind() {
         match("/", manager, "InterfacesAdded", fenced([](State& self, auto* msg) { self.added(msg); }));
         match("/", manager, "InterfacesRemoved", fenced([](State& self, auto* msg) { self.removed(msg); }));

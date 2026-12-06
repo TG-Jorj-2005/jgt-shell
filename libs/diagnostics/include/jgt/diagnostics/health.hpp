@@ -9,6 +9,17 @@
 namespace jgt::diagnostics {
 
 enum class HealthState { Starting, Ready, Degraded, Unavailable, Recovering, Disabled, Failed };
+using HealthCause = core::HealthCause;
+
+constexpr std::string_view healthCauseName(HealthCause cause) noexcept {
+    switch (cause) {
+    case HealthCause::None: return "None";
+    case HealthCause::OptionalUnavailable: return "OptionalUnavailable";
+    case HealthCause::Dependency: return "Dependency";
+    case HealthCause::Failure: return "Failure";
+    }
+    return "None";
+}
 
 constexpr HealthState toHealthState(core::LifecycleState state) noexcept {
     switch (state) {
@@ -29,6 +40,7 @@ struct HealthReport {
     Operation operation = Operation::Initialize;
     std::uint32_t recoveryAttempt = 0;
     RecoveryResult recoveryResult = RecoveryResult::NotAttempted;
+    HealthCause cause = HealthCause::None;
 };
 
 using HealthSnapshot = std::map<ModuleId, HealthReport>;

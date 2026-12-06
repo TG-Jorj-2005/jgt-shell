@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -27,13 +28,62 @@ namespace jgt::diagnostics {
 namespace {
 
 constexpr auto moduleCount = static_cast<std::size_t>(ModuleId::Count);
-constexpr std::array<std::string_view, moduleCount> moduleNames{
+constexpr auto moduleNames = std::to_array<std::string_view>({
     "core", "diagnostics", "platform", "wayland", "graphics", "engine",
-    "config", "theme", "ipc", "niri", "desktop", "control", "services", "extensions"};
+    "config", "theme", "ipc", "niri", "desktop", "control", "services", "extensions",
+    "audio", "network", "bluetooth", "media", "notifications", "clipboard", "launcher",
+    "wallpaper", "recovery", "supervisor"});
+static_assert(moduleNames.size() == moduleCount);
 constexpr std::array<std::string_view, 6> levelNames{"TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"};
 constexpr std::array<std::string_view, 9> operationNames{
     "initialize", "start", "run", "stop", "read", "write", "dispatch", "render", "recover"};
 constexpr std::array<std::string_view, 4> recoveryNames{"not-attempted", "succeeded", "failed", "deferred"};
+
+// Closing a cell with an exchange accounts for notes racing with shutdown.
+constexpr auto realtimeClosed = std::uint64_t{1} << 63;
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+static_assert(std::atomic<bool>::is_always_lock_free);
+constinit std::atomic<std::uint64_t> recordSequence{0};
+constinit std::atomic<std::uint64_t> operationSequence{0};
+
+struct VerbosityOverrides {
+    std::optional<Level> minimum;
+    std::array<std::optional<Level>, moduleCount> modules{};
+};
+
+std::optional<VerbosityOverrides> parseVerbosity(const char* setting) noexcept {
+    constexpr std::array<std::string_view, levelNames.size()> levels{
+        "trace", "debug", "info", "warn", "error", "fatal"};
+    constexpr std::size_t maxBytes = 1024;
+    const auto length = ::strnlen(setting, maxBytes + 1);
+    if (length > maxBytes) {
+        return std::nullopt;
+    }
+    std::string_view remaining(setting, length);
+    VerbosityOverrides result;
+    for (unsigned entries = 0; entries < 32; ++entries) {
+        const auto comma = remaining.find(',');
+        const auto entry = remaining.substr(0, comma);
+        const auto equals = entry.find('=');
+        const auto level = std::ranges::find(levels, equals == entry.npos ? entry : entry.substr(equals + 1));
+        if (level == levels.end()) {
+            return std::nullopt;
+        }
+        const auto minimum = static_cast<Level>(level - levels.begin());
+        if (equals == entry.npos) {
+            result.minimum = minimum;
+        } else if (const auto module = moduleId(entry.substr(0, equals))) {
+            result.modules[static_cast<std::size_t>(*module)] = minimum;
+        } else {
+            return std::nullopt;
+        }
+        if (comma == remaining.npos) {
+            return result;
+        }
+        remaining.remove_prefix(comma + 1);
+    }
+    return std::nullopt;
+}
 
 std::string_view checkedAppId(std::optional<std::string_view> input) noexcept {
     constexpr std::string_view allowed =
@@ -209,6 +259,81 @@ struct Bucket {
     }
 };
 
+std::string serializeFields(const LogRecord& record, std::string_view home) {
+    std::string text;
+    const auto appendField = [&](std::string_view value, std::size_t limit = std::string_view::npos) {
+        const auto redacted = redactHome(value, home);
+        appendQuoted(text, std::string_view(redacted).substr(0, limit));
+    };
+    const auto appendNumber = [&](std::string_view name, auto value) {
+        if (value) {
+            std::format_to(std::back_inserter(text), "\"{}\":{}", name, *value);
+            text += ',';
+        }
+    };
+    appendNumber("id", record.fields.id);
+    appendNumber("count", record.fields.count);
+    appendNumber("duration_us", record.fields.durationMicroseconds);
+    appendNumber("errno", record.fields.systemError);
+    if (auto app = checkedAppId(record.fields.appId); !app.empty()) {
+        text += "\"app_id\":";
+        appendField(app);
+        text += ',';
+    }
+    const auto appendGraphics = [&](std::string_view name, std::string_view value) {
+        std::format_to(std::back_inserter(text), "\"{}\":", name);
+        appendField(value, 256);
+        text += ',';
+    };
+    if (const auto& graphics = record.fields.graphics; graphics && record.module == ModuleId::Graphics) {
+        appendGraphics("egl_vendor", graphics->eglVendor);
+        appendGraphics("egl_version", graphics->eglVersion);
+        appendGraphics("gl_vendor", graphics->glVendor);
+        appendGraphics("gl_renderer", graphics->glRenderer);
+        appendGraphics("gl_version", graphics->glVersion);
+        text += graphics->software ? "\"software\":true," : "\"software\":false,";
+    }
+    if (const auto& selection = record.fields.vendorSelection; selection && record.module == ModuleId::Graphics) {
+        appendGraphics("egl_policy", selection->policy);
+        appendGraphics("main_device_driver", selection->mainDeviceDriver);
+        appendGraphics("egl_selected_vendor", selection->vendor);
+        appendGraphics("egl_selection_reason", selection->reason);
+    }
+    if (record.module == ModuleId::Graphics && record.fields.shaderDiagnostic) {
+        text += "\"shader_diagnostic\":";
+        appendField(*record.fields.shaderDiagnostic, 1024);
+        text += ',';
+    }
+    if (!text.empty()) {
+        text.pop_back();
+    }
+    return text;
+}
+
+struct Event {
+    Level level;
+    ModuleId module;
+    std::optional<ErrorCode> code;
+    Operation operation;
+    std::uint32_t recoveryAttempt;
+    RecoveryResult recoveryResult;
+    std::optional<std::uint64_t> opId;
+    std::string fields;
+
+    bool operator==(const Event&) const = default;
+};
+
+struct Repeat {
+    Event event;
+    core::MonoTime deadline;
+    std::uint64_t count = 0;   // identical records held back after the threshold
+    std::uint32_t written = 1; // identical records written in this window
+    std::size_t bytes = 0;     // exactly what repeatBytes was charged for this entry
+};
+
+constexpr std::size_t repeatCapacity = 64;
+constexpr std::size_t repeatBytesLimit = 128 * 1024;
+
 } // namespace
 
 struct Logger::State {
@@ -217,20 +342,40 @@ struct Logger::State {
             home = path;
         }
         verbosity.fill(options.minimumLevel);
+        repeats.reserve(repeatCapacity);
         options.burst = std::max(options.burst, 1U);
         const auto interval = std::clamp(options.refillInterval, std::chrono::milliseconds{1},
                                          std::chrono::milliseconds{86400000});
         refill = std::chrono::duration_cast<core::MonoDuration>(interval);
+        repeatWindow = std::clamp(options.repeatWindow, std::chrono::milliseconds{0},
+                                  std::chrono::milliseconds{86400000});
+        repeatThreshold = std::max(options.repeatThreshold, 1U);
     }
+
+    void write(const LogRecord& record, core::MonoTime now, bool force = false);
+    void emit(const Event& event, core::MonoTime now, std::uint64_t suppressed, std::uint64_t repeated);
+    void closeRepeat(core::MonoTime now) noexcept;
+    void expire(core::MonoTime now) noexcept;
+    void drain(core::MonoTime now, bool closing) noexcept;
+    void flush(core::MonoTime now, bool closing) noexcept;
 
     LoggerOptions options;
     std::string home;
     std::optional<os::UniqueFd> logs;
     core::MonoDuration refill;
+    core::MonoDuration repeatWindow;
+    std::uint32_t repeatThreshold = 3;
     mutable std::mutex mutex;
     Ring ring;
     std::array<Level, moduleCount> verbosity;
+    VerbosityOverrides overrides;
     std::array<std::array<Bucket, errorCatalogue.size() + 1>, moduleCount> buckets{};
+    std::vector<Repeat> repeats;
+    std::size_t repeatBytes = 0;
+    std::array<std::array<std::atomic<std::uint64_t>, errorCatalogue.size()>, moduleCount> realtime{};
+    std::atomic<bool> realtimePending{false};
+    std::atomic<std::uint64_t> dropped{0};
+    bool stopped = false;
 };
 
 std::string redactHome(std::string_view text, std::string_view home) {
@@ -258,8 +403,27 @@ std::string redactHome(std::string_view text, std::string_view home) {
     return output;
 }
 
-Logger::Logger(LoggerOptions options) : state_(std::make_unique<State>(options)) {}
-Logger::~Logger() = default;
+Logger::Logger(LoggerOptions options) : state_(std::make_unique<State>(options)) {
+    if (const auto* setting = std::getenv("JGT_LOG")) {
+        if (auto parsed = parseVerbosity(setting)) {
+            state_->overrides = *parsed;
+        } else {
+            try {
+                state_->write({.level = Level::Warn, .module = ModuleId::Diagnostics,
+                               .code = ErrorCode::DIAG_001, .operation = Operation::Read, .fields = {}},
+                              core::monoNow(), true);
+            } catch (...) {
+                // Diagnostics remain best-effort if the process is out of memory.
+            }
+        }
+    }
+}
+
+Logger::~Logger() { shutdown(); }
+
+std::uint64_t nextOperationId() noexcept {
+    return operationSequence.fetch_add(1, std::memory_order_relaxed) + 1;
+}
 
 bool stderrIsJournal() noexcept {
     const auto* stream = std::getenv("JOURNAL_STREAM");
@@ -306,117 +470,226 @@ void Logger::setVerbosity(ModuleId module, Level minimum) noexcept {
     }
 }
 
+void Logger::State::write(const LogRecord& record, core::MonoTime now, bool force) {
+    expire(now);
+    const auto module = static_cast<std::size_t>(record.module);
+    const auto level = static_cast<std::size_t>(record.level);
+    const auto operation = static_cast<std::size_t>(record.operation);
+    const auto recovery = static_cast<std::size_t>(record.recoveryResult);
+    const auto code = record.code ? errorInfo(*record.code) : nullptr;
+    if (module >= moduleCount || level >= levelNames.size() ||
+        operation >= operationNames.size() || recovery >= recoveryNames.size() ||
+        (record.code && !code)) {
+        return;
+    }
+    const auto minimum = overrides.modules[module].value_or(overrides.minimum.value_or(verbosity[module]));
+    if (!force && record.level < minimum) {
+        return;
+    }
+
+    Event event{record.level, record.module, record.code, record.operation, record.recoveryAttempt,
+                record.recoveryResult, record.opId, serializeFields(record, home)};
+    const bool aggregate = !force && repeatWindow > core::MonoDuration::zero();
+    Repeat* window = nullptr;
+    if (aggregate) {
+        const auto previous = std::ranges::find(repeats, event, &Repeat::event);
+        if (previous != repeats.end()) {
+            // The first repeatThreshold identical records stay visible at once; later ones are
+            // counted and summarised when the window closes.
+            if (previous->written >= repeatThreshold) {
+                if (previous->count != std::numeric_limits<std::uint64_t>::max()) {
+                    ++previous->count;
+                }
+                return;
+            }
+            window = &*previous;
+        }
+    }
+
+    auto& bucket = buckets[module][code ? static_cast<std::size_t>(code->code) : errorCatalogue.size()];
+    if (!force && !bucket.consume(now, options.burst, refill)) {
+        return;
+    }
+    emit(event, now, bucket.suppressed, 0);
+    bucket.suppressed = 0;
+    if (window) {
+        ++window->written;
+    } else if (const auto bytes = event.fields.capacity(); aggregate && bytes <= repeatBytesLimit) {
+        while (!repeats.empty() && (repeats.size() == repeatCapacity || repeatBytes + bytes > repeatBytesLimit)) {
+            closeRepeat(now);
+        }
+        repeatBytes += bytes;
+        repeats.push_back({std::move(event), now + repeatWindow, 0, 1, bytes});
+    }
+}
+
+void Logger::State::emit(const Event& event, core::MonoTime now, std::uint64_t suppressed,
+                         std::uint64_t repeated) {
+    const auto module = static_cast<std::size_t>(event.module);
+    const auto level = static_cast<std::size_t>(event.level);
+    const auto operation = operationNames[static_cast<std::size_t>(event.operation)];
+    const auto recovery = recoveryNames[static_cast<std::size_t>(event.recoveryResult)];
+    const auto code = event.code ? errorInfo(*event.code) : nullptr;
+    const auto id = code ? code->id : std::string_view{"-"};
+    const auto mono = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch());
+    const auto wall = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::system_clock::now().time_since_epoch());
+    const auto seq = recordSequence.fetch_add(1, std::memory_order_relaxed) + 1;
+    auto text = std::format(
+        R"({{"seq":{},"ts_mono":{},"ts_wall":{},"level":"{}","module":"{}","code":"{}","op":"{}","msg":)",
+        seq, mono.count(), wall.count(), levelNames[level], moduleNames[module], id, operation);
+    appendQuoted(text, code ? code->title : operation);
+    if (event.opId) {
+        std::format_to(std::back_inserter(text), R"(,"op_id":{})", *event.opId);
+    }
+    text += ",\"fields\":{";
+    text += event.fields;
+    if (suppressed != 0) {
+        if (!event.fields.empty()) {
+            text += ',';
+        }
+        std::format_to(std::back_inserter(text), R"("suppressed":{})", suppressed);
+    }
+    std::format_to(std::back_inserter(text), R"(}},"recovery":{{"attempt":{},"result":"{}"}})",
+                   event.recoveryAttempt, recovery);
+    if (repeated != 0) {
+        std::format_to(std::back_inserter(text), R"(,"repeated":{})", repeated);
+    }
+    text += '}';
+    ring.append(text);
+
+    if (options.stderrSink) {
+        std::fprintf(stderr, "%s\n", text.c_str());
+    }
+    bool journalDelivered = false;
+#ifdef JGT_HAVE_JOURNALD
+    if (options.journalSink) {
+        constexpr std::array priorities{7, 7, 6, 4, 3, 2};
+        const auto sent = sd_journal_send("MESSAGE=%s", text.c_str(), "JGT_MODULE=%s", moduleNames[module].data(),
+            "JGT_CODE=%s", id.data(), "JGT_OP=%s", operation.data(), "JGT_SEQ=%llu",
+            static_cast<unsigned long long>(seq), "PRIORITY=%d", priorities[level], nullptr);
+        // libsystemd also returns success when the journal socket is absent.
+        journalDelivered = sent >= 0 && ::access("/run/systemd/journal/socket", F_OK) == 0;
+    }
+#endif
+    if (!journalDelivered && options.stateFileFallback) {
+        if (!logs) {
+            logs.emplace(openLogs());
+        }
+        if (*logs) {
+            text += '\n';
+            appendFile(logs->get(), text);
+        }
+    }
+}
+
+void Logger::State::closeRepeat(core::MonoTime now) noexcept {
+    const auto& repeat = repeats.front();
+    if (repeat.count != 0) {
+        try {
+            // Summaries report previously admitted events, so they spend no bucket tokens.
+            emit(repeat.event, now, 0, repeat.count);
+        } catch (...) {
+            // Continue closing other windows if a sink or allocation fails.
+        }
+    }
+    repeatBytes -= repeat.bytes;
+    repeats.erase(repeats.begin());
+}
+
+void Logger::State::expire(core::MonoTime now) noexcept {
+    while (!repeats.empty() && repeats.front().deadline <= now) {
+        closeRepeat(now);
+    }
+}
+
+void Logger::State::drain(core::MonoTime now, bool closing) noexcept {
+    const bool pending = realtimePending.exchange(false, std::memory_order_acquire);
+    if (!pending && !closing) {
+        return;
+    }
+    for (std::size_t module = 0; module < realtime.size(); ++module) {
+        for (std::size_t code = 0; code < realtime[module].size(); ++code) {
+            const auto count = realtime[module][code].exchange(closing ? realtimeClosed : 0,
+                                                                std::memory_order_relaxed);
+            if (count != 0) {
+                try {
+                    const LogFields fields{.id = {}, .count = count, .durationMicroseconds = {},
+                                           .systemError = {}, .appId = {}};
+                    write({.level = levelFor(errorCatalogue[code].severity), .module = static_cast<ModuleId>(module),
+                           .code = errorCatalogue[code].code, .fields = fields}, now);
+                } catch (...) {
+                    // A failed record does not prevent draining the remaining counters.
+                }
+            }
+        }
+    }
+}
+
+void Logger::State::flush(core::MonoTime now, bool closing) noexcept {
+    drain(now, closing);
+    while (!repeats.empty()) {
+        closeRepeat(now);
+    }
+    if (options.stderrSink) {
+        std::fflush(stderr);
+    }
+}
+
 void Logger::write(const LogRecord& record) noexcept {
     try {
-        const auto module = static_cast<std::size_t>(record.module);
-        const auto level = static_cast<std::size_t>(record.level);
-        const auto operation = static_cast<std::size_t>(record.operation);
-        const auto recovery = static_cast<std::size_t>(record.recoveryResult);
-        const auto code = record.code ? errorInfo(*record.code) : nullptr;
-        if (module >= moduleCount || level >= levelNames.size() ||
-            operation >= operationNames.size() || recovery >= recoveryNames.size() ||
-            (record.code && !code)) {
-            return;
-        }
-        const auto now = core::monoNow();
         const std::scoped_lock lock(state_->mutex);
-        if (record.level < state_->verbosity[module]) {
+        if (state_->stopped) {
+            state_->dropped.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-
-        auto& bucket = state_->buckets[module][code ? static_cast<std::size_t>(code->code) : errorCatalogue.size()];
-        if (!bucket.consume(now, state_->options.burst, state_->refill)) {
-            return;
-        }
-        const auto mono = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch());
-        const auto wall = std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::system_clock::now().time_since_epoch());
-        const auto id = code ? code->id : std::string_view{"-"};
-        const auto op = operationNames[operation];
-        auto text = std::format(
-            R"({{"ts_mono":{},"ts_wall":{},"level":"{}","module":"{}","code":"{}","op":"{}","msg":)",
-            mono.count(), wall.count(), levelNames[level], moduleNames[module], id, op);
-        const auto appendField = [&](std::string_view value, std::size_t limit = std::string_view::npos) {
-            const auto redacted = redactHome(value, state_->home);
-            appendQuoted(text, std::string_view(redacted).substr(0, limit));
-        };
-        appendField(code ? code->title : op);
-        text += ",\"fields\":{";
-        const auto appendNumber = [&](std::string_view name, auto value) {
-            if (value) {
-                std::format_to(std::back_inserter(text), "\"{}\":{}", name, *value);
-                text += ',';
-            }
-        };
-        appendNumber("id", record.fields.id);
-        appendNumber("count", record.fields.count);
-        appendNumber("duration_us", record.fields.durationMicroseconds);
-        appendNumber("errno", record.fields.systemError);
-        if (auto app = checkedAppId(record.fields.appId); !app.empty()) {
-            text += "\"app_id\":";
-            appendField(app);
-            text += ',';
-        }
-        const auto appendGraphics = [&](std::string_view name, std::string_view value) {
-            std::format_to(std::back_inserter(text), "\"{}\":", name);
-            appendField(value, 256);
-            text += ',';
-        };
-        if (const auto& graphics = record.fields.graphics; graphics && record.module == ModuleId::Graphics) {
-            appendGraphics("egl_vendor", graphics->eglVendor);
-            appendGraphics("egl_version", graphics->eglVersion);
-            appendGraphics("gl_vendor", graphics->glVendor);
-            appendGraphics("gl_renderer", graphics->glRenderer);
-            appendGraphics("gl_version", graphics->glVersion);
-            text += graphics->software ? "\"software\":true," : "\"software\":false,";
-        }
-        if (const auto& selection = record.fields.vendorSelection; selection && record.module == ModuleId::Graphics) {
-            appendGraphics("egl_policy", selection->policy);
-            appendGraphics("main_device_driver", selection->mainDeviceDriver);
-            appendGraphics("egl_selected_vendor", selection->vendor);
-            appendGraphics("egl_selection_reason", selection->reason);
-        }
-        if (record.module == ModuleId::Graphics && record.fields.shaderDiagnostic) {
-            text += "\"shader_diagnostic\":";
-            appendField(*record.fields.shaderDiagnostic, 1024);
-            text += ',';
-        }
-        if (bucket.suppressed != 0) {
-            appendNumber("suppressed", std::optional{bucket.suppressed});
-        }
-        if (text.back() == ',') {
-            text.pop_back();
-        }
-        std::format_to(std::back_inserter(text), R"(}},"recovery":{{"attempt":{},"result":"{}"}}}})",
-                       record.recoveryAttempt, recoveryNames[recovery]);
-        state_->ring.append(text);
-        bucket.suppressed = 0;
-
-        if (state_->options.stderrSink) {
-            std::fprintf(stderr, "%s\n", text.c_str());
-        }
-        bool journalDelivered = false;
-#ifdef JGT_HAVE_JOURNALD
-        if (state_->options.journalSink) {
-            constexpr std::array priorities{7, 7, 6, 4, 3, 2};
-            const auto sent = sd_journal_send("MESSAGE=%s", text.c_str(), "JGT_MODULE=%s", moduleNames[module].data(),
-                "JGT_CODE=%s", id.data(), "JGT_OP=%s", op.data(), "PRIORITY=%d", priorities[level], nullptr);
-            // libsystemd also returns success when the journal socket is absent.
-            journalDelivered = sent >= 0 && ::access("/run/systemd/journal/socket", F_OK) == 0;
-        }
-#endif
-        if (!journalDelivered && state_->options.stateFileFallback) {
-            if (!state_->logs) {
-                state_->logs.emplace(openLogs());
-            }
-            if (*state_->logs) {
-                text += '\n';
-                appendFile(state_->logs->get(), text);
-            }
-        }
+        state_->write(record, core::monoNow());
     } catch (...) {
         // Logging is best-effort if an ordinary thread is out of memory.
     }
+}
+
+void Logger::noteRealtime(ModuleId module, ErrorCode code) noexcept {
+    const auto moduleIndex = static_cast<std::size_t>(module);
+    const auto codeIndex = static_cast<std::size_t>(code);
+    if (moduleIndex >= moduleCount || codeIndex >= errorCatalogue.size()) {
+        return;
+    }
+    const auto previous = state_->realtime[moduleIndex][codeIndex].fetch_add(1, std::memory_order_relaxed);
+    if ((previous & realtimeClosed) != 0) {
+        state_->dropped.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        state_->realtimePending.store(true, std::memory_order_release);
+    }
+}
+
+void Logger::drainRealtime() noexcept {
+    const std::scoped_lock lock(state_->mutex);
+    if (!state_->stopped) {
+        const auto now = core::monoNow();
+        state_->expire(now);
+        state_->drain(now, false);
+    }
+}
+
+void Logger::flush() noexcept {
+    const std::scoped_lock lock(state_->mutex);
+    if (!state_->stopped) {
+        state_->flush(core::monoNow(), false);
+    }
+}
+
+void Logger::shutdown() noexcept {
+    const std::scoped_lock lock(state_->mutex);
+    if (!state_->stopped) {
+        state_->stopped = true;
+        state_->flush(core::monoNow(), true);
+        state_->logs.reset();
+    }
+}
+
+std::uint64_t Logger::droppedAfterShutdown() const noexcept {
+    return state_->dropped.load(std::memory_order_relaxed);
 }
 
 std::vector<std::string> Logger::recent() const {

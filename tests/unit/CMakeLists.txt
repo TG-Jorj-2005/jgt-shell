@@ -62,6 +62,13 @@ jgt_enable_sanitizers(jgt_unit_tests)
 catch_discover_tests(jgt_unit_tests PROPERTIES LABELS unit TIMEOUT 20)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME error_catalogue_documentation
+    COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/core/error_catalogue.py"
+            "${PROJECT_SOURCE_DIR}/libs/core/error_catalogue.json" "${PROJECT_SOURCE_DIR}/TROUBLESHOOTING.md")
+set_tests_properties(error_catalogue_documentation PROPERTIES LABELS unit TIMEOUT 20)
+if(NOT JGT_SANITIZERS)
+    target_compile_definitions(jgt_unit_tests PRIVATE JGT_TEST_LOGGER_HEAP=1)
+endif()
 foreach(check IN ITEMS deterministic frozen_bytes provenance invariants)
     add_test(NAME "theme_builtin_${check}"
         COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/theme/builtins.py"

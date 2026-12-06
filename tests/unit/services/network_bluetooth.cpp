@@ -7,6 +7,17 @@
 #include <unistd.h>
 
 #include "bluetooth/bluetooth_values.hpp"
+
+#include <jgt/diagnostics/health.hpp>
+
+TEST_CASE("Bluetooth health reports an absent optional adapter as unavailable", "[unit]") {
+    jgt::services::BluetoothState model;
+    model.availability = jgt::core::Availability::Available;
+    jgt::core::HealthReport health{jgt::core::LifecycleState::Ready, {}};
+    jgt::services::bluetooth_detail::applyAdapterHealth(health, model, true);
+    CHECK(jgt::diagnostics::toHealthState(health.state) == jgt::diagnostics::HealthState::Unavailable);
+    CHECK(health.cause == jgt::diagnostics::HealthCause::OptionalUnavailable);
+}
 #include "dbus/properties.hpp"
 #include "foreign_endian.hpp"
 #include "network/network_values.hpp"
