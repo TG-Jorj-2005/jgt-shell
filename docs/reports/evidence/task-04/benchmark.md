@@ -76,7 +76,12 @@ The gate run's p50 of 476 µs is not a like-for-like number. Without the dock, t
 - **Descriptors: 19 → 22.** Task 4 holds three descriptors for the shell's whole lifetime: the PSI trigger on `/proc/pressure/memory` (R3) and two supervision directory descriptors (R2). This matches the soak ([soak.md](soak.md)).
 - **Pss_Anon: +190–200 KiB over Task 3 (21016 and 21046 KiB), +560–610 KiB over the Phase 3 baseline.** This is within tolerance. It was not attributed further.
 - **Idle context switches: 0.45/s in Task 3, now 0.58–0.68/s.** This is within the 0.825/s limit, and below the QML shell's 0.758/s in the same runs. Idle CPU stays at 0.017–0.025% of one logical CPU, against a 0.1% target.
-  - The source was not attributed in this run. The likeliest candidate is the R3 PSI trigger: R3 recorded that unprivileged triggers on kernel 7.3.6 wake every 2–3 s without a stall, and `PsiTriggerFilter` then reads `some total=`. This is INFERRED.
+  - The source is not attributed in the benchmark environment.
+  - A follow-up check traced an idle Release shell at `9403af0` with `strace` for 60 s, in private headless Sway with llvmpipe and without the benchmark's niri, D-Bus or PipeWire.
+    - The PSI descriptor did not fire.
+    - The main thread woke five times: at the minute boundary for the clock, and twice for each of two timers about 30 s apart. Those timers are consistent with the 30 s maximum reconnect backoff of absent services in that environment.
+    - The PSI trigger is therefore not shown to be the source.
+  - Attribution in the benchmark environment is a Task 5 profiling item.
   - Per-thread wakeup attribution is part of the Task 5 profiling plan.
 
 ## Status

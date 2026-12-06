@@ -201,7 +201,7 @@ MEASURED. The evidence is in [benchmark.md](evidence/task-04/benchmark.md). Ther
 - **Within tolerance:**
   - descriptors went from 19 to 22, from the PSI trigger and two supervision directory descriptors;
   - Pss_Anon grew by 190–200 KiB over Task 3;
-  - idle context switches went from 0.45/s to 0.58–0.68/s, below the 0.825/s limit and below QML's 0.758/s. The source is not attributed; the R3 PSI trigger is the INFERRED candidate. Idle CPU is 0.017–0.025%, against a 0.1% target.
+  - idle context switches went from 0.45/s to 0.58–0.68/s, below the 0.825/s limit and below QML's 0.758/s. The source is not attributed in the benchmark environment. A 60 s `strace` of an idle shell in a private environment showed no PSI wakeup, only the minute clock and two timers about 30 s apart (see benchmark.md). Idle CPU is 0.017–0.025%, against a 0.1% target.
 - **Lite RSS** (about 84 MiB) still misses its non-gating 45 and 80 MiB budgets.
 
 ## Known limitations and residual risks
