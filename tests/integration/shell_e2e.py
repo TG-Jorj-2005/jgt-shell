@@ -1601,8 +1601,16 @@ def test_config_contract(shell, jgtctl):
                         result = subprocess.run([jgtctl, "doctor", "--json"], env=env, text=True,
                                                 capture_output=True, timeout=5)
                         doctor = json.loads(result.stdout)
-                        graphics, = (entry for entry in doctor["checks"] if entry["module"] == "graphics")
-                        assert graphics["health"] == "Ready" and graphics["recovery"]["attempt"] == 0, doctor
+                        assert doctor["schema"] == "jgt.doctor.v2" and doctor["exitCode"] == result.returncode, doctor
+                        checks = {entry["id"]: entry for entry in doctor["checks"]}
+                        graphics = checks["graphics.shell-health"]["observed"]
+                        assert graphics["state"] == "Ready" and graphics["recovery"]["attempt"] == 0, doctor
+                        assert graphics["cause"] == status["graphics_health"]["cause"], doctor
+                        assert graphics["recovery"] == status["graphics_health"]["recovery"], doctor
+                        assert graphics["vendorSelection"] == status["egl_selection"], doctor
+                        assert checks["graphics.egl-gles"]["status"] == "skipped", doctor
+                        assert checks["wayland.socket"]["observed"]["connectable"], doctor
+                        assert checks["niri.version"]["observed"]["version"] == "26.04", doctor
                         wait_for(lambda _: promoted.exists(), "last-known-good promotion", 15, process)
                         assert json.loads(promoted.read_text()) == document
                     process.terminate()

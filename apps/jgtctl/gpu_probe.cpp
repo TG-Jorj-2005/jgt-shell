@@ -39,6 +39,12 @@ fs::path findProbe() {
             return nextToSelf;
         }
     }
+    return findTool(executable);
+}
+
+} // namespace
+
+fs::path findTool(std::string_view name) {
     const char* path = std::getenv("PATH");
     if (!path) {
         return {};
@@ -49,7 +55,7 @@ fs::path findProbe() {
         const fs::path entry(entries.substr(0, separator));
         // An empty or relative entry would resolve against the working directory.
         if (entry.is_absolute()) {
-            if (auto candidate = entry / executable; runnable(candidate)) {
+            if (auto candidate = entry / name; runnable(candidate)) {
                 return candidate;
             }
         }
@@ -59,6 +65,8 @@ fs::path findProbe() {
         entries.remove_prefix(separator + 1);
     }
 }
+
+namespace {
 
 // The probe must see the same GPU selection as the shell would, and nothing
 // else: no service, compositor or session sockets and no inherited secrets.
@@ -83,6 +91,18 @@ bool forwarded(std::string_view item) {
         std::ranges::any_of(prefixes, [name](std::string_view prefix) { return name.starts_with(prefix); });
 }
 
+bool forwardedToAudio(std::string_view item) {
+    const auto equals = item.find('=');
+    if (equals == item.npos || equals == 0) return false;
+    const auto name = item.substr(0, equals);
+    constexpr std::array<std::string_view, 8> common{"PATH", "HOME", "LANG", "LANGUAGE", "TZ",
+        "XDG_RUNTIME_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"};
+    constexpr std::array<std::string_view, 4> instrumentation{"ASAN_OPTIONS", "UBSAN_OPTIONS", "LSAN_OPTIONS", "TSAN_OPTIONS"};
+    return std::ranges::find(common, name) != common.end() || name.starts_with("LC_") ||
+        std::ranges::find(instrumentation, name) != instrumentation.end() ||
+        name == "PIPEWIRE_RUNTIME_DIR";
+}
+
 // The probe leads its own process group so that a timeout also stops any
 // descendant that still holds the output pipe. The leader is observed with
 // WNOWAIT and reaped only after the group is killed, so its PID, and with it
@@ -98,7 +118,7 @@ struct Child {
     }
 };
 
-bool spawn(Child& child, fs::path path, int output) {
+bool spawn(Child& child, const fs::path& path, int output, bool audio) {
     posix_spawn_file_actions_t actions;
     if (::posix_spawn_file_actions_init(&actions) != 0) {
         return false;
@@ -119,7 +139,10 @@ bool spawn(Child& child, fs::path path, int output) {
     sigset_t all;
     ::sigemptyset(&none);
     ::sigfillset(&all);
-    if (::posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO) != 0 ||
+    const int stdoutAction = audio
+        ? ::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
+        : ::posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO);
+    if (stdoutAction != 0 ||
         ::posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) != 0 ||
         ::posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) != 0 ||
         ::posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1) != 0 ||
@@ -131,10 +154,11 @@ bool spawn(Child& child, fs::path path, int output) {
         return false;
     }
     auto executablePath = path.native();
-    char* argv[] = {executablePath.data(), nullptr};
+    char status[] = "status";
+    char* argv[] = {executablePath.data(), audio ? status : nullptr, nullptr};
     std::vector<char*> environment;
     for (auto item = environ; *item; ++item) {
-        if (forwarded(*item)) {
+        if (audio ? forwardedToAudio(*item) : forwarded(*item)) {
             environment.push_back(*item);
         }
     }
@@ -142,10 +166,7 @@ bool spawn(Child& child, fs::path path, int output) {
     return ::posix_spawn(&child.pid, path.c_str(), &actions, &attributes, argv, environment.data()) == 0;
 }
 
-} // namespace
-
-Probe runGpuProbe() {
-    auto path = findProbe();
+Probe runProbe(const fs::path& path, bool audio) {
     if (path.empty()) {
         return {};
     }
@@ -161,8 +182,8 @@ Probe runGpuProbe() {
         return {State::SpawnFailed};
     }
     Child child;
-    const auto deadline = core::deadlineAfter(seconds(5));
-    if (!spawn(child, std::move(path), output.get())) {
+    const auto deadline = core::deadlineAfter(audio ? seconds(2) : seconds(5));
+    if (!spawn(child, path, output.get(), audio)) {
         return {State::SpawnFailed};
     }
     output.reset();
@@ -207,6 +228,7 @@ Probe runGpuProbe() {
             }
         }
     }
+    if (audio) return {State::Complete, exit};
     auto json = core::detail::BoundedJson::parse(bytes, 16);
     if (!json || !json->is_object() || !json->contains("schemaVersion") || (*json)["schemaVersion"] != 1 ||
         !json->contains("status") || (*json)["status"] != (*exit == 0 ? "ok" : "unavailable")) {
@@ -215,7 +237,23 @@ Probe runGpuProbe() {
     if (*exit == 0 && (!json->contains("softwareRenderer") || !(*json)["softwareRenderer"].is_boolean())) {
         return {State::InvalidOutput, exit};
     }
-    return {State::Complete, exit, *exit == 0 && (*json)["softwareRenderer"] == true};
+    const auto version = [&](const char* api) -> std::string {
+        const auto info = json->find(api);
+        if (info == json->end() || !info->is_object()) return {};
+        const auto value = info->find("version");
+        if (value == info->end() || !value->is_string()) return {};
+        const auto& text = value->get_ref<const std::string&>();
+        if (text.empty() || text.size() > 128 ||
+            text.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz ._+-()") != text.npos) return {};
+        return text;
+    };
+    return {State::Complete, exit, *exit == 0 && (*json)["softwareRenderer"] == true,
+            version("egl"), version("gl")};
 }
+
+} // namespace
+
+Probe runGpuProbe() { return runProbe(findProbe(), false); }
+Probe runAudioStatus() { return runProbe(findTool("wpctl"), true); }
 
 } // namespace jgt::ctl

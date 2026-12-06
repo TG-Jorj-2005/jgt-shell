@@ -1,6 +1,6 @@
 # JGT Shell troubleshooting
 
-Run Doctor from the affected user's session or a TTY. Doctor is a separate CLI with no EGL or JGT Engine dependency. It can run when graphics fail. Features in this guide are planned contracts and become usable as their implementation phases land. **Status:** draft for review; no command or procedure here has been run against JGT code, because none exists yet.
+Run Doctor from the affected user's session or a TTY. Doctor is a separate CLI with no EGL or JGT Engine dependency. It can run when graphics fail. **Status:** draft for review. Doctor commands below are implemented, and later recovery and support procedures depend on other Task 4 packages.
 
 ## Error catalogue
 
@@ -121,25 +121,19 @@ Use `JGT_LOG=info,niri=debug,audio=trace` to override logging thresholds for one
 
 | Command | Purpose |
 |---|---|
-| `jgtctl doctor` | Run default read-only checks. |
-| `jgtctl doctor --full` | Run the wider diagnostic set. |
-| `jgtctl doctor --json` | Emit a machine-readable report. |
-| `jgtctl doctor --module graphics` | Check graphics and session capabilities. ADR-0001 places the graphics probe in a separate, timed process. |
-| `jgtctl doctor --module audio` | Check audio services, device availability and capture health. |
-| `jgtctl doctor --fix --dry-run` | Preview repairs and explain the intended changes without applying them. System-level repairs require explicit approval. |
-| `jgtctl diagnostics` | Show diagnostics. |
-| `jgtctl capabilities` | Show available capabilities. |
-| `jgtctl status` | Check the running shell's status. |
-| `jgtctl config validate` | Validate settings. |
-| `jgtctl config export` | Export settings. Treat an ordinary export as private. |
-| `jgtctl config import` | Import settings. A dry run is the default and reports mapped, unmapped and rejected keys; nothing is written without `--apply`. For QML migration: `jgtctl config import --from niri-monochrome`, then `--apply`. |
-| `jgtctl recovery status` | Show active recovery state. |
-| `jgtctl recovery list` | List recovery candidates. |
-| `jgtctl recovery restore --last-known-good` | Explicitly restore a validated last-known-good copy. |
-| `jgtctl recovery safe-mode --clear` | Clear the Safe Mode state and the startup-failure counter after a repair. |
-| `jgtctl inspect` | Show live shell state on the terminal, including window titles; never written to logs or bundles. |
-
-Command names come from Spec 00 §13 and ADR-0007. Exit codes come from Decisions §5.
+| `jgtctl doctor` | Run read-only checks. The default skips EGL and GLES initialization. |
+| `jgtctl doctor --full` | Include the timed EGL/GLES probe and the Wayland registry query. |
+| `jgtctl doctor --json` | Emit a versioned report. Combine with `--full`, `--module NAME` or `--fix --dry-run`. |
+| `jgtctl doctor --module NAME` | Check one module: `os`, `hardware`, `graphics`, `wayland`, `niri`, `deps`, `audio`, `network`, `bluetooth`, `config`, `themes`, `extensions`, `install`, `services`, `resources` or `recovery`. Graphics uses the isolated probe defined in ADR-0001 with the session GPU selection and the guard in ADR-0016. Audio may run a timed `wpctl status` and reports its exit status. |
+| `jgtctl doctor --fix --dry-run` | Preview the effects of explicit repairs. `--fix` alone exits 64. |
+| `jgtctl diagnostics` | Read up to 200 recent shell log records within a 1 MiB read budget and print approved fields as JSON Lines. |
+| `jgtctl capabilities` | Read capability data from the running shell or report offline Wayland, Niri and tool facts. |
+| `jgtctl status` | Query the running shell's status. |
+| `jgtctl config validate [path]` | Validate settings. |
+| `jgtctl recovery status [--json]` | Read startup state, mode, last exit and crash-marker presence. |
+| `jgtctl recovery list [--json]` | List config and theme last-known-good copies and config backups with UTC modification times. |
+| `jgtctl recovery restore --last-known-good` | Explicitly restore a validated last-known-good configuration. |
+| `jgtctl recovery safe-mode --clear` | Clear Safe Mode and reset the startup-failure counter after a repair. |
 
 | Exit | Meaning |
 |---|---|
@@ -152,69 +146,13 @@ Command names come from Spec 00 §13 and ADR-0007. Exit codes come from Decision
 | `6` | Request rejected by policy |
 | `64` | Usage error |
 
-Offline checks can complete while the shell is unavailable. Distinguish a missing optional capability from a malfunction.
+Doctor reports unavailable checks and continues with offline checks. The `status`, `diagnostics` and `capabilities` commands return 4 if the shell socket is absent or has no listener. Diagnostics and capabilities can still print local evidence.
 
-### Proposed Doctor JSON v1 schema
+### Doctor JSON v2 schema
 
-The specification requires machine-readable output but leaves its wire schema open. This proposal uses stable codes and health enums, separates confirmed observations from suspected causes, and keeps fields suitable for local diagnostics. A normal JSON report's `exitCode` matches the process status. A usage error can exit before a report is generated.
+The top-level object contains `schema` (`jgt.doctor.v2`), `jgtctl` (an object with `version` and `revision`), `generated` (an ISO 8601 UTC timestamp), `mode` (`default`, `full` or `module`), `checks` (an array), and `exitCode` (the process status). A repair preview adds `repairPreview`, an array of objects with `command` and `effect`. Usage errors exit before generating a report.
 
-```json
-{
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["schemaVersion", "exitCode", "shellReachable", "checks"],
-  "properties": {
-    "schemaVersion": { "const": 1 },
-    "exitCode": { "enum": [0, 1, 2, 3, 4, 5, 6, 64] },
-    "shellReachable": { "type": ["boolean", "null"] },
-    "checks": {
-      "type": "array",
-      "items": { "$ref": "#/$defs/check" }
-    }
-  },
-  "$defs": {
-    "check": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["module", "health", "severity", "code", "message", "cause", "recovery"],
-      "properties": {
-        "module": { "type": "string" },
-        "health": {
-          "enum": ["Starting", "Ready", "Degraded", "Unavailable", "Recovering", "Disabled", "Failed"]
-        },
-        "severity": { "enum": ["ok", "warning", "error"] },
-        "code": {
-          "type": ["string", "null"],
-          "pattern": "^JGT-[A-Z]+-[0-9]{3}$"
-        },
-        "message": { "type": "string" },
-        "cause": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["certainty", "detail"],
-          "properties": {
-            "certainty": { "enum": ["confirmed", "suspected", "unknown", "notApplicable"] },
-            "detail": { "type": ["string", "null"] }
-          }
-        },
-        "action": { "type": "string" },
-        "recovery": {
-          "type": ["object", "null"],
-          "additionalProperties": false,
-          "required": ["attempt", "result"],
-          "properties": {
-            "attempt": { "type": "string" },
-            "result": { "enum": ["pending", "succeeded", "failed", "skipped"] }
-          }
-        }
-      }
-    }
-  }
-}
-```
-
-`shellReachable` is `null` when IPC was not checked. A check without a catalogue event uses `code: null`. Text fields must follow the diagnostics allowlist. The schema URI identifies the JSON Schema dialect and offline validation can use a locally available validator.
+Each check has `id`, `module`, `status`, `code` (a catalogue ID or null), `observed` (the checked facts), and `action` (an instruction or empty string). An optional `suspected` field identifies a suspected cause. Check status values are `ok`, `warning`, `error`, `unavailable` and `skipped`. Warnings and errors raise the exit code to 1 and 2, respectively. An internal Doctor failure raises it to 3.
 
 ## Recovery procedures
 
@@ -234,7 +172,7 @@ Perform manual starts only after stopping any existing JGT instance and preventi
 
 ### Graphics initialization fails
 
-Switch to a TTY and run `jgtctl doctor --module graphics` and `jgtctl doctor --json`. For supervised starts, check `journalctl --user -u jgt-shell.service -b`. Compare the failed stage, Wayland capability, EGL initialization, GLES version, renderer and GPU-device match. A TTY can lack the affected graphical session's environment. Treat a Wayland connection result from that context accordingly and use the failing service's journal to establish what happened there.
+Switch to a TTY and run `jgtctl doctor --module graphics` and `jgtctl doctor --json`. For supervised starts, check `journalctl --user -u jgt-shell.service -b`. Compare the shell journal with the Wayland and EGL/GLES results. When the shell responds, Doctor reports its live graphics health, cause, EGL vendor selection and recovery result. Use the shell journal to verify its hardware renderer and GPU-device match. A TTY can lack the affected graphical session's environment. Treat a Wayland connection result from that context accordingly and use the failing service's journal to establish what happened there.
 
 Try `--no-effects` if baseline EGL and GLES work and the failure concerns optional effects. A renderer reset triggers one context recreation; repeated reset exits with `JGT-GPU-003`. If Doctor reports JGT-GPU-005, the shell is on a software renderer; `graphics.softwareRendering` decides between `notify` (default), `refuse` and `allow`. If `graphics.eglVendor = mesa` was set, try `system`. Avoid changing drivers or forcing a different GPU as part of routine recovery.
 
