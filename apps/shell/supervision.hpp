@@ -14,6 +14,8 @@ public:
     recovery::Mode mode() const noexcept { return state_.mode; }
     const core::HealthReport& health() const noexcept { return health_; }
     std::shared_ptr<recovery::RecoveryHistory> history() const { return history_; }
+    void recordRuntime(ErrorCode, recovery::Strategy, std::uint32_t, core::RecoveryOutcome,
+                       recovery::Detail = recovery::Detail::None);
     void recoverySelected(bool configBackup, bool themeBackup);
     void attach(os::EventLoop&);
     void onHistory(core::Task callback) { onHistory_ = std::move(callback); }

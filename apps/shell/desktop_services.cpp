@@ -59,8 +59,9 @@ audio::PwCliOptions audioOptions() {
 
 } // namespace
 
-DesktopServices::DesktopServices(core::EventLoop& loop, core::Task changed, Report report)
+DesktopServices::DesktopServices(core::EventLoop& loop, core::Task changed, Report report, RecoveryReport recovery)
     : loop_(loop), changed_(std::move(changed)), report_(std::move(report)),
+      reportRecovery_(std::move(recovery)),
       system_(loop, {services::dbus::BusKind::System, {}}),
       session_(loop, {services::dbus::BusKind::Session, {}}),
       registry_({2, 2s, 30s}), hub_([this](Topic topic, Hub::Emit emit) { return start(topic, std::move(emit)); }) {}
@@ -77,7 +78,9 @@ Result<void> DesktopServices::initialize(core::PolicySettings settings) try {
     if (auto evaluated = policy_.evaluate({}, settings); !evaluated) {
         return std::unexpected(evaluated.error());
     }
-    auto backend = audio::makePwCliBackend(loop_, audioOptions());
+    auto options = audioOptions();
+    options.recovery = reportRecovery_;
+    auto backend = audio::makePwCliBackend(loop_, std::move(options));
     if (!backend) return std::unexpected(backend.error());
     auto audio = audio::AudioService::create(std::move(*backend), {}, &policy_);
     if (!audio) return std::unexpected(audio.error());

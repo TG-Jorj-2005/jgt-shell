@@ -135,6 +135,7 @@ public:
     }
 
     void shutdown() {
+        if (recovering_) recoveryResult(ErrorCode::NIRI_001, core::RecoveryOutcome::Deferred);
         alive_ = false;
         retryTimer_.cancel();
         directoryWatch_.cancel();
@@ -169,7 +170,7 @@ public:
         ++topology_;
         if (stream_) {
             pumpMetadata();
-        } else {
+        } else if (!retryUntil_ || status_.retriesSuspended) {
             rearm();
         }
     }
@@ -179,12 +180,15 @@ public:
             return;
         }
         retryTimer_.cancel();
-        retrySince_.reset();
+        const auto now = core::monoNow();
+        retryUntil_ = core::deadlineAfter(options_.retryWindow, now);
+        slowRetryUsed_ = false;
         backoff_ = {};
         status_.retriesSuspended = false;
         status_.consecutiveFailures = 0;
+        status_.recoveryAttempt = 0;
         // Defer so notifications can request recovery without reentering disconnect.
-        schedule(core::monoNow());
+        schedule(now);
     }
 
 private:
@@ -207,6 +211,11 @@ private:
         if (alive_ && options_.report) {
             options_.report(code);
         }
+    }
+
+    void recoveryResult(ErrorCode code, core::RecoveryOutcome result) {
+        status_.recovery = result;
+        if (options_.recovery) options_.recovery(code, status_.recoveryAttempt, result);
     }
 
     void checkPublication(Result<void> result) {
@@ -232,10 +241,14 @@ private:
 
     void connectStream() {
         retryTimer_.cancel();
+        if (retryUntil_) {
+            recovering_ = true;
+            ++status_.recoveryAttempt;
+            status_.recovery = core::RecoveryOutcome::NotAttempted;
+        }
         subscriptionDeadline_ = core::deadlineAfter(options_.requestTimeout);
-        if (retrySince_) {
-            subscriptionDeadline_ = std::min(subscriptionDeadline_,
-                core::deadlineAfter(options_.retryWindow, *retrySince_));
+        if (retryUntil_) {
+            subscriptionDeadline_ = std::min(subscriptionDeadline_, *retryUntil_);
         }
         armDirectory();
         status_.link = status_.consecutiveFailures == 0 ? CompositorLink::Connecting : status_.link;
@@ -327,7 +340,6 @@ private:
         if (model_->complete()) {
             stream_->timer.cancel();
             const bool recovered = status_.link != CompositorLink::Ready;
-            resetRetryBudget();
             status_.link = CompositorLink::Ready;
             if (recovered) {
                 status_.lastError = compatibilityWarning_ ? std::optional{ErrorCode::NIRI_003} : std::nullopt;
@@ -335,9 +347,8 @@ private:
             if (changed || !published_) {
                 publishSnapshot();
             }
-            if (recovered) {
-                statusChanged();
-            }
+            const bool resynced = resetRetryBudget();
+            if (recovered || resynced) statusChanged();
         } else if (published_) {
             if (changed) {
                 publishSnapshot();
@@ -373,12 +384,16 @@ private:
         }
     }
 
-    void resetRetryBudget() {
-        if (model_->complete() && sentTopology_ == topology_) {
-            status_.consecutiveFailures = 0;
-            retrySince_.reset();
-            backoff_ = {};
-        }
+    bool resetRetryBudget() {
+        if (!model_->complete() || sentTopology_ != topology_) return false;
+        status_.consecutiveFailures = 0;
+        retryUntil_.reset();
+        slowRetryUsed_ = false;
+        status_.retriesSuspended = false;
+        backoff_ = {};
+        if (!std::exchange(recovering_, false)) return false;
+        recoveryResult(ErrorCode::NIRI_001, core::RecoveryOutcome::Succeeded);
+        return true;
     }
 
     void barrierExpired() {
@@ -387,6 +402,12 @@ private:
         publishSnapshot();
         statusChanged();
         notify(ErrorCode::NIRI_005);
+        if (recovering_ && retryUntil_ && stream_) {
+            auto timer = loop_.at(*retryUntil_,
+                weakCallback([](Session& self) { self.disconnect(transport("niri resync deadline elapsed")); }));
+            if (timer) stream_->timer = std::move(*timer);
+            else disconnect(timer.error());
+        }
     }
 
     void disconnect(Error error) {
@@ -411,12 +432,16 @@ private:
         status_.link = status_.consecutiveFailures >= options_.degradedAfter
             ? CompositorLink::Degraded : CompositorLink::Recovering;
 
-        const auto now = core::monoNow();
-        if (!retrySince_) {
-            retrySince_ = now;
+        if (std::exchange(recovering_, false)) {
+            recoveryResult(error.code, core::RecoveryOutcome::Failed);
         }
-        const auto limit = core::deadlineAfter(options_.retryWindow, *retrySince_);
-        if (now >= limit) {
+        const auto now = core::monoNow();
+        if (!retryUntil_) {
+            retryUntil_ = core::deadlineAfter(options_.retryWindow, now);
+            status_.recoveryAttempt = 0;
+            recoveryResult(error.code, core::RecoveryOutcome::Failed);
+        }
+        if (slowRetryUsed_ || now >= *retryUntil_) {
             suspendRetries();
         } else {
             if (backoff_ == core::MonoDuration::zero()) {
@@ -429,7 +454,7 @@ private:
             const auto delay = std::chrono::duration_cast<core::MonoDuration>(
                 std::min(std::chrono::duration<double>(backoff_) * factor,
                          std::chrono::duration<double>(options_.backoffMax)));
-            schedule(std::min(limit, core::deadlineAfter(delay, now)));
+            schedule(std::min(*retryUntil_, core::deadlineAfter(delay, now)));
         }
 
         for (auto& [id, pending] : canceled) {
@@ -463,14 +488,23 @@ private:
     void suspendRetries() {
         retryTimer_.cancel();
         status_.link = CompositorLink::Degraded;
-        status_.lastError = ErrorCode::NIRI_001;
-        status_.retriesSuspended = true;
+        if (!std::exchange(status_.retriesSuspended, true)) {
+            status_.lastError = ErrorCode::RECOVERY_001;
+            recoveryResult(ErrorCode::RECOVERY_001, core::RecoveryOutcome::Deferred);
+            auto timer = loop_.after(options_.slowRetryDelay, weakCallback([](Session& self) {
+                self.slowRetryUsed_ = true;
+                const auto now = core::monoNow();
+                self.retryUntil_ = core::deadlineAfter(self.options_.snapshotBarrier,
+                    core::deadlineAfter(self.options_.requestTimeout, now));
+                self.connectStream();
+            }));
+            if (timer) retryTimer_ = std::move(*timer);
+        }
     }
 
     void schedule(core::MonoTime when) {
         auto timer = loop_.at(when, weakCallback([](Session& self) {
-            if (self.retrySince_ &&
-                core::monoNow() >= core::deadlineAfter(self.options_.retryWindow, *self.retrySince_)) {
+            if (self.retryUntil_ && core::monoNow() >= *self.retryUntil_) {
                 self.suspendRetries();
                 self.statusChanged();
                 self.notify(ErrorCode::NIRI_001);
@@ -556,8 +590,8 @@ private:
             return fail(ErrorCode::NIRI_001, "niri request limit reached");
         }
         auto deadline = core::deadlineAfter(options_.requestTimeout);
-        if (kind == RequestKind::Outputs && retrySince_) {
-            deadline = std::min(deadline, core::deadlineAfter(options_.retryWindow, *retrySince_));
+        if (kind == RequestKind::Outputs && retryUntil_) {
+            deadline = std::min(deadline, *retryUntil_);
         }
         Request pending(options_.maxReply, std::move(bytes), kind, topology_, deadline, std::move(completion));
         if (auto result = connectSocket(pending.channel, address_, addressLength_); !result) {
@@ -680,15 +714,11 @@ private:
                 result = std::unexpected(outputs.error());
             } else {
                 sentTopology_ = pending.topology;
-                const bool recovering = status_.consecutiveFailures != 0;
-                resetRetryBudget();
                 model_->setOutputs(std::move(*outputs));
                 if (published_) {
                     publishSnapshot();
                 }
-                if (recovering && status_.consecutiveFailures == 0) {
-                    statusChanged();
-                }
+                if (resetRetryBudget()) statusChanged();
             }
         }
         if (!result) {
@@ -726,11 +756,13 @@ private:
     int socketWatchId_ = -1;
     int parentWatchId_ = -1;
     core::TimerHandle retryTimer_;
-    std::optional<core::MonoTime> retrySince_;
+    std::optional<core::MonoTime> retryUntil_;
     core::MonoDuration backoff_{};
     std::mt19937 random_{std::random_device{}()};
     bool alive_ = true;
     bool subscribed_ = false;
+    bool recovering_ = false;
+    bool slowRetryUsed_ = false;
     bool published_ = false;
     bool versionPending_ = false;
     bool compatibilityWarning_ = false;
@@ -774,7 +806,8 @@ Result<std::unique_ptr<CompositorAdapter>> makeNiriAdapter(core::EventLoop& loop
         options.maxEventLine == 0 || options.maxReply == 0 || options.maxRequestsInFlight == 0 ||
         options.backoffMin <= core::MonoDuration::zero() || options.backoffMax < options.backoffMin ||
         options.requestTimeout <= core::MonoDuration::zero() || options.snapshotBarrier < core::MonoDuration::zero() ||
-        options.retryWindow <= core::MonoDuration::zero() || !std::isfinite(options.jitter) ||
+        options.retryWindow <= core::MonoDuration::zero() || options.slowRetryDelay <= core::MonoDuration::zero() ||
+        !std::isfinite(options.jitter) ||
         options.jitter < 0.0 || options.jitter >= 1.0 || options.degradedAfter == 0) {
         return fail(ErrorCode::NIRI_001, "Invalid niri adapter options");
     }

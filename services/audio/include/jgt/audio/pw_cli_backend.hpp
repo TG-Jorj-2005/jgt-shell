@@ -12,6 +12,7 @@ struct PwCliOptions {
     std::vector<std::string> environment; // Explicit NAME=value child allowlist.
     // Measured from monitor startup or from the first bytes of a subsequent document.
     core::MonoDuration documentTimeout = std::chrono::seconds(2);
+    std::function<void(ErrorCode, unsigned, core::RecoveryOutcome)> recovery{};
 };
 
 Result<std::unique_ptr<AudioBackend>> makePwCliBackend(core::EventLoop& loop, PwCliOptions options);

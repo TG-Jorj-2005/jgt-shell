@@ -25,6 +25,20 @@ Evidence: `environment-snapshot.txt`, `peer-codex-qml-audit.md`, `DECISIONS.md` 
 - Attempt one context recreation after GPU loss. If recovery fails or the context fails again, exit with `JGT-GPU-003` in diagnostics.
 - When the state directory is unavailable or read-only, run without automatic startup escalation and honor an explicit `--safe-mode`. Supervisor health is Degraded with cause Dependency. Log `JGT-SUP-007` once per process.
 
+### Runtime recovery
+
+| Strategy | Trigger | Attempts and backoff | Terminal state | Diagnostic |
+|---|---|---|---|---|
+| PipeWire reconnect | Monitor exit, timeout or invalid stream | Six in five minutes. Wait 1, 2, 4, 8, 16 and 16 seconds. One explicit status refresh can re-arm after a one-minute cooldown. | Ready after a valid snapshot. Degraded when exhausted. | JGT-AUDIO-001, JGT-AUDIO-003, JGT-AUDIO-004, JGT-RECOVERY-001, JGT-RECOVERY-002 |
+| Niri resync | IPC loss or failed resynchronization | Ten-minute campaign with jittered exponential backoff from 500 ms to 30 s. Make one final attempt after a one-minute pause. Socket appearance, an output change or explicit reconnect can start a fresh campaign. | Ready after the new generation and output metadata. Degraded at exhaustion. | JGT-NIRI-001, JGT-NIRI-005, JGT-RECOVERY-001 |
+| Wallpaper fallback | Corrupt or oversized image | One solid-colour commit. Reject the failed candidate for the current wallpaper configuration. | Degraded with the fallback result. | JGT-IMG-001, JGT-IMG-002 |
+| Memory shedding | PSI trigger or low MemAvailable | Shed once per critical episode. Restore after 120 seconds of low PSI or MemAvailable above 15%. | Degraded while shedding. Ready after restoration. | JGT-MEM-001, JGT-MEM-002, JGT-MEM-003 |
+| Provider isolation | Failed, timed-out or throwing launcher query | Three failures in a rolling 60-second window. | Disable the affected provider for the session. | JGT-EXT-001 |
+| GPU recreation | Context loss or failed frame presentation | One recreation. Success requires a presented frame. | Ready or Degraded after presentation. Controlled exit after failure or recurrence. | JGT-GPU-003, JGT-GPU-007, JGT-RECOVERY-001 |
+| Suspected corruption | Allocator detects heap corruption, or an internal ledger, worker-result or wallpaper-buffer invariant fails | Abort immediately with SIGABRT. The fatal handler writes the marker. | Process exits. Supervision classifies the marker at the next startup. | JGT-SUP-005 |
+
+Live recovery outcomes appear in the status `health` map and are written to `jgt.recovery.v1` by the supervision worker during runtime. Doctor shows the persisted outcomes under `recovery.recent`. The existing startup workflow handles invalid configuration, invalid theme and repeated startup failures. It preserves rejected input, selects validated settings or appearance, and escalates through Recovery and Safe Mode.
+
 ## Alternatives considered
 
 - Continuing after a fatal signal risks running with corrupted process state.

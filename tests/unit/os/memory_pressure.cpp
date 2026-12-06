@@ -86,6 +86,35 @@ TEST_CASE("Linux memory pressure parsers use bounded typed conversions", "[unit]
     CHECK_FALSE(parseMemoryInfo("MemTotal: 1 kB\nMemTotal: 1 kB"));
 }
 
+TEST_CASE("PSI totals parse and confirm trigger wakeups against real stall growth", "[unit]") {
+    const auto total = parsePsiSomeTotal(
+        "some avg10=0.00 avg60=0.00 avg300=0.06 total=48957164\n"
+        "full avg10=0.00 avg60=0.00 avg300=0.04 total=27786868\n");
+    REQUIRE(total);
+    CHECK(*total == 48957164u);
+    CHECK_FALSE(parsePsiSomeTotal("full total=1"));
+    CHECK_FALSE(parsePsiSomeTotal("some total=-1"));
+    CHECK_FALSE(parsePsiSomeTotal("some total=1junk"));
+    CHECK_FALSE(parsePsiSomeTotal("some total=18446744073709551616"));
+
+    using Verdict = PsiTriggerFilter::Verdict;
+    PsiTriggerFilter filter;
+    filter.baseline(1'000'000);
+    // The 7.3.6 pattern: wakeups with tens of microseconds of stall.
+    CHECK(filter.onWakeup(1'000'014) == Verdict::Ignored);
+    CHECK(filter.onWakeup(1'000'038) == Verdict::Ignored);
+    // Real pressure resets the streak.
+    CHECK(filter.onWakeup(1'150'038) == Verdict::Confirmed);
+    CHECK(filter.onWakeup(1'150'050) == Verdict::Ignored);
+    CHECK(filter.onWakeup(1'150'060) == Verdict::Ignored);
+    CHECK(filter.onWakeup(1'150'070) == Verdict::Unreliable);
+    // Unreadable or reset totals cannot disprove a wakeup.
+    PsiTriggerFilter unknown;
+    CHECK(unknown.onWakeup(std::nullopt) == Verdict::Confirmed);
+    CHECK(unknown.onWakeup(5) == Verdict::Confirmed);
+    CHECK(unknown.onWakeup(4) == Verdict::Confirmed);
+}
+
 TEST_CASE("PSI trigger enters Reduce immediately and samples only until recovery", "[unit]") {
     FakeEventLoop loop;
     ResourcePolicy policy;

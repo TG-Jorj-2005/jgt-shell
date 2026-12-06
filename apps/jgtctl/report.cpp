@@ -142,7 +142,8 @@ Json healthFields(const Json& raw) {
 Json moduleHealth(const Json& raw) {
     Json clean = Json::object();
     for (const auto* key : {"power", "profiles", "network", "bluetooth", "media", "notifications",
-                            "tray", "audio", "niri", "wayland", "graphics", "config", "theme", "supervisor"}) {
+                            "tray", "audio", "niri", "wayland", "graphics", "config", "theme", "memory",
+                            "extensions", "wallpaper", "supervisor"}) {
         const auto health = raw.find(key);
         if (health != raw.end() && health->is_object()) clean[key] = healthFields(*health);
     }

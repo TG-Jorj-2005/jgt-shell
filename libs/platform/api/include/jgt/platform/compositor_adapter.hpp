@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <functional>
 
-#include <jgt/core/observable.hpp>
+#include <jgt/core/module.hpp>
 #include <jgt/platform/compositor.hpp>
 
 namespace jgt::platform {
@@ -27,6 +27,8 @@ struct CompositorStatus {
     std::uint64_t generation = 0;
     std::string compositorVersion;
     bool retriesSuspended = false;
+    std::uint32_t recoveryAttempt = 0;
+    core::RecoveryOutcome recovery = core::RecoveryOutcome::NotAttempted;
 };
 
 class CompositorAdapter {

@@ -28,9 +28,12 @@ constexpr std::array phases{"unknown", "starting", "ready", "running", "stopped"
 constexpr std::array modes{"normal", "recovery", "safe", "refused"};
 constexpr std::array exits{"unknown", "clean", "startup-failure", "crash", "watchdog"};
 constexpr std::array strategies{"count-startup-failure", "select-recovery", "enter-safe-mode",
-                                "refuse-startup", "record-crash", "watchdog"};
+                                "refuse-startup", "record-crash", "watchdog", "audio-reconnect",
+                                "niri-resync", "wallpaper-fallback", "memory-shedding",
+                                "provider-isolation", "graphics-recreation"};
 constexpr std::array details{"", "fatal-signal", "config-and-theme-backup", "config-backup",
-                             "theme-backup", "built-in-defaults"};
+                             "theme-backup", "built-in-defaults", "solid-color",
+                             "applications", "calculator", "windows", "emoji", "restored"};
 
 std::string_view token(const Json& value, const char* key) {
     const auto found = value.find(key);

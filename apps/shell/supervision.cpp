@@ -95,6 +95,17 @@ void Supervision::record(ErrorCode code, Strategy strategy, RecoveryOutcome outc
     if (history_) history_->record(code, strategy, attempt, outcome, detail);
 }
 
+void Supervision::recordRuntime(ErrorCode code, Strategy strategy, std::uint32_t attempt,
+                                RecoveryOutcome outcome, Detail detail) {
+    if (!history_) return;
+    try {
+        history_->record(code, strategy, attempt, outcome, detail);
+        if (onHistory_) onHistory_();
+    } catch (const std::bad_alloc&) {
+        reportStorageFailure();
+    }
+}
+
 void Supervision::reportStorageFailure() {
     if (health_.reason == ErrorCode::SUP_007) return;
     health_ = {.state = core::LifecycleState::Degraded, .reason = ErrorCode::SUP_007,

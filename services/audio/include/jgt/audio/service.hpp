@@ -21,6 +21,7 @@ public:
     core::ResourceUsage resources() const noexcept override;
 
     const core::Observable<AudioState>& state() const noexcept;
+    void retryConnection() noexcept;
     // Keep a subscription while visible. Zero bands clears the previously published samples.
     Result<core::Subscription> subscribeVisualizer(core::Observable<VisualizerFrame>::Callback observer);
     core::Revision<VisualizerFrame> visualizerSnapshot() const;

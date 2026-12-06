@@ -1,6 +1,7 @@
 #include <jgt/os/memory_ledger.hpp>
 
 #include <algorithm>
+#include <cstdlib>
 #include <mutex>
 #include <utility>
 
@@ -10,6 +11,9 @@ struct MemoryLedger::State {
     explicit State(std::size_t maximum) : limit(maximum) {}
 
     bool resize(std::size_t previous, std::size_t next) noexcept {
+        // An inconsistent ledger cannot safely enforce the process's memory budget.
+        // SIGABRT reaches the shell's crash marker handler without allocating or unwinding.
+        if (previous > used || used > peak || peak > limit) std::abort();
         const auto remaining = used - previous;
         if (next > limit - remaining) {
             return false;

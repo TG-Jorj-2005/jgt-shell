@@ -48,6 +48,8 @@
 #include <jgt/diagnostics/logger.hpp>
 #include <jgt/gles/renderer.hpp>
 #include <jgt/ipc/ipc.hpp>
+#include <jgt/os/memory_pressure.hpp>
+#include <jgt/recovery/isolation.hpp>
 #include <jgt/niri/niri.hpp>
 #include <jgt/os/atomic_file.hpp>
 
@@ -238,6 +240,9 @@ struct Background {
     std::optional<WallpaperGeometry> committedGeometry;
     std::optional<WallpaperGeometry> requestedGeometry;
     bool budgetBlocked = false;
+    bool rejected = false;
+    bool fallbackPending = false;
+    core::HealthReport health{.state = core::LifecycleState::Ready, .reason = {}};
     os::RequestHandle decode;
     core::Subscription changes;
 };
@@ -434,6 +439,12 @@ struct LauncherState {
     std::size_t applicationsCount = 0;
     extensions::QueryId query = 0;
     std::stop_source cancellation;
+    struct Provider {
+        recovery::ProviderIsolation isolation;
+        core::HealthReport health{.state = core::LifecycleState::Ready, .reason = {}};
+        bool pending = false;
+    };
+    std::array<Provider, 4> providers;
     std::array<extensions::RequestHandle, 4> requests;
     extensions::RequestHandle activation;
     core::TimerHandle queryTimer, actionTimer;
@@ -526,7 +537,11 @@ public:
         : options_(options), supervision_(supervision), configHealth_(configHealth), themeHealth_(themeHealth), paths_(paths), config_(std::move(config)), configRevision_(revision), themes_(themes),
           liveAccessibility_(config_.accessibility), style_(themes.snapshot(), accessibility(liveAccessibility_)),
           logger_(logger), loop_(loop), display_(std::move(display)),
-          desktopServices_(loop_, [this] { schedule(); }, [this](ErrorCode code) { log(ModuleId::Desktop, code); }),
+          desktopServices_(loop_, [this] { schedule(); }, [this](ErrorCode code) { log(ModuleId::Desktop, code); },
+              [this](ErrorCode code, unsigned attempt, core::RecoveryOutcome outcome) {
+                  log(ModuleId::Audio, code);
+                  supervision_.recordRuntime(code, recovery::Strategy::AudioReconnect, attempt, outcome);
+              }),
           lite_(options.safeMode || config_.profile == config::Profile::Lite) {}
 
     ~Shell() { shutdown(); }
@@ -573,6 +588,7 @@ private:
     void createAtlas();
     void graphicsPresented();
     Result<void> wallpaper(Output&);
+    void wallpaperOutcome(Background&, core::RecoveryOutcome);
     void retryBlankWallpapers();
     void requestImage(Output&, std::uint64_t generation, WallpaperGeometry, Color);
     os::WorkerProfile workerProfile() const noexcept;
@@ -587,6 +603,8 @@ private:
     ipc::Json lastSwapDamage(const View&) const;
     ipc::Json memoryAttribution() const;
     ipc::Json extensionProviders() const;
+    ipc::Json extensionProviderHealth() const;
+    void launcherProviderResult(std::size_t, core::RecoveryOutcome, std::optional<ErrorCode> = {});
     void noteMemoryBurst();
     void scheduleMemoryTrim();
 #ifdef __GLIBC__
@@ -674,6 +692,18 @@ private:
     SettingsState settings_;
     NotificationsState notifications_;
     core::ResourcePolicy surfacePolicy_;
+    core::Subscription memoryPolicyWatch_;
+    std::unique_ptr<os::MemoryPressureMonitor> memoryPressureMonitor_;
+    core::HealthReport memoryHealth_{.state = core::LifecycleState::Ready, .reason = {}};
+    bool memoryReduced_ = false;
+    bool memoryWarning_ = false;
+    core::MonoTime nextMemoryRefusal_{};
+#ifdef JGT_FAULT_INJECTION
+    core::TimerHandle memoryFaultTimer_;
+#endif
+    void applyMemoryPolicy();
+    void optionalMemoryRefused();
+    bool reducedMotion() const noexcept { return liveAccessibility_.reducedMotion || memoryReduced_; }
 
     const Options& options_;
     Supervision& supervision_;
@@ -725,6 +755,7 @@ private:
     // that leave after we drop to None, possibly after a new bar.focus) and must not end this one.
     bool barKeyboardEntered_ = false;
     os::RequestHandle configPromotion_, historyWrite_;
+    std::vector<std::pair<config::ConfigSnapshot::Wallpaper, ErrorCode>> rejectedWallpapers_;
     std::optional<Error> failure_;
     diagnostics::HealthReport graphics_;
     std::optional<EglVendorSelection> vendorSelection_;
@@ -758,6 +789,10 @@ void Shell::log(ModuleId module, ErrorCode code) {
 
 void Shell::stop(Error error) {
     if (!failure_) {
+        if (graphics_.state == HealthState::Recovering && graphics_.reason) {
+            graphicsRecoveryLog(*graphics_.reason, RecoveryResult::Failed, diagnostics::Level::Error);
+            graphics_.state = HealthState::Failed;
+        }
         failure_ = error;
     }
     loop_.stop();
@@ -820,8 +855,10 @@ Result<void> Shell::startIpc() {
     using ipc::Json;
     auto server = ipc::Server::start(loop_, paths_, {
         {"status", {ipc::MethodClass::Query, [this](const Json& params) -> Result<Json> {
-            if (!params.empty()) {
-                return fail(ErrorCode::IPC_004, "Status takes no parameters");
+            if (params == Json{{"refresh", true}}) {
+                desktopServices_.retryAudio();
+            } else if (!params.empty()) {
+                return fail(ErrorCode::IPC_004, "Status accepts only an explicit refresh");
             }
             return status();
         }}},
@@ -1053,6 +1090,7 @@ ipc::Json Shell::status() const {
         {"no_extensions", options_.noExtensions}, {"no_effects", options_.noEffects},
         {"revision", build::revision}, {"rss_bytes", residentBytes()},
         {"extension_providers", extensionProviders()},
+        {"extension_provider_health", extensionProviderHealth()},
         {"health", serviceHealth(niriStatus.get())},
         {"theme", {{"id", themes_.active().id}, {"revision", themes_.snapshot()->revision},
                    {"switches", themeSwitches_}, {"text_scale", style_.accessibility().textScale},
@@ -1157,8 +1195,26 @@ ipc::Json Shell::serviceHealth(const platform::CompositorStatus* compositor) con
         niri.reason = compositor->lastError;
         niri.cause = niri.reason ? core::HealthCause::Dependency :
             niri.state == Disabled ? optional : core::HealthCause::None;
-        niri.recoveryAttempt = compositor->consecutiveFailures;
-        if (compositor->retriesSuspended) niri.recovery = core::RecoveryOutcome::Deferred;
+        niri.recoveryAttempt = compositor->recoveryAttempt;
+        niri.recovery = compositor->recovery;
+    }
+    core::HealthReport wallpaperReport{.state = Ready, .reason = {}};
+    for (const auto& output : outputs_) {
+        const auto& report = output.background.health;
+        if (report.state == Ready) continue;
+        wallpaperReport = report;
+        if (report.recovery == core::RecoveryOutcome::Failed) break;
+    }
+    core::HealthReport extensionsReport{.state = options_.noExtensions ? Disabled : Ready, .reason = {}};
+    for (const auto& provider : launcher_.providers) {
+        if (provider.health.state == Degraded || provider.isolation.disabled()) {
+            extensionsReport = provider.health;
+            extensionsReport.state = Degraded;
+            if (provider.isolation.disabled()) break;
+        } else if (extensionsReport.state == Ready && provider.health.state == Ready &&
+                   provider.health.recovery == core::RecoveryOutcome::Succeeded) {
+            extensionsReport = provider.health;
+        }
     }
     const auto caps = display_->capabilities().snapshot().value;
     const core::HealthReport wayland{.state = caps && caps->compositor && caps->layerShell && caps->shm ?
@@ -1167,7 +1223,7 @@ ipc::Json Shell::serviceHealth(const platform::CompositorStatus* compositor) con
         {"bluetooth", healthJson(bluetooth)}, {"media", healthJson(media)}, {"notifications", healthJson(notifications)},
         {"tray", healthJson(disabled)}, {"audio", healthJson(audio)}, {"niri", healthJson(niri)},
         {"wayland", healthJson(wayland)}, {"graphics", graphicsHealth()}, {"config", healthJson(configHealth_)},
-        {"theme", healthJson(themeHealth_)}, {"supervisor", healthJson(supervision_.health())}};
+        {"theme", healthJson(themeHealth_)}, {"memory", healthJson(memoryHealth_)}, {"extensions", healthJson(extensionsReport)}, {"wallpaper", healthJson(wallpaperReport)}, {"supervisor", healthJson(supervision_.health())}};
 }
 
 void Shell::flushRecoveryHistory() {
@@ -1193,9 +1249,78 @@ void Shell::flushRecoveryHistory() {
 ipc::Json Shell::extensionProviders() const {
     // Policy state: providers are constructed lazily when the launcher first opens.
     const bool enabled = !options_.noExtensions;
-    return {{"applications", true}, {"calculator", enabled}, {"emoji", enabled},
-            {"windows", enabled && compositor_ != nullptr},
+    return {{"applications", !launcher_.providers[0].isolation.disabled()},
+            {"calculator", enabled && !launcher_.providers[1].isolation.disabled()},
+            {"emoji", enabled && !launcher_.providers[3].isolation.disabled()},
+            {"windows", enabled && compositor_ != nullptr && !launcher_.providers[2].isolation.disabled()},
             {"clipboard_history", enabled && config_.clipboard.enabled}};
+}
+
+namespace {
+constexpr std::array providerNames{"applications", "calculator", "windows", "emoji"};
+constexpr std::array providerDetails{recovery::Detail::Applications, recovery::Detail::Calculator,
+                                     recovery::Detail::Windows, recovery::Detail::Emoji};
+} // namespace
+
+ipc::Json Shell::extensionProviderHealth() const {
+    using core::LifecycleState;
+    ipc::Json result = ipc::Json::object();
+    for (std::size_t i = 0; i < launcher_.providers.size(); ++i) {
+        auto report = launcher_.providers[i].health;
+        if (i != 0 && (options_.noExtensions || (i == 2 && !compositor_))) {
+            report = {.state = LifecycleState::Disabled, .reason = {},
+                      .cause = core::HealthCause::OptionalUnavailable};
+        }
+        result[providerNames[i]] = healthJson(report);
+    }
+    const bool clipboard = !options_.noExtensions && config_.clipboard.enabled;
+    result["clipboard_history"] = healthJson(core::HealthReport{
+        .state = clipboard ? LifecycleState::Ready : LifecycleState::Disabled, .reason = {},
+        .cause = clipboard ? core::HealthCause::None : core::HealthCause::OptionalUnavailable});
+    return result;
+}
+
+void Shell::launcherProviderResult(std::size_t index, core::RecoveryOutcome result,
+                                   std::optional<ErrorCode> code) {
+    using core::HealthCause;
+    using core::LifecycleState;
+    using core::RecoveryOutcome;
+    auto& provider = launcher_.providers[index];
+    if (!std::exchange(provider.pending, false)) return;
+    if (result == RecoveryOutcome::Succeeded) {
+        if (provider.health.state != LifecycleState::Ready) {
+            if (provider.health.reason) {
+                supervision_.recordRuntime(*provider.health.reason, recovery::Strategy::ProviderIsolation,
+                    provider.health.recoveryAttempt, result, providerDetails[index]);
+            }
+            provider.health = {.state = LifecycleState::Ready, .reason = {},
+                .recoveryAttempt = provider.health.recoveryAttempt, .recovery = result};
+        }
+        return;
+    }
+    if (result == RecoveryOutcome::Deferred) {
+        provider.health.state = LifecycleState::Unavailable;
+        provider.health.cause = HealthCause::Dependency;
+        return;
+    }
+    if (code == ErrorCode::CORE_003) {
+        optionalMemoryRefused();
+        return;
+    }
+    const auto attempt = provider.isolation.fail(core::monoNow());
+    provider.health = {.state = LifecycleState::Degraded, .reason = code.value_or(ErrorCode::EXT_001),
+        .operation = core::LifecycleOperation::Run, .recoveryAttempt = attempt,
+        .recovery = result, .cause = HealthCause::Failure};
+    supervision_.recordRuntime(*provider.health.reason, recovery::Strategy::ProviderIsolation, attempt,
+        result, providerDetails[index]);
+    if (provider.isolation.disabled()) {
+        provider.health.state = LifecycleState::Disabled;
+        provider.health.reason = ErrorCode::EXT_001;
+        provider.health.recovery = RecoveryOutcome::Succeeded;
+        log(ModuleId::Extensions, ErrorCode::EXT_001);
+        supervision_.recordRuntime(ErrorCode::EXT_001, recovery::Strategy::ProviderIsolation, attempt,
+            RecoveryOutcome::Succeeded, providerDetails[index]);
+    }
 }
 
 ipc::Json Shell::memoryAttribution() const {
@@ -1257,6 +1382,18 @@ Result<void> Shell::run() {
     core::PolicySettings settings{graphics, core::EnergyMode::Balanced};
     if (config_.energy == config::Energy::Eco) settings.energy = core::EnergyMode::Eco;
     if (config_.energy == config::Energy::Performance) settings.energy = core::EnergyMode::Performance;
+    auto memoryWatch = surfacePolicy_.current().subscribe([this](const auto&) { schedule(); });
+    if (memoryWatch) memoryPolicyWatch_ = std::move(*memoryWatch);
+    else log(ModuleId::Core, memoryWatch.error().code);
+#ifdef JGT_FAULT_INJECTION
+    const auto* memoryFault = std::getenv("JGT_FAULT");
+    if (!memoryFault || std::string_view(memoryFault) != "runtime-memory-pressure")
+#endif
+    {
+        auto monitor = os::MemoryPressureMonitor::start(loop_, surfacePolicy_);
+        if (monitor) memoryPressureMonitor_ = std::move(*monitor);
+        else log(ModuleId::Core, monitor.error().code);
+    }
     if (auto services = desktopServices_.initialize(settings); !services) {
         log(ModuleId::Desktop, services.error().code);
     }
@@ -1269,6 +1406,10 @@ Result<void> Shell::run() {
         niri::NiriOptions options;
         options.socketPath = socket;
         options.report = [this](ErrorCode code) { log(ModuleId::Niri, code); };
+        options.recovery = [this](ErrorCode code, unsigned attempt, core::RecoveryOutcome outcome) {
+            if (code == ErrorCode::RECOVERY_001) log(ModuleId::Niri, code);
+            supervision_.recordRuntime(code, recovery::Strategy::NiriResync, attempt, outcome);
+        };
         auto adapter = niri::makeNiriAdapter(loop_, std::move(options));
         if (adapter) {
             compositor_ = std::move(*adapter);
@@ -1321,7 +1462,17 @@ Result<void> Shell::run() {
 
 void Shell::shutdown() {
     supervision_.onHistory({});
+    if (graphics_.state == HealthState::Recovering && graphics_.reason) {
+        supervision_.recordRuntime(*graphics_.reason, recovery::Strategy::GraphicsRecreation,
+            graphics_.recoveryAttempt, core::RecoveryOutcome::Deferred);
+        graphics_.state = HealthState::Failed;
+    }
     historyWrite_.cancel();
+    memoryPressureMonitor_.reset();
+    memoryPolicyWatch_.cancel();
+#ifdef JGT_FAULT_INJECTION
+    memoryFaultTimer_.cancel();
+#endif
     ipc_.reset();
     cancelLauncherQuery();
     launcher_.selection.cancel();
@@ -1406,6 +1557,15 @@ Result<void> Shell::createBackground(Output& output) {
         return std::unexpected(background.error());
     }
     output.background.surface = std::move(*background);
+    const auto rejected = std::ranges::find(rejectedWallpapers_, output.layout.wallpaper,
+        &decltype(rejectedWallpapers_)::value_type::first);
+    if (rejected != rejectedWallpapers_.end()) {
+        output.background.rejected = true;
+        output.background.fallbackPending = true;
+        output.background.health = {.state = core::LifecycleState::Recovering, .reason = rejected->second,
+            .operation = core::LifecycleOperation::Run, .recoveryAttempt = 1,
+            .recovery = core::RecoveryOutcome::Deferred, .cause = core::HealthCause::Failure};
+    }
     return observe(*output.background.surface, output.background.changes);
 }
 
@@ -1444,7 +1604,7 @@ Result<void> Shell::buildBarScene(Output& output) {
     }
     (*barNode)->setTime(WallClock::now());
     output.bar.scene = std::make_unique<SceneRoot>(std::move(*barNode));
-    style_.apply(*output.bar.scene, liveAccessibility_.reducedMotion);
+    style_.apply(*output.bar.scene, reducedMotion());
     return {};
 }
 
@@ -1479,7 +1639,7 @@ Result<void> Shell::createDockView(Output& output) {
     auto sink = [this, &output](desktop::Intent message) { intent(output, std::move(message)); };
     output.dock.scene = std::make_unique<SceneRoot>(
         std::make_unique<desktop::Dock>(shaper_, style_, sink, vertical));
-    style_.apply(*output.dock.scene, liveAccessibility_.reducedMotion);
+    style_.apply(*output.dock.scene, reducedMotion());
     static_cast<desktop::Dock&>(output.dock.scene->node()).update(
         output.dockModel.update(output.layout.dock.showRunning ? snapshot_.get() : nullptr,
                                 output.layout.dock.pinnedApps));
@@ -1879,7 +2039,7 @@ void Shell::togglePopup(Output& output) {
     }, desktop::localDate(WallClock::now()));
     output.popup.surface = std::move(*popup);
     output.popup.scene = std::make_unique<SceneRoot>(std::move(node));
-    style_.apply(*output.popup.scene, liveAccessibility_.reducedMotion);
+    style_.apply(*output.popup.scene, reducedMotion());
     output.popup.scene->focus(output.popup.scene->node().id());
     if (auto watched = observe(*output.popup.surface, output.popup.changes); !watched) {
         log(ModuleId::Wayland, watched.error().code);
@@ -1945,7 +2105,7 @@ Result<bool> Shell::toggleControlCenter(Output* output) {
         desktopServices_.dispatch(action);
     });
     view.scene = std::make_unique<SceneRoot>(std::move(node));
-    style_.apply(*view.scene, liveAccessibility_.reducedMotion);
+    style_.apply(*view.scene, reducedMotion());
     if (auto observed = observe(*view.surface, view.changes); !observed) return std::unexpected(observed.error());
     leaveBarKeyboard();
     output->controlCenter = std::move(view);
@@ -1999,7 +2159,7 @@ void Shell::showVolumeOsd(Output& output, const desktop::SinkLevel& level) {
         View view;
         view.surface = std::move(*created);
         view.scene = std::make_unique<SceneRoot>(std::make_unique<desktop::VolumeOsd>(shaper_, style_));
-        style_.apply(*view.scene, liveAccessibility_.reducedMotion);
+        style_.apply(*view.scene, reducedMotion());
         if (auto observed = observe(*view.surface, view.changes); !observed) {
             return log(ModuleId::Desktop, observed.error().code);
         }
@@ -2118,7 +2278,7 @@ Result<void> Shell::ensureRenderer(View& view) {
         createAtlas();
         if (auto workers = ensureWorkers(); workers) {
             textures_ = std::make_unique<TextureCache>(*renderer_, *workers_, *decodeLedger_,
-                TextureCache::profileBudget(workerProfile()), [this] { schedule(); });
+                TextureCache::profileBudget(workerProfile()) / (memoryReduced_ ? 2 : 1), [this] { schedule(); });
         } else {
             log(ModuleId::Desktop, workers.error().code);
         }
@@ -2136,11 +2296,21 @@ Result<void> Shell::ensureRenderer(View& view) {
 void Shell::createAtlas() {
     const auto profile = lite_ ? AtlasProfile::Lite :
         config_.profile == config::Profile::Ultra ? AtlasProfile::Ultra : AtlasProfile::Balanced;
-    atlas_ = std::make_unique<GlyphAtlas>(*renderer_, profile);
+    auto budget = atlasBudget(profile);
+    if (memoryReduced_) {
+        budget.coverage /= 2;
+        budget.color /= 2;
+    }
+    atlas_ = std::make_unique<GlyphAtlas>(*renderer_, budget);
 }
 
 void Shell::graphicsRecoveryLog(ErrorCode code, RecoveryResult result, diagnostics::Level level) {
     graphics_.recoveryResult = result;
+    if (result != RecoveryResult::NotAttempted) {
+        using core::RecoveryOutcome;
+        supervision_.recordRuntime(code, recovery::Strategy::GraphicsRecreation, graphics_.recoveryAttempt,
+            result == RecoveryResult::Succeeded ? RecoveryOutcome::Succeeded : RecoveryOutcome::Failed);
+    }
     logger_.write({.level = level, .module = ModuleId::Graphics, .code = code,
         .operation = diagnostics::Operation::Recover, .fields = {},
         .recoveryAttempt = graphics_.recoveryAttempt, .recoveryResult = result});
@@ -2185,7 +2355,9 @@ void Shell::handleRenderFailure(View& failed, Error error) {
         return;
     }
 
+    const bool exhausted = graphics_.recoveryResult == RecoveryResult::Succeeded;
     graphics_.reason = error.code;
+    graphics_.cause = core::HealthCause::Failure;
     configHealthyTimer_.cancel();
     if (renderer_ && graphics_.recoveryAttempt == 0) {
         graphics_.state = HealthState::Recovering;
@@ -2205,7 +2377,14 @@ void Shell::handleRenderFailure(View& failed, Error error) {
         }
     }
     graphics_.state = HealthState::Failed;
-    graphicsRecoveryLog(error.code, RecoveryResult::Failed, diagnostics::Level::Error);
+    if (exhausted || graphics_.recoveryAttempt == 0) {
+        log(ModuleId::Graphics, ErrorCode::RECOVERY_001);
+        log(ModuleId::Graphics, error.code);
+        supervision_.recordRuntime(ErrorCode::RECOVERY_001, recovery::Strategy::GraphicsRecreation,
+            graphics_.recoveryAttempt, core::RecoveryOutcome::Deferred);
+    } else {
+        graphicsRecoveryLog(error.code, RecoveryResult::Failed, diagnostics::Level::Error);
+    }
     stop(error);
 }
 
@@ -2218,6 +2397,7 @@ void Shell::graphicsPresented() {
     const bool software = renderer_->info().software &&
         config_.graphics.softwareRendering == config::SoftwareRendering::Notify;
     graphics_.state = software ? HealthState::Degraded : HealthState::Ready;
+    graphics_.cause = software ? core::HealthCause::OptionalUnavailable : core::HealthCause::None;
     if (software) {
         graphics_.reason = ErrorCode::GPU_005;
     } else if (graphics_.recoveryAttempt == 0) {
@@ -2350,6 +2530,14 @@ Result<void> Shell::ensureWorkers() {
     return {};
 }
 
+void Shell::wallpaperOutcome(Background& background, core::RecoveryOutcome result) {
+    background.fallbackPending = false;
+    background.health.state = core::LifecycleState::Degraded;
+    background.health.recovery = result;
+    supervision_.recordRuntime(*background.health.reason, recovery::Strategy::WallpaperFallback,
+        background.health.recoveryAttempt, result, recovery::Detail::SolidColor);
+}
+
 void Shell::requestImage(Output& output, std::uint64_t generation, WallpaperGeometry geometry, Color color) {
     auto& background = output.background;
     auto& gallery = output.wallpaperGallery;
@@ -2378,27 +2566,42 @@ void Shell::requestImage(Output& output, std::uint64_t generation, WallpaperGeom
                 return decodeWallpaper(std::move(*source), size, backgroundColor, ledger, token);
             }
             return decodeWallpaper(std::filesystem::path(*path), size, backgroundColor, ledger, token);
-        }, [this, &output, geometry](Result<ReservedImage> pixels) {
+        }, [this, &output, geometry, candidate](Result<ReservedImage> pixels) {
             auto& target = output.background;
             target.decode.cancel();
             noteMemoryBurst();
             const auto& state = target.surface->current();
             schedule();
-            if (state.closed || WallpaperGeometry(state) != geometry) {
+            if (state.closed) return;
+            if (WallpaperGeometry(state) != geometry) {
                 target.requestedGeometry.reset();
-                return;
+                if (pixels) return;
             }
             if (pixels) {
                 target.image = std::move(*pixels);
-            } else {
-                if (output.wallpaperGallery.pending) {
-                    output.wallpaperGallery.pending.reset();
-                    output.wallpaperGallery.failed = true;
-                    // Reuse the current backdrop if its geometry still matches.
-                    target.requestedGeometry.reset();
-                }
-                log(ModuleId::Desktop, pixels.error().code);
+                return;
             }
+            const auto code = pixels.error().code;
+            auto& currentGallery = output.wallpaperGallery;
+            if (currentGallery.pending) {
+                currentGallery.pending.reset();
+                currentGallery.failed = true;
+                target.requestedGeometry.reset();
+            }
+            if (code == ErrorCode::IMG_001 || code == ErrorCode::IMG_002) {
+                target.rejected = true;
+                if (candidate) currentGallery.rejected.insert(*candidate);
+                else if (std::ranges::find(rejectedWallpapers_, output.layout.wallpaper,
+                    &decltype(rejectedWallpapers_)::value_type::first) == rejectedWallpapers_.end()) {
+                    rejectedWallpapers_.emplace_back(output.layout.wallpaper, code);
+                }
+                target.fallbackPending = true;
+                target.health = {.state = core::LifecycleState::Recovering, .reason = code,
+                    .operation = core::LifecycleOperation::Run, .recoveryAttempt = 1,
+                    .recovery = core::RecoveryOutcome::Deferred, .cause = core::HealthCause::Failure};
+            }
+            if (code == ErrorCode::RES_002 || code == ErrorCode::CORE_003) optionalMemoryRefused();
+            log(ModuleId::Desktop, code);
         });
     if (request) {
         background.decode = std::move(*request);
@@ -2431,12 +2634,12 @@ Result<void> Shell::wallpaper(Output& output) {
     auto& surface = *background.surface;
     const auto& state = surface.current();
     auto& gallery = output.wallpaperGallery;
-    if (state.closed || (!gallery.pending && background.settledGeneration == state.generation &&
+    if (state.closed || (!background.fallbackPending && !gallery.pending && background.settledGeneration == state.generation &&
                          (background.buffer || background.budgetBlocked))) {
         return {};
     }
     const WallpaperGeometry geometry(state);
-    if (!gallery.pending && background.buffer && background.committedGeometry == geometry) {
+    if (!background.fallbackPending && !gallery.pending && background.buffer && background.committedGeometry == geometry) {
         if (auto committed = surface.commitRetainedShm(state.generation); !committed) {
             return committed;
         }
@@ -2468,7 +2671,7 @@ Result<void> Shell::wallpaper(Output& output) {
 
     const auto& settings = output.layout.wallpaper;
     const auto color = desktop::parseColor(settings.color).value_or(style_.color("background"));
-    if ((settings.path || gallery.selected || gallery.pending) && !options_.safeMode) {
+    if ((gallery.pending || (!background.rejected && (settings.path || gallery.selected))) && !options_.safeMode) {
         if (background.requestedGeometry != geometry) {
             background.decode.cancel();
             background.image.reset();
@@ -2492,6 +2695,7 @@ Result<void> Shell::wallpaper(Output& output) {
     const auto solidSize = caps && caps->viewporter ? wayland::Size{1, 1} : state.pixels;
     auto buffer = display_->createShm(background.image ? state.pixels : solidSize, &*decodeLedger_);
     if (!buffer && buffer.error().code == ErrorCode::RES_002 && background.image) {
+        optionalMemoryRefused();
         if (gallery.pending) {
             gallery.pending.reset();
             gallery.failed = true;
@@ -2506,7 +2710,9 @@ Result<void> Shell::wallpaper(Output& output) {
         buffer = display_->createShm(solidSize, &*decodeLedger_);
     }
     if (!buffer) {
+        if (background.fallbackPending) wallpaperOutcome(background, core::RecoveryOutcome::Failed);
         if (buffer.error().code == ErrorCode::RES_002) {
+            optionalMemoryRefused();
             log(ModuleId::Desktop, buffer.error().code);
             // Keep the previous backdrop if even the solid fill exceeds the budget.
             background.budgetBlocked = !background.buffer;
@@ -2520,11 +2726,18 @@ Result<void> Shell::wallpaper(Output& output) {
     if (!background.image) {
         std::ranges::fill(std::span(reinterpret_cast<std::uint32_t*>(pixels.data()), pixels.size() / 4), argb(color));
     } else {
+        if (pixels.size() != background.image->image.pixels.size()) std::abort();
         std::memcpy(pixels.data(), background.image->image.pixels.data(), pixels.size());
     }
     (*buffer)->onRelease([this]() noexcept { ++stats_.wallpaperBufferReleased; });
     if (auto committed = surface.commitShm(**buffer, state.generation); !committed) {
+        if (background.fallbackPending) wallpaperOutcome(background, core::RecoveryOutcome::Failed);
         return committed;
+    }
+    if (background.fallbackPending) wallpaperOutcome(background, core::RecoveryOutcome::Succeeded);
+    if (background.image) {
+        background.rejected = false;
+        background.health = {.state = core::LifecycleState::Ready, .reason = {}};
     }
     if (gallery.pending && background.image) {
         gallery.selected = std::exchange(gallery.pending, {});
@@ -2543,6 +2756,63 @@ Result<void> Shell::wallpaper(Output& output) {
     }
     ++stats_.framesRendered;
     return {};
+}
+
+void Shell::optionalMemoryRefused() {
+    if (!memoryReduced_ && !memoryWarning_) {
+        memoryHealth_ = {.state = core::LifecycleState::Degraded, .reason = ErrorCode::MEM_003,
+            .operation = core::LifecycleOperation::Run, .recoveryAttempt = 1,
+            .recovery = core::RecoveryOutcome::Deferred, .cause = core::HealthCause::Failure};
+    }
+    const auto now = core::monoNow();
+    if (now < nextMemoryRefusal_) return;
+    nextMemoryRefusal_ = core::deadlineAfter(seconds(30), now);
+    log(ModuleId::Core, ErrorCode::MEM_003);
+    supervision_.recordRuntime(ErrorCode::MEM_003, recovery::Strategy::MemoryShedding, 1,
+        core::RecoveryOutcome::Deferred);
+}
+
+void Shell::applyMemoryPolicy() {
+    using core::HealthCause;
+    using core::LifecycleState;
+    using core::RecoveryOutcome;
+    const auto& policy = surfacePolicy_.effective();
+    if (std::exchange(memoryWarning_, policy.memoryWarning) != policy.memoryWarning) {
+        if (memoryWarning_) {
+            log(ModuleId::Core, ErrorCode::MEM_001);
+            // System memory pressure is an external condition, not a shell failure.
+            memoryHealth_ = {.state = LifecycleState::Degraded, .reason = ErrorCode::MEM_001,
+                .operation = core::LifecycleOperation::Run, .cause = HealthCause::Dependency};
+        } else if (!memoryReduced_) {
+            memoryHealth_ = {.state = LifecycleState::Ready, .reason = {}};
+        }
+    }
+    const bool reduce = policy.pressure == core::MemoryPressure::Reduce;
+    if (std::exchange(memoryReduced_, reduce) == reduce) return;
+
+    RecoveryOutcome result = RecoveryOutcome::Succeeded;
+    try {
+        for (auto& output : outputs_) {
+            if (output.gallery.surface) requestThumbnails(output);
+        }
+        if (textures_) textures_->setBudget(TextureCache::profileBudget(workerProfile()) / (reduce ? 2 : 1));
+        if (atlas_) createAtlas();
+        restyle(false);
+        if (launcher_.mode == desktop::LauncherMode::Clipboard) queryLauncher();
+    } catch (const std::bad_alloc&) {
+        optionalMemoryRefused();
+        result = RecoveryOutcome::Failed;
+    }
+    const bool failed = result == RecoveryOutcome::Failed;
+    const bool degraded = reduce || failed;
+    // Restored health keeps the recovery outcome but no longer reports the shedding code.
+    memoryHealth_ = {.state = degraded ? LifecycleState::Degraded : LifecycleState::Ready,
+        .reason = degraded ? std::optional(ErrorCode::MEM_002) : std::nullopt,
+        .operation = core::LifecycleOperation::Run, .recoveryAttempt = 1, .recovery = result,
+        .cause = failed ? HealthCause::Failure : reduce ? HealthCause::Dependency : HealthCause::None};
+    if (reduce) log(ModuleId::Core, ErrorCode::MEM_002);
+    supervision_.recordRuntime(ErrorCode::MEM_002, recovery::Strategy::MemoryShedding, 1, result,
+        reduce ? recovery::Detail::None : recovery::Detail::Restored);
 }
 
 void Shell::noteMemoryBurst() {
@@ -2610,6 +2880,18 @@ void Shell::ready() {
         }
     }
     supervision_.ready();
+#ifdef JGT_FAULT_INJECTION
+    if (const auto* fault = std::getenv("JGT_FAULT"); fault && std::string_view(fault) == "runtime-memory-pressure") {
+        auto timer = loop_.after(seconds(1), [this] {
+            (void)surfacePolicy_.sampleMemAvailable(9, 100);
+            auto restore = loop_.after(seconds(3), [this] {
+                (void)surfacePolicy_.sampleMemAvailable(16, 100);
+            });
+            if (restore) memoryFaultTimer_ = std::move(*restore);
+        });
+        if (timer) memoryFaultTimer_ = std::move(*timer);
+    }
+#endif
 }
 
 bool Shell::configHealthy() const {
@@ -2669,6 +2951,7 @@ void Shell::scheduleConfigPromotion() {
 }
 
 void Shell::pump() {
+    applyMemoryPolicy();
     logger_.drainRealtime();
     if (textures_ && !textureTick_ && textures_->hasPendingUploads()) {
         textures_->uploadFrame(mib);

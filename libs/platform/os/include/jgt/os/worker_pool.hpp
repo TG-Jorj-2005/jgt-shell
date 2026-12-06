@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 
 #include <jgt/os/event_loop.hpp>
@@ -93,6 +94,7 @@ public:
                     if (error) {
                         complete(std::unexpected(*error));
                     } else {
+                        if (!result->has_value()) std::abort();
                         complete(std::move(**result));
                     }
                 }, lane);

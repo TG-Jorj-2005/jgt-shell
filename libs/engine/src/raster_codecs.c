@@ -90,7 +90,7 @@ static enum jgt_decode_result read_png_rows(png_structp png, png_infop info, con
     }
     unsigned char* output = job->allocate(job->context);
     if (!output) {
-        return JGT_DECODE_LIMIT;
+        return JGT_DECODE_MEMORY;
     }
 
     // Only copy pixels supplied by this Adam7 pass. Each output pixel is written once.
@@ -124,12 +124,12 @@ static enum jgt_decode_result read_png_rows(png_structp png, png_infop info, con
 enum jgt_decode_result jgt_decode_png(const struct jgt_decode* job) {
     png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, png_failure, ignore_png_warning);
     if (!png) {
-        return JGT_DECODE_LIMIT;
+        return JGT_DECODE_MEMORY;
     }
     png_infop info = png_create_info_struct(png);
     if (!info) {
         png_destroy_read_struct(&png, NULL, NULL);
-        return JGT_DECODE_LIMIT;
+        return JGT_DECODE_MEMORY;
     }
     enum jgt_decode_result result = JGT_DECODE_INVALID;
     if (setjmp(png_jmpbuf(png)) == 0) {
@@ -184,7 +184,7 @@ static enum jgt_decode_result read_jpeg_rows(j_decompress_ptr jpeg, const struct
     }
     unsigned char* output = job->allocate(job->context);
     if (!output) {
-        return JGT_DECODE_LIMIT;
+        return JGT_DECODE_MEMORY;
     }
     unsigned char row[JGT_IMAGE_SIDE_LIMIT * 4];
     JSAMPROW rows[] = {row};
@@ -218,7 +218,7 @@ static enum jgt_decode_result read_jpeg_rows(j_decompress_ptr jpeg, const struct
 enum jgt_decode_result jgt_decode_jpeg(const struct jgt_decode* job) {
     struct jpeg_decompress_struct* jpeg = calloc(1, sizeof(*jpeg));
     if (!jpeg) {
-        return JGT_DECODE_LIMIT;
+        return JGT_DECODE_MEMORY;
     }
     struct jpeg_failure failure;
     jpeg->err = jpeg_std_error(&failure.base);

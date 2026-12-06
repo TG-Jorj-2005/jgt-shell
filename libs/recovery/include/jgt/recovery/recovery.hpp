@@ -73,8 +73,9 @@ void advanceStartup(StartupState&, core::MonoDuration sinceReady, core::MonoDura
 void finishStartup(StartupState&, bool clean, int status, std::string now);
 
 enum class Strategy { CountStartupFailure, SelectRecovery, EnterSafeMode, RefuseStartup,
-                      RecordCrash, Watchdog };
-enum class Detail { None, FatalSignal, ConfigAndThemeBackup, ConfigBackup, ThemeBackup, BuiltinDefaults };
+                      RecordCrash, Watchdog, AudioReconnect, NiriResync, WallpaperFallback,
+                      MemoryShedding, ProviderIsolation, GraphicsRecreation };
+enum class Detail { None, FatalSignal, ConfigAndThemeBackup, ConfigBackup, ThemeBackup, BuiltinDefaults, SolidColor, Applications, Calculator, Windows, Emoji, Restored };
 
 class RecoveryHistory {
 public:

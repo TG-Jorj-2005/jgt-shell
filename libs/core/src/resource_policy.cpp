@@ -84,6 +84,7 @@ Result<void> ResourcePolicy::setPressure(MemoryPressure pressure) {
         return {};
     }
     effective_.pressure = pressure;
+    effective_.memoryWarning = pressure == MemoryPressure::Reduce;
     effective_.limits = limitsFor(effective_.graphics, pressure);
     effective_.pressureReason = pressure == MemoryPressure::Reduce
         ? std::optional(ErrorCode::RES_001) : std::nullopt;
@@ -131,9 +132,14 @@ Result<void> ResourcePolicy::sampleMemAvailable(std::uint64_t available, std::ui
         return setPressure(MemoryPressure::Reduce);
     }
     if (available > floorFifteenPercent) {
-        return setPressure(MemoryPressure::Normal);
+        if (effective_.pressure == MemoryPressure::Reduce) return setPressure(MemoryPressure::Normal);
+        if (!effective_.memoryWarning) return {};
+        effective_.memoryWarning = false;
+        return current_.publish(effective_);
     }
-    return {};
+    if (effective_.memoryWarning) return {};
+    effective_.memoryWarning = true;
+    return current_.publish(effective_);
 }
 
 } // namespace jgt::core

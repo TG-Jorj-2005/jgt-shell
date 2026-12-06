@@ -95,3 +95,19 @@ TEST_CASE("Resource policy sheds in order and applies strict MemAvailable thresh
         CHECK(changes[order.size() + index] == std::pair{order[index], MemoryPressure::Normal});
     }
 }
+
+TEST_CASE("Memory warning and critical shedding restore above the hysteresis boundary", "[unit]") {
+    ResourcePolicy policy;
+    REQUIRE(policy.sampleMemAvailable(14, 100));
+    CHECK(policy.effective().memoryWarning);
+    CHECK(policy.effective().pressure == MemoryPressure::Normal);
+    REQUIRE(policy.sampleMemAvailable(9, 100));
+    CHECK(policy.effective().pressure == MemoryPressure::Reduce);
+    CHECK_FALSE(policy.effective().limits.wallpaperTransitions);
+    REQUIRE(policy.sampleMemAvailable(15, 100));
+    CHECK(policy.effective().pressure == MemoryPressure::Reduce);
+    REQUIRE(policy.sampleMemAvailable(16, 100));
+    CHECK(policy.effective().pressure == MemoryPressure::Normal);
+    CHECK(policy.effective().limits.wallpaperTransitions);
+    CHECK_FALSE(policy.effective().memoryWarning);
+}

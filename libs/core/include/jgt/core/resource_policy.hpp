@@ -46,6 +46,7 @@ struct EffectivePolicy {
     MemoryPressure pressure;
     ResourceLimits limits;
     std::optional<ErrorCode> pressureReason;
+    bool memoryWarning = false;
 };
 
 // All updates and consumers run on one thread. Consumers must not reenter updates.

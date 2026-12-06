@@ -3,12 +3,16 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <cstdlib>
 #include <map>
-#include <random>
+#ifdef JGT_FAULT_INJECTION
+#include <charconv>
+#endif
 
 #include <sys/wait.h>
 
 #include <jgt/os/process.hpp>
+#include <jgt/recovery/budget.hpp>
 
 #include "pw_protocol.hpp"
 
@@ -17,6 +21,25 @@ namespace {
 
 using namespace std::chrono_literals;
 using os::Process;
+using core::RecoveryOutcome;
+using recovery::RecoveryState;
+
+recovery::BudgetLimits reconnectLimits() noexcept {
+    recovery::BudgetLimits limits{6, 5min, 1s, 16s, 1min};
+#ifdef JGT_FAULT_INJECTION
+    constexpr std::string_view prefix = "audio-backoff-ms=";
+    if (const auto* fault = std::getenv("JGT_FAULT"); fault && std::string_view(fault).starts_with(prefix)) {
+        const auto value = std::string_view(fault).substr(prefix.size());
+        unsigned delay = 0;
+        const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), delay);
+        if (error == std::errc{} && end == value.data() + value.size() && delay > 0 && delay <= 1000) {
+            limits.initialBackoff = std::chrono::milliseconds(delay);
+            limits.maxBackoff = limits.initialBackoff * 16;
+        }
+    }
+#endif
+    return limits;
+}
 
 auto connectionError(std::string_view message) {
     return fail(ErrorCode::AUDIO_001, message);
@@ -71,19 +94,16 @@ struct Session : std::enable_shared_from_this<Session> {
     };
 
     Session(core::EventLoop& eventLoop, const PwCliOptions& settings,
-            AudioBackend::StateUpdate update, AudioBackend::Fault report)
+            AudioBackend::StateUpdate update, AudioBackend::Fault report, recovery::RecoveryBudget& budget)
         : loop(eventLoop), options(settings), publish(std::move(update)), fault(std::move(report)),
-          jitter(static_cast<std::minstd_rand::result_type>(
-              core::monoNow().time_since_epoch().count())) {}
+          recoveryBudget(budget) {}
 
     core::EventLoop& loop;
     PwCliOptions options;
     AudioBackend::StateUpdate publish;
     AudioBackend::Fault fault;
-    std::minstd_rand jitter;
+    recovery::RecoveryBudget& recoveryBudget;
     bool running = true;
-    unsigned retryCount = 0;
-    std::optional<core::MonoTime> retryUntil;
     core::TimerHandle retry;
     std::unique_ptr<Process> monitor;
     core::TimerHandle documentTimer;
@@ -98,6 +118,10 @@ struct Session : std::enable_shared_from_this<Session> {
     void stop() noexcept {
         running = false;
         retry.cancel();
+        if (recoveryBudget.state() == RecoveryState::Attempting) {
+            reportRecovery(ErrorCode::AUDIO_001, recoveryBudget.attempts(), RecoveryOutcome::Deferred);
+            recoveryBudget.finish(false);
+        }
         documentTimer.cancel();
         monitor.reset();
         actions.clear();
@@ -193,8 +217,10 @@ struct Session : std::enable_shared_from_this<Session> {
             if (snapshot == last) {
                 return;
             }
-            retryCount = 0;
-            retryUntil.reset();
+            if (recoveryBudget.state() == RecoveryState::Attempting) {
+                reportRecovery(ErrorCode::AUDIO_001, recoveryBudget.attempts(), RecoveryOutcome::Succeeded);
+                recoveryBudget.finish(true);
+            }
             last = snapshot;
             reportState(std::move(snapshot));
         } catch (const std::bad_alloc&) {
@@ -218,30 +244,68 @@ struct Session : std::enable_shared_from_this<Session> {
         }
     }
 
+    void reportRecovery(ErrorCode code, unsigned attempt, RecoveryOutcome outcome) noexcept {
+        try {
+            if (options.recovery) options.recovery(code, attempt, outcome);
+        } catch (const std::bad_alloc&) {
+        }
+    }
+
+    void exhausted() noexcept {
+        recoveryBudget.exhaust(core::monoNow());
+        const auto attempt = recoveryBudget.attempts();
+        reportRecovery(ErrorCode::RECOVERY_001, attempt, RecoveryOutcome::Failed);
+        reportRecovery(ErrorCode::AUDIO_004, attempt, RecoveryOutcome::Failed);
+        reportFault(ErrorCode::AUDIO_004, attempt);
+    }
+
     void scheduleRetry() noexcept {
         const auto now = core::monoNow();
-        if (!retryUntil) {
-            retryUntil = now + 10min;
-        }
-        const auto base = std::min(500ms * (1U << std::min(retryCount, 6U)), 30000ms);
-        std::uniform_int_distribution<int> offset(-static_cast<int>(base.count()) / 5,
-                                                  static_cast<int>(base.count()) / 5);
-        const auto delay = std::clamp(base + std::chrono::milliseconds(offset(jitter)), 500ms, 30000ms);
-        if (now + delay >= *retryUntil) {
+        const auto when = recoveryBudget.schedule(now);
+        if (!when) {
+            exhausted();
             return;
         }
         try {
-            auto timer = loop.at(now + delay, [weak = weak_from_this()] {
-                if (auto self = weak.lock(); self && self->running && self->retryUntil &&
-                    core::monoNow() < *self->retryUntil) {
-                    ++self->retryCount;
-                    self->connect();
+            auto timer = loop.at(*when, [weak = weak_from_this()] {
+                if (auto self = weak.lock(); self && self->running) {
+                    if (self->recoveryBudget.begin(core::monoNow())) {
+                        self->connect();
+                    } else {
+                        self->exhausted();
+                    }
                 }
             });
             if (timer) {
                 retry = std::move(*timer);
+                const auto attempt = recoveryBudget.attempts() + 1;
+                reportRecovery(ErrorCode::AUDIO_003, attempt, RecoveryOutcome::Deferred);
+                return;
             }
         } catch (const std::bad_alloc&) {
+        }
+        exhausted();
+    }
+
+    void start() noexcept {
+        switch (recoveryBudget.state()) {
+        case RecoveryState::Exhausted:
+            reportFault(ErrorCode::AUDIO_004, recoveryBudget.attempts());
+            break;
+        case RecoveryState::Waiting:
+            scheduleRetry();
+            break;
+        case RecoveryState::Idle:
+            if (recoveryBudget.attempts() > 0) {
+                scheduleRetry();
+                break;
+            }
+            [[fallthrough]];
+        case RecoveryState::Succeeded:
+            connect();
+            break;
+        case RecoveryState::Attempting:
+            std::abort();
         }
     }
 
@@ -264,8 +328,15 @@ struct Session : std::enable_shared_from_this<Session> {
         if (!running) {
             return;
         }
+        const auto attempt = recoveryBudget.attempts();
+        if (recoveryBudget.state() == RecoveryState::Attempting) {
+            reportRecovery(ErrorCode::AUDIO_001, attempt, RecoveryOutcome::Failed);
+            recoveryBudget.finish(false);
+        } else {
+            reportRecovery(ErrorCode::AUDIO_001, 0, RecoveryOutcome::Failed);
+        }
+        reportFault(ErrorCode::AUDIO_001, attempt);
         scheduleRetry();
-        reportFault(ErrorCode::AUDIO_001, retryCount);
         for (auto& [id, action] : cancelled) {
             action.timer.cancel();
             action.process.reset();
@@ -421,9 +492,9 @@ public:
             return connectionError("PipeWire backend already started or missing observer");
         }
         try {
-            auto session = std::make_shared<Session>(loop_, options_, std::move(update), std::move(fault));
+            auto session = std::make_shared<Session>(loop_, options_, std::move(update), std::move(fault), budget_);
             session_ = session;
-            session->connect();
+            session->start();
             return {};
         } catch (const std::bad_alloc&) {
             return connectionError("Could not allocate PipeWire session");
@@ -433,6 +504,20 @@ public:
     void stop() noexcept override {
         if (auto session = std::exchange(session_, {})) {
             session->stop();
+        }
+    }
+
+    void retryConnection() noexcept override {
+        const auto session = session_;
+        if (!session || manualRetryUsed_ || budget_.state() != RecoveryState::Exhausted) return;
+        const auto now = core::monoNow();
+        if (budget_.rearm(now)) {
+            manualRetryUsed_ = true;
+            session->reportFault(ErrorCode::AUDIO_001, 0);
+            session->scheduleRetry();
+        } else if (now >= nextCooldownReport_) {
+            nextCooldownReport_ = core::deadlineAfter(30s, now);
+            session->reportRecovery(ErrorCode::RECOVERY_002, budget_.attempts(), RecoveryOutcome::Deferred);
         }
     }
 
@@ -486,6 +571,9 @@ private:
 
     core::EventLoop& loop_;
     PwCliOptions options_;
+    recovery::RecoveryBudget budget_{reconnectLimits()};
+    core::MonoTime nextCooldownReport_{};
+    bool manualRetryUsed_ = false;
     std::shared_ptr<Session> session_;
 };
 

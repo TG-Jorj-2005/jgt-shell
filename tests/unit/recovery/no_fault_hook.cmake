@@ -1,7 +1,7 @@
 # Fails if a production-style artifact contains the test-only fault hooks (Task 4, R2).
 # FILES: artifacts compiled without JGT_FAULT_INJECTION. CONTROL (optional): an artifact compiled
 # with the hooks, which must match, so the pattern is never vacuous.
-set(pattern "JGT_FAULT|startup-abort|crash-after-ready|hang-main-loop")
+set(pattern "JGT_FAULT|startup-abort|crash-after-ready|hang-main-loop|provider-failure|runtime-memory-pressure|audio-backoff-ms=")
 foreach(file IN LISTS FILES)
     if(NOT EXISTS "${file}")
         message(FATAL_ERROR "Missing artifact ${file}")

@@ -16,7 +16,8 @@ import subprocess
 import sys
 import time
 
-from shell_e2e import Skip, private_socket, runtime_paths, shell_status, wait_for, wait_status
+from shell_e2e import (OUTPUT, Skip, Sway, VirtualKeyboard, launcher_fixture, private_socket, runtime_paths,
+                       shell_request, shell_status, sway_socket, wait_for, wait_status)
 
 FAULT_EXIT = -signal.SIGABRT
 REFUSED_EXIT = 78
@@ -285,8 +286,96 @@ def watchdog_disabled(shell, runtime, log):
         assert running.terminate() == 0
 
 
+def runtime_audio(shell, runtime, log):
+    env = dict(base_env(), PIPEWIRE_RUNTIME_DIR=str(runtime), PIPEWIRE_REMOTE="missing-r3-pipewire",
+               JGT_FAULT="audio-backoff-ms=50")
+    with ExitStack() as stack:
+        running = Shell(stack, shell, env, log, runtime)
+        running.wait_ready()
+        shell_request(runtime, 5, "controlCenter.toggle", {})
+        status = running.status(lambda item: item["health"]["audio"]["code"] == "JGT-AUDIO-004",
+                                "audio reconnect budget exhausted", timeout=10)
+        audio = status["health"]["audio"]
+        assert audio["state"] == "Degraded" and audio["cause"] == "Dependency", audio
+        assert audio["recovery"] == {"attempt": 6, "result": "failed"}, audio
+        assert running.terminate() == 0
+    entries = [item for item in history() if item["strategy"] == "audio-reconnect"]
+    assert [item["attempt"] for item in entries if item["code"] == "JGT-AUDIO-003"] == list(range(1, 7)), entries
+    assert [item["attempt"] for item in entries
+            if item["code"] == "JGT-AUDIO-001" and item["result"] == "failed"] == list(range(7)), entries
+    assert codes(entries).count("JGT-RECOVERY-001") == codes(entries).count("JGT-AUDIO-004") == 1, entries
+
+
+def runtime_provider(shell, runtime, log):
+    record, _, system_data = launcher_fixture(runtime)
+    env = dict(base_env(), JGT_FAULT="provider-failure", XDG_DATA_DIRS=system_data)
+    _, wayland = runtime_paths()
+    with ExitStack() as stack:
+        sock = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        keyboard = VirtualKeyboard(sock, wayland, 5)
+        running = Shell(stack, shell, env, log, runtime)
+        running.wait_ready()
+        shell_request(runtime, 5, "launcher.toggle", {})
+        running.status(lambda item: item["launcher"]["index"] == "ready" and
+                       any(out["launcher_keyboard"] for out in item["output_details"]), "launcher keyboard")
+        for key in (19, 18, 46):  # rec
+            keyboard.tap(key)
+        status = running.status(lambda item: not item["extension_providers"]["calculator"] and
+                                item["launcher"]["results"] > 0, "isolated calculator and application results")
+        calculator = status["extension_provider_health"]["calculator"]
+        assert calculator["state"] == "Disabled" and calculator["code"] == "JGT-EXT-001", calculator
+        assert calculator["recovery"] == {"attempt": 3, "result": "succeeded"}, calculator
+        assert status["extension_providers"]["applications"], status
+        keyboard.tap(28)  # Return activates Recorder Fixture.
+        wait_for(lambda _: record.is_file(), "application launched after provider isolation", 5, running.process)
+        assert running.terminate() == 0
+    entries = [item for item in history() if item.get("detail") == "calculator"]
+    assert [item["result"] for item in entries] == ["failed", "failed", "failed", "succeeded"], entries
+
+
+def runtime_wallpaper(shell, runtime, log):
+    image = runtime / "private-corrupt-wallpaper.png"
+    image.write_bytes(b"corrupt")
+    config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
+    config.parent.mkdir(mode=0o700, exist_ok=True)
+    config.write_text(json.dumps({"schemaVersion": 1, "wallpaper": {"path": str(image)}}))
+    with ExitStack() as stack:
+        running = Shell(stack, shell, base_env(), log, runtime)
+        running.wait_ready()
+        report = running.status()["health"]["wallpaper"]
+        assert report["state"] == "Degraded" and report["code"] == "JGT-IMG-001", report
+        assert report["recovery"] == {"attempt": 1, "result": "succeeded"}, report
+        initial_rebuilds = running.status()["wallpaper_rebuilds"]
+        sway = Sway(wait_for(lambda _: sway_socket(runtime), "private Sway IPC socket", 5))
+        sway.command("output", OUTPUT, "scale", "1.5")
+        rebuilt = running.status(lambda item: item["wallpaper_rebuilds"] > initial_rebuilds,
+                                 "solid wallpaper rebuilt at the new scale", timeout=5)
+        assert rebuilt["health"]["wallpaper"] == report, rebuilt
+        assert running.terminate() == 0
+    entries = [item for item in history() if item["strategy"] == "wallpaper-fallback"]
+    assert len(entries) == 1 and entries[0]["detail"] == "solid-color", entries
+    assert image.name not in json.dumps(entries), entries
+
+
+def runtime_memory(shell, runtime, log):
+    env = dict(base_env(), JGT_FAULT="runtime-memory-pressure")
+    with ExitStack() as stack:
+        running = Shell(stack, shell, env, log, runtime)
+        running.wait_ready()
+        status = running.status(lambda item: item["health"]["memory"]["state"] == "Degraded", "memory shedding")
+        assert status["health"]["memory"]["code"] == "JGT-MEM-002", status["health"]
+        assert status["health"]["memory"]["recovery"]["result"] == "succeeded", status["health"]
+        status = running.status(lambda item: item["health"]["memory"]["state"] == "Ready", "memory restored")
+        assert status["ready"] and status["health"]["memory"]["recovery"]["result"] == "succeeded", status
+        assert running.terminate() == 0
+    entries = [item for item in history() if item["code"] == "JGT-MEM-002"]
+    assert [item.get("detail") for item in entries] == [None, "restored"], entries
+
+
 MODES = {"escalation": escalation, "clean-reset": clean_reset, "last-known-good": last_known_good,
-         "safe-flags": safe_flags, "watchdog": watchdog, "watchdog-disabled": watchdog_disabled}
+         "safe-flags": safe_flags, "watchdog": watchdog, "watchdog-disabled": watchdog_disabled,
+         "runtime-audio": runtime_audio, "runtime-provider": runtime_provider,
+         "runtime-wallpaper": runtime_wallpaper, "runtime-memory": runtime_memory}
 
 
 def main():

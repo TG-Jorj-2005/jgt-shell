@@ -104,6 +104,7 @@ public:
         if (!registration.fd) {
             return fail(ErrorCode::CORE_003, "Could not open PSI trigger", errno);
         }
+        static_assert(PsiTriggerFilter::thresholdMicros == 150'000);
         constexpr char trigger[] = "some 150000 2000000\n";
         ssize_t written;
         do {
@@ -114,12 +115,18 @@ public:
         }
 
         using core::ReadyMask;
+        PsiTriggerFilter filter;
+        filter.baseline(someTotal());
         auto watch = loop_.watch(registration.fd.get(), ReadyMask::Priority,
-            [notify = std::move(callback)](ReadyMask ready) mutable {
+            [notify = std::move(callback), filter](ReadyMask ready) mutable {
                 if (core::hasReady(ready, ReadyMask::Error | ReadyMask::Hangup)) {
                     notify(PsiEvent::Unavailable);
                 } else if (core::hasReady(ready, ReadyMask::Priority)) {
-                    notify(PsiEvent::Triggered);
+                    switch (filter.onWakeup(someTotal())) {
+                    case PsiTriggerFilter::Verdict::Confirmed: notify(PsiEvent::Triggered); break;
+                    case PsiTriggerFilter::Verdict::Ignored: break;
+                    case PsiTriggerFilter::Verdict::Unreliable: notify(PsiEvent::Unavailable); break;
+                    }
                 }
             });
         if (!watch) {
@@ -133,6 +140,11 @@ public:
     }
 
     Result<double> readPsiAvg10() noexcept override { return readProc(psiPath, parsePsiSomeAvg10); }
+
+    static std::optional<std::uint64_t> someTotal() noexcept {
+        const auto total = readProc(psiPath, parsePsiSomeTotal);
+        return total ? std::optional(*total) : std::nullopt;
+    }
     Result<MemoryInfo> readMemInfo() noexcept override { return readMemoryInfo(); }
 
 private:
@@ -164,6 +176,31 @@ Result<double> parsePsiSomeAvg10(std::string_view contents) noexcept {
         break;
     }
     return fail(ErrorCode::CORE_003, "Missing or invalid PSI some avg10");
+}
+
+Result<std::uint64_t> parsePsiSomeTotal(std::string_view contents) noexcept {
+    constexpr std::string_view prefix = "total=";
+    while (!contents.empty()) {
+        auto line = takeLine(contents);
+        if (takeWord(line) != "some") {
+            continue;
+        }
+        for (auto field = takeWord(line); !field.empty(); field = takeWord(line)) {
+            if (!field.starts_with(prefix) || field.size() == prefix.size()) {
+                continue;
+            }
+            field.remove_prefix(prefix.size());
+            std::uint64_t value = 0;
+            const auto end = field.data() + field.size();
+            const auto [parsed, error] = std::from_chars(field.data(), end, value);
+            if (error == std::errc{} && parsed == end) {
+                return value;
+            }
+            break;
+        }
+        break;
+    }
+    return fail(ErrorCode::CORE_003, "Missing or invalid PSI some total");
 }
 
 Result<MemoryInfo> parseMemoryInfo(std::string_view contents) noexcept {

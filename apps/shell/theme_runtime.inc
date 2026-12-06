@@ -28,7 +28,7 @@ void Shell::restyle(bool rebuild) {
         // Motion and effects change no resolved widget style; refresh timelines and resolvers only.
         for (auto& output : outputs_) {
             for (auto* view : output.renderViews()) {
-                if (view->scene) style_.apply(*view->scene, liveAccessibility_.reducedMotion);
+                if (view->scene) style_.apply(*view->scene, reducedMotion());
             }
         }
         schedule();

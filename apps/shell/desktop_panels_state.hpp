@@ -1,5 +1,7 @@
 #pragma once
 
+#include <set>
+
 #include <jgt/core/resource_policy.hpp>
 #include <jgt/core/subscription_hub.hpp>
 #include <jgt/desktop/dock_visibility.hpp>
@@ -37,6 +39,7 @@ struct WallpaperGalleryState {
     bool refresh = false;
     bool failed = false;
     std::string lastCandidate;
+    std::set<std::string> rejected;
     bool close = false;
 };
 

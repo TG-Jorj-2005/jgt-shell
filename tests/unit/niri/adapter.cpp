@@ -543,6 +543,36 @@ TEST_CASE("niri adapter re-arms a suspended retry schedule", "[integration]") {
     CHECK_FALSE(f.adapter->status().snapshot().value->retriesSuspended);
 }
 
+TEST_CASE("niri adapter makes only one slow retry after exhaustion", "[integration]") {
+    Fixture f;
+    auto options = f.options();
+    options.retryWindow = 30ms;
+    options.slowRetryDelay = 80ms;
+    std::optional<MonoTime> exhaustedAt;
+    unsigned slowFailures = 0;
+    unsigned exhaustions = 0;
+    options.recovery = [&](ErrorCode code, unsigned, core::RecoveryOutcome result) {
+        if (code == ErrorCode::RECOVERY_001) {
+            ++exhaustions;
+            CHECK(result == core::RecoveryOutcome::Deferred);
+            exhaustedAt = core::monoNow();
+        } else if (exhaustedAt && result == core::RecoveryOutcome::Failed) {
+            ++slowFailures;
+            CHECK(core::monoNow() - *exhaustedAt >= 80ms);
+        }
+    };
+    f.start(std::move(options));
+    f.after(250ms, [&] { f.loop->stop(); });
+    f.run();
+    CHECK(exhaustions == 1);
+    CHECK(slowFailures == 1);
+    const auto report = f.adapter->status().snapshot().value;
+    REQUIRE(report);
+    CHECK(report->retriesSuspended);
+    CHECK(report->recovery == core::RecoveryOutcome::Failed);
+    CHECK(f.adapter->state().snapshot().availability == Availability::Unavailable);
+}
+
 TEST_CASE("niri adapter recovers when the socket directory is replaced after retries stop", "[integration]") {
     Fixture f;
     f.requireBind();

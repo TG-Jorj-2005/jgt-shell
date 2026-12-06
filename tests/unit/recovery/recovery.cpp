@@ -1,10 +1,14 @@
 #include <csignal>
+#include <cstdlib>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
 
+#include <catch2/generators/catch_generators.hpp>
 #include <jgt/core/detail/bounded_json.hpp>
+#include <jgt/recovery/budget.hpp>
+#include <jgt/recovery/isolation.hpp>
 #include <jgt/recovery/recovery.hpp>
 
 #include "../os/test_directory.hpp"
@@ -168,28 +172,80 @@ TEST_CASE("Recovery history is bounded and replaces a complete private file", "[
     CHECK((status.st_mode & 0777) == 0600);
 }
 
-TEST_CASE("Recovery fatal handler records and re-raises SIGSEGV", "[unit][recovery]") {
+TEST_CASE("Recovery fatal handler records SIGSEGV and controlled SIGABRT", "[unit][recovery]") {
     test::TempDirectory temp;
     const auto directory = openStateDirectory(temp.path);
     REQUIRE(directory);
     const CrashHandler handler(directory->get());
     if (!handler.installed()) SKIP("Fatal handlers unavailable in sanitizer builds");
+    const int fatalSignal = GENERATE(SIGSEGV, SIGABRT);
     const auto child = ::fork();
     REQUIRE(child >= 0);
     if (child == 0) {
         const rlimit limit{0, 0};
         ::setrlimit(RLIMIT_CORE, &limit);
-        ::raise(SIGSEGV);
+        if (fatalSignal == SIGABRT) std::abort();
+        ::raise(fatalSignal);
         ::_exit(1);
     }
     int status = 0;
     REQUIRE(::waitpid(child, &status, 0) == child);
     REQUIRE(WIFSIGNALED(status));
-    CHECK(WTERMSIG(status) == SIGSEGV);
+    CHECK(WTERMSIG(status) == fatalSignal);
     const auto marker = readCrashMarker(directory->get());
     REQUIRE(marker);
     REQUIRE(marker->has_value());
-    CHECK((*marker)->signal == SIGSEGV);
+    CHECK((*marker)->signal == fatalSignal);
     REQUIRE(removeCrashMarker(directory->get()));
     CHECK_FALSE(readCrashMarker(directory->get())->has_value());
+}
+
+TEST_CASE("Runtime retry budget bounds attempts, backoff and cooldown", "[unit][recovery]") {
+    using namespace std::chrono_literals;
+    RecoveryBudget budget({4, 60s, 1s, 4s, 10s});
+    auto now = core::MonoTime{};
+    REQUIRE(budget.state() == RecoveryState::Idle);
+    for (auto delay : {1s, 2s, 4s, 4s}) {
+        REQUIRE(budget.schedule(now) == now + delay);
+        CHECK(budget.state() == RecoveryState::Waiting);
+        CHECK_FALSE(budget.begin(now));
+        now += delay;
+        REQUIRE(budget.begin(now));
+        CHECK(budget.state() == RecoveryState::Attempting);
+        budget.finish(false);
+    }
+    CHECK_FALSE(budget.schedule(now));
+    CHECK(budget.state() == RecoveryState::Exhausted);
+    CHECK(budget.attempts() == 4);
+    CHECK(budget.coolingDown(now + 9s));
+    CHECK_FALSE(budget.rearm(now + 9s));
+    REQUIRE(budget.rearm(now + 10s));
+    now += 10s;
+    REQUIRE(budget.schedule(now) == now + 1s);
+    REQUIRE(budget.begin(now + 1s));
+    budget.finish(true);
+    CHECK(budget.state() == RecoveryState::Succeeded);
+    CHECK(budget.attempts() == 0);
+    CHECK(budget.schedule(now + 1s) == now + 2s);
+
+    RecoveryBudget late({6, 3s, 1s, 4s, 10s});
+    REQUIRE(late.schedule(now) == now + 1s);
+    CHECK_FALSE(late.begin(now + 3s));
+    CHECK(late.state() == RecoveryState::Exhausted);
+    CHECK(late.attempts() == 0);
+}
+
+TEST_CASE("Provider isolation counts a rolling window and is session scoped", "[unit][recovery]") {
+    using namespace std::chrono_literals;
+    const auto now = core::MonoTime{};
+    ProviderIsolation calculator;
+    ProviderIsolation applications;
+    CHECK(calculator.fail(now) == 1);
+    CHECK(calculator.fail(now + 59s) == 2);
+    CHECK(calculator.fail(now + 60s) == 2);
+    CHECK_FALSE(calculator.disabled());
+    CHECK(calculator.fail(now + 61s) == 3);
+    CHECK(calculator.disabled());
+    CHECK(calculator.fail(now + 10min) == 3);
+    CHECK_FALSE(applications.disabled());
 }

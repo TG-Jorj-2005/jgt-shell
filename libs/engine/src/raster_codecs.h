@@ -6,7 +6,9 @@
 extern "C" {
 #endif
 
-enum jgt_decode_result { JGT_DECODE_OK, JGT_DECODE_INVALID, JGT_DECODE_LIMIT, JGT_DECODE_CANCELLED };
+enum jgt_decode_result {
+    JGT_DECODE_OK, JGT_DECODE_INVALID, JGT_DECODE_LIMIT, JGT_DECODE_CANCELLED, JGT_DECODE_MEMORY
+};
 enum { JGT_IMAGE_SIDE_LIMIT = 8192, JGT_IMAGE_BYTES_LIMIT = 64 * 1024 * 1024 };
 
 struct jgt_decode {

@@ -55,6 +55,7 @@ public:
     virtual ~AudioBackend() = default;
     virtual Result<void> start(StateUpdate update, Fault fault) = 0;
     virtual void stop() noexcept = 0;
+    virtual void retryConnection() noexcept {}
     // The returned result is admission. Accepted actions complete once unless stopped.
     virtual Result<void> setVolume(NodeId id, float volume, Completion done) = 0;
     virtual Result<void> setMute(NodeId id, bool mute, Completion done) = 0;

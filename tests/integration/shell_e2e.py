@@ -813,7 +813,9 @@ def niri_loss_and_recovery(fake, replacement, path, expect):
 
     expect(disconnected, "niri unavailable while the bar continues to paint")
     replacement.start(path)
-    expect(lambda item: desktop_matches(item, 1), "fresh niri snapshot after reconnect", timeout=5)
+    expect(lambda item: desktop_matches(item, 1)
+           and item["health"]["niri"]["recovery"]["result"] == "succeeded",
+           "fresh niri snapshot and recorded recovery after reconnect", timeout=5)
     assert fake.received_actions() == EXPECTED_ACTIONS, fake.received_actions()
     assert replacement.received_actions() == [], "an action was replayed after reconnect"
 
@@ -1626,19 +1628,29 @@ def test_graphics_recovery(shell, fault_library):
                LD_PRELOAD=fault_library)
     for name in ("NIRI_SOCKET", "NOTIFY_SOCKET", "WAYLAND_SOCKET", "__EGL_VENDOR_LIBRARY_FILENAMES"):
         env.pop(name, None)
+    history_path = Path(env["XDG_STATE_HOME"]) / "jgt-shell/recovery.jsonl"
+
+    def graphics_history():
+        return [entry for entry in map(json.loads, history_path.read_text().splitlines())
+                if entry["strategy"] == "graphics-recreation"]
+
     for fault in ("context-once", "bad-surface-once"):
         env["JGT_TEST_EGL_SWAP_FAULT"] = fault
         with start_shell(shell, env, log) as process:
             status = wait_status(runtime, process, lambda item: item["ready"], "recovered shell", 8)
             assert status["graphics_health"]["recovery"] == {"attempt": 1, "result": "succeeded"}, status
+            assert status["health"]["graphics"] == status["graphics_health"], status
             process.terminate()
             assert process.wait(timeout=5) == 0
+        assert graphics_history()[-1]["result"] == "succeeded", graphics_history()
     for fault, code in (("context-twice", "JGT-GPU-003"), ("bad-surface", "JGT-GPU-007")):
         env["JGT_TEST_EGL_SWAP_FAULT"] = fault
         with start_shell(shell, env, log) as process:
             assert process.wait(timeout=8) == 1, (fault, process.returncode)
         assert any(line.startswith(code + " ") for line in log.read_text().splitlines()), fault
         assert '"attempt":1,"result":"failed"' in log.read_text(), fault
+        entry = graphics_history()[-1]
+        assert (entry["code"], entry["attempt"], entry["result"]) == (code, 1, "failed"), entry
 
 
 if __name__ == "__main__":

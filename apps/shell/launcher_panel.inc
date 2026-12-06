@@ -131,6 +131,7 @@ void Shell::cancelLauncherQuery() {
     launcher_.queryTimer.cancel();
     launcher_.actionTimer.cancel();
     launcher_.activation.cancel();
+    for (auto& provider : launcher_.providers) provider.pending = false;
     for (auto& request : launcher_.requests) request.cancel();
 }
 
@@ -232,7 +233,7 @@ void Shell::queryLauncher() {
         const auto matches = launcher_.history.searchText(text, launcherProviderLimit);
         for (const auto& entry : launcher_.history.entries()) {
             const bool image = entry.kind == clipboard::HistoryKind::Png;
-            if ((image && !text.empty()) || (!image && !std::ranges::contains(matches, entry.id))) continue;
+            if ((image && (memoryReduced_ || !text.empty())) || (!image && !std::ranges::contains(matches, entry.id))) continue;
             launcher_.rows.push_back({image ? "PNG image" : clipboardPreview(entry.bytes), {}});
             launcher_.targets.push_back({nullptr, entry.id});
             if (launcher_.rows.size() == launcherProviderLimit) break;
@@ -253,20 +254,50 @@ void Shell::queryLauncher() {
     auto timer = loop_.at(deadline, [this, query] {
         if (launcher_.query != query) return;
         launcher_.cancellation.request_stop();
-        for (auto& request : launcher_.requests) request.cancel();
+        for (std::size_t i = 0; i < launcher_.requests.size(); ++i) {
+            launcherProviderResult(i, core::RecoveryOutcome::Failed, ErrorCode::EXT_001);
+            launcher_.requests[i].cancel();
+        }
     });
     if (!timer) return;
     launcher_.queryTimer = std::move(*timer);
     for (std::size_t i = 0; i < providers.size(); ++i) {
         auto* provider = providers[i];
-        if (!provider || (launcher_.mode == LauncherMode::Emoji && provider != emoji)) continue;
+        auto& state = launcher_.providers[i];
+        if (!provider || state.isolation.disabled() || (launcher_.mode == LauncherMode::Emoji && provider != emoji))
+            continue;
+        state.pending = true;
         const auto providerDeadline = std::min(deadline, core::deadlineAfter(milliseconds(20)));
-        auto request = provider->query({query, std::string(launcher_.input.query()), launcherProviderLimit,
+        try {
+#ifdef JGT_FAULT_INJECTION
+            if (const auto* fault = std::getenv("JGT_FAULT");
+                i == 1 && fault && std::string_view(fault) == "provider-failure") {
+                launcherProviderResult(i, core::RecoveryOutcome::Failed, ErrorCode::EXT_001);
+                continue;
+            }
+#endif
+            auto request = provider->query({query, std::string(launcher_.input.query()), launcherProviderLimit,
                 launcherProviderBytes, providerDeadline}, launcher_.cancellation.get_token(),
-            [this, provider, query, providerDeadline](Result<extensions::LauncherResults> batch) {
-                if (!batch || query != launcher_.query || batch->query != query ||
-                    batch->availability != core::Availability::Available || core::monoNow() >= providerDeadline ||
-                    batch->entries.size() > launcherProviderLimit) return;
+            [this, provider, i, query, providerDeadline](Result<extensions::LauncherResults> batch) {
+                using core::RecoveryOutcome;
+                if (query != launcher_.query || !launcher_.providers[i].pending) return;
+                if (!batch) {
+                    const auto code = batch.error().code;
+                    const bool inputError = code == ErrorCode::LAUNCHER_005 || code == ErrorCode::LAUNCHER_006 ||
+                        code == ErrorCode::LAUNCHER_007;
+                    launcherProviderResult(i, inputError ? RecoveryOutcome::Succeeded : RecoveryOutcome::Failed, code);
+                    return;
+                }
+                if (batch->query != query || core::monoNow() >= providerDeadline ||
+                    batch->entries.size() > launcherProviderLimit) {
+                    launcherProviderResult(i, RecoveryOutcome::Failed, ErrorCode::EXT_001);
+                    return;
+                }
+                if (batch->availability != core::Availability::Available) {
+                    launcherProviderResult(i, RecoveryOutcome::Deferred);
+                    return;
+                }
+                launcherProviderResult(i, RecoveryOutcome::Succeeded);
                 std::size_t bytes = launcherProviderBytes;
                 for (auto& entry : batch->entries) {
                     const auto size = entry.id.size() + entry.title.size() + entry.subtitle.size() + entry.icon.size();
@@ -280,7 +311,13 @@ void Shell::queryLauncher() {
                 launcher_.dirty = true;
                 schedule();
             });
-        if (request) launcher_.requests[i] = std::move(*request);
+            if (request) launcher_.requests[i] = std::move(*request);
+            else launcherProviderResult(i, core::RecoveryOutcome::Failed, request.error().code);
+        } catch (const std::bad_alloc&) {
+            launcherProviderResult(i, core::RecoveryOutcome::Failed, ErrorCode::CORE_003);
+        } catch (...) {
+            launcherProviderResult(i, core::RecoveryOutcome::Failed, ErrorCode::EXT_001);
+        }
     }
 }
 

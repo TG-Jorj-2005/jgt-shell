@@ -137,10 +137,13 @@ struct AudioService::State {
     }
 
     void fault(ErrorCode code, unsigned attempt) noexcept {
-        if (code == ErrorCode::AUDIO_001) {
-            recoveryAttempt = attempt + 1;
-            (void)health.publish({core::LifecycleState::Unavailable, code, core::LifecycleOperation::Run,
-                attempt, core::RecoveryOutcome::Deferred});
+        if (code == ErrorCode::AUDIO_001 || code == ErrorCode::AUDIO_004) {
+            const bool stopped = code == ErrorCode::AUDIO_004;
+            recoveryAttempt = stopped ? attempt : attempt + 1;
+            (void)health.publish({stopped ? core::LifecycleState::Degraded : core::LifecycleState::Unavailable,
+                code, core::LifecycleOperation::Run, attempt,
+                stopped ? core::RecoveryOutcome::Failed : core::RecoveryOutcome::Deferred,
+                core::HealthCause::Dependency});
         } else if (audio.observable().snapshot().availability == core::Availability::Available) {
             (void)health.publish({core::LifecycleState::Degraded, code, core::LifecycleOperation::Run});
         }
@@ -228,6 +231,7 @@ const core::Observable<core::HealthReport>& AudioService::health() const noexcep
 const core::Observable<AudioState>& AudioService::state() const noexcept {
     return state_->audio.observable();
 }
+void AudioService::retryConnection() noexcept { state_->backend->retryConnection(); }
 core::ResourceUsage AudioService::resources() const noexcept {
     auto usage = state_->backend->resources();
     usage.subscriptions += *state_->subscribers + static_cast<unsigned>(bool(state_->policyObserver));

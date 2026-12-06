@@ -1,6 +1,7 @@
 #include "wallpaper.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace jgt::shell {
@@ -17,6 +18,8 @@ Result<engine::ReservedImage> composite(Result<engine::ReservedImage> loaded, wa
         return std::unexpected(loaded.error());
     }
     auto& pixels = loaded->image.pixels;
+    const auto bytes = engine::ImageDecoder::pixelBytes({size.width, size.height});
+    if (!bytes || pixels.size() != *bytes) std::abort();
     const auto stride = static_cast<std::size_t>(size.width) * 4;
     for (std::size_t row = 0; row < pixels.size(); row += stride) {
         if (stop.stopRequested()) {

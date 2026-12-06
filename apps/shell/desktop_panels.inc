@@ -43,7 +43,7 @@ Output* Shell::actionOutput(std::optional<std::string_view> requested) {
 
 void Shell::replacePanelScene(View& view, std::unique_ptr<Node> node) {
     view.scene = std::make_unique<SceneRoot>(std::move(node));
-    style_.apply(*view.scene, liveAccessibility_.reducedMotion);
+    style_.apply(*view.scene, reducedMotion());
     view.scene->focus(view.scene->node().id());
 }
 
@@ -352,6 +352,9 @@ Result<void> Shell::selectWallpaper(Output& output, std::string selection) {
     auto name = desktop::wallpaperSelectionName(*directory, selection);
     if (!name) return std::unexpected(name.error());
     auto& gallery = output.wallpaperGallery;
+    // Keep the rejection list bounded even when the directory changes on disk.
+    if (gallery.rejected.contains(*name) || gallery.rejected.size() >= 512)
+        return fail(ErrorCode::WALL_001, "Wallpaper was rejected under the current configuration");
     output.background.decode.cancel();
     output.background.image.reset();
     output.background.requestedGeometry.reset();
@@ -448,7 +451,7 @@ void Shell::requestThumbnails(Output& output) {
     releaseGalleryTextures(output);
     gallery.refresh = true;
     schedule();
-    if (gallery.files.empty() || !ensureWorkers()) return;
+    if (memoryReduced_ || gallery.files.empty() || !ensureWorkers()) return;
     const auto begin = gallery.files.begin() + static_cast<std::ptrdiff_t>(gallery.page * desktop::wallpaperPageSize);
     const auto end = begin + std::min(std::distance(begin, gallery.files.end()),
                                       static_cast<std::ptrdiff_t>(desktop::wallpaperPageSize));

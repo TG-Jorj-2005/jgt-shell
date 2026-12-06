@@ -18,8 +18,10 @@ struct NiriOptions {
     double jitter = 0.2;
     std::uint32_t degradedAfter = 5;
     core::MonoDuration retryWindow = std::chrono::minutes(10);
+    core::MonoDuration slowRetryDelay = std::chrono::minutes(1);
     std::size_t maxRequestsInFlight = 8;
     std::move_only_function<void(ErrorCode)> report;
+    std::move_only_function<void(ErrorCode, unsigned, core::RecoveryOutcome)> recovery{};
 };
 
 Result<std::unique_ptr<platform::CompositorAdapter>> makeNiriAdapter(

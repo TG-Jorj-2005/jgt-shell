@@ -13,7 +13,9 @@ public:
     using Report = std::function<void(ErrorCode)>;
     enum class Topic { Power, Audio, Network, Bluetooth, Media, Count };
 
-    DesktopServices(core::EventLoop&, core::Task changed, Report);
+    using RecoveryReport = std::function<void(ErrorCode, unsigned, core::RecoveryOutcome)>;
+    DesktopServices(core::EventLoop&, core::Task changed, Report, RecoveryReport);
+    void retryAudio() noexcept { if (audio_) audio_->retryConnection(); }
     Result<void> initialize(core::PolicySettings);
     void update(bool centerVisible, bool audioWidget, bool mediaWidget);
     void dispatch(const desktop::ControlAction&);
@@ -37,6 +39,7 @@ private:
     core::EventLoop& loop_;
     core::Task changed_;
     Report report_;
+    RecoveryReport reportRecovery_;
     core::ResourcePolicy policy_;
     services::dbus::BusConnection system_;
     services::dbus::BusConnection session_;

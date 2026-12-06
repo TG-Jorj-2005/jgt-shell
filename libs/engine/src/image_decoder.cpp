@@ -17,6 +17,7 @@ constexpr std::size_t mib = 1024 * 1024;
 constexpr Error cancelled{ErrorCode::IMG_001, "Image decode cancelled"};
 constexpr Error corrupt{ErrorCode::IMG_001, "Image data is invalid or unsupported"};
 constexpr Error limit{ErrorCode::IMG_002, "Image exceeds decode limits"};
+constexpr Error memoryRefused{ErrorCode::RES_002, "Image decode could not allocate memory"};
 
 enum class Codec { Png, Jpeg, Webp };
 
@@ -143,6 +144,7 @@ Result<DecodedImage> decode(std::span<const std::byte> input, Codec codec, Physi
     if (result == JGT_DECODE_OK && !(stop && stop->stopRequested())) {
         return image;
     }
+    if (result == JGT_DECODE_MEMORY) return std::unexpected(memoryRefused);
     return std::unexpected(result == JGT_DECODE_LIMIT ? limit :
         result == JGT_DECODE_CANCELLED || (stop && stop->stopRequested()) ? cancelled : corrupt);
 }
@@ -186,7 +188,7 @@ Result<DecodedImage> ImageDecoder::decode(std::span<const std::byte> input, Phys
     }
     return engine::decode(input, info->codec, target, *bytes, stop);
 } catch (const std::bad_alloc&) {
-    return std::unexpected(limit);
+    return std::unexpected(memoryRefused);
 }
 
 Result<detail::ImageFile> detail::ImageFile::open(const std::filesystem::path& path, std::size_t limitBytes) {
@@ -229,14 +231,14 @@ Result<std::vector<std::byte>> detail::ImageFile::read(const os::CancellationTok
     }
     return input;
 } catch (const std::bad_alloc&) {
-    return std::unexpected(limit);
+    return std::unexpected(memoryRefused);
 }
 
 Result<ReservedImage> detail::ImageFile::decodeRaster(PhysicalSize target, const os::MemoryLedger& ledger,
     os::MemoryLedger::Reservation output, const os::CancellationToken& stop) const try {
     auto encoded = ledger.reserve(identity.bytes);
     if (!encoded) {
-        return std::unexpected(limit);
+        return std::unexpected(encoded.error());
     }
     auto input = read(stop);
     if (!input) {
@@ -250,7 +252,7 @@ Result<ReservedImage> detail::ImageFile::decodeRaster(PhysicalSize target, const
     const auto scratchBytes = info->scratch + (info->codec == Codec::Webp ? 2 * identity.bytes : 0);
     auto scratch = ledger.reserve(scratchBytes);
     if (!scratch) {
-        return std::unexpected(limit);
+        return std::unexpected(scratch.error());
     }
     auto image = engine::decode(*input, info->codec, target, output.bytes(), &stop);
     if (!image) {
@@ -258,7 +260,7 @@ Result<ReservedImage> detail::ImageFile::decodeRaster(PhysicalSize target, const
     }
     return ReservedImage{std::move(output), std::move(*image)};
 } catch (const std::bad_alloc&) {
-    return std::unexpected(limit);
+    return std::unexpected(memoryRefused);
 }
 
 Result<ReservedImage> ImageDecoder::decodeReserved(std::span<const std::byte> input, PhysicalSize target,
@@ -268,8 +270,9 @@ Result<ReservedImage> ImageDecoder::decodeReserved(std::span<const std::byte> in
     auto info = inspect(input);
     if (!info) return std::unexpected(info.error());
     auto output = ledger.reserve(*bytes);
+    if (!output) return std::unexpected(output.error());
     auto scratch = ledger.reserve(info->scratch + (info->codec == Codec::Webp ? 2 * input.size() : 0));
-    if (!output || !scratch) return std::unexpected(limit);
+    if (!scratch) return std::unexpected(scratch.error());
     auto image = engine::decode(input, info->codec, target, *bytes, &stop);
     if (!image) return std::unexpected(image.error());
     return ReservedImage{std::move(*output), std::move(*image)};
@@ -280,7 +283,7 @@ Result<ReservedImage> ImageDecoder::load(os::UniqueFd fd, PhysicalSize target,
     auto bytes = pixelBytes(target);
     if (!bytes) return std::unexpected(bytes.error());
     auto output = ledger.reserve(*bytes);
-    if (!output) return std::unexpected(limit);
+    if (!output) return std::unexpected(output.error());
     auto identity = identify(fd.get(), encodedLimit);
     if (!identity) return std::unexpected(identity.error());
     return detail::ImageFile{std::move(fd), *identity}.decodeRaster(target, ledger, std::move(*output), stop);
@@ -294,7 +297,7 @@ Result<ReservedImage> ImageDecoder::load(const std::filesystem::path& path, Phys
     }
     auto output = ledger.reserve(*bytes);
     if (!output) {
-        return std::unexpected(limit);
+        return std::unexpected(output.error());
     }
     auto file = detail::ImageFile::open(path, encodedLimit);
     if (!file) {
