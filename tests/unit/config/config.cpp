@@ -93,6 +93,40 @@ TEST_CASE("Config accepts the EGL vendor policy choices", "[unit][config]") {
     CHECK_FALSE(validate(R"({"schemaVersion":1,"graphics":{"eglVendor":"nvidia"}})").valid());
 }
 
+TEST_CASE("Config reads the launcher terminal argv and opt-in clipboard capture", "[unit][config]") {
+    const auto defaults = validate(R"({"schemaVersion":1})").snapshot;
+    CHECK(defaults.launcher.terminal.empty());
+    CHECK_FALSE(defaults.clipboard.enabled);
+    CHECK_FALSE(defaults.clipboard.persist);
+    CHECK_FALSE(defaults.clipboard.images);
+
+    const auto single = validate(R"({"schemaVersion":1,"launcher":{"terminal":"foot"},
+        "clipboard":{"enabled":true,"persist":true,"images":true}})");
+    REQUIRE(single.valid());
+    CHECK(single.snapshot.launcher.terminal == std::vector<std::string>{"foot"});
+    CHECK(single.snapshot.clipboard.enabled);
+    CHECK(single.snapshot.clipboard.persist);
+    CHECK(single.snapshot.clipboard.images);
+
+    const auto argv = validate(R"({"schemaVersion":1,"launcher":{"terminal":["/usr/bin/alacritty","-e",""]}})");
+    REQUIRE(argv.valid());
+    CHECK(argv.snapshot.launcher.terminal == std::vector<std::string>{"/usr/bin/alacritty", "-e", ""});
+    CHECK(validate(R"({"schemaVersion":1,"launcher":{"terminal":null}})").valid());
+
+    for (const auto* bad : {R"({"schemaVersion":1,"launcher":{"terminal":""}})",
+                            R"({"schemaVersion":1,"launcher":{"terminal":[]}})",
+                            R"({"schemaVersion":1,"launcher":{"terminal":["","-e"]}})",
+                            R"({"schemaVersion":1,"launcher":{"terminal":["foot",3]}})",
+                            R"({"schemaVersion":1,"launcher":{"terminal":"a\u0000b"}})",
+                            R"({"schemaVersion":1,"clipboard":{"enabled":"yes"}})"}) {
+        CAPTURE(bad);
+        CHECK_FALSE(validate(bad).valid());
+    }
+    std::string many = R"({"schemaVersion":1,"launcher":{"terminal":["foot")";
+    for (int i = 0; i < 32; ++i) many += R"(,"x")";
+    CHECK_FALSE(validate(many + "]}}").valid());
+}
+
 TEST_CASE("Config merges only present monitor settings and replaces arrays", "[unit][config]") {
     const auto parsed = validate(R"({
         "schemaVersion":1,

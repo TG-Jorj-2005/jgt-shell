@@ -990,6 +990,45 @@
       "action": "Check that the configured gallery is readable and contains supported images.",
       "recovery": "Keep the current background and retry on request.",
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-LAUNCHUI-001",
+      "area": "LAUNCHUI",
+      "number": 1,
+      "severity": "warning",
+      "subsystem": "Desktop",
+      "title": "Application launch failed",
+      "impact": "The selected command could not be started.",
+      "causes": "The executable or working directory is unavailable, or the launch request expired.",
+      "action": "Check the desktop entry and try again.",
+      "recovery": "Keep the launcher open.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-LAUNCHUI-002",
+      "area": "LAUNCHUI",
+      "number": 2,
+      "severity": "warning",
+      "subsystem": "Desktop",
+      "title": "Terminal argv missing",
+      "impact": "A terminal application could not be started.",
+      "causes": "No terminal command was configured.",
+      "action": "Set launcher.terminal to an explicit terminal argv.",
+      "recovery": "Keep the launcher open.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-LAUNCHUI-003",
+      "area": "LAUNCHUI",
+      "number": 3,
+      "severity": "warning",
+      "subsystem": "Desktop",
+      "title": "Launcher action unavailable",
+      "impact": "The launcher could not complete its action.",
+      "causes": "The output, provider result, clipboard port or application index is unavailable.",
+      "action": "Reopen the panel, rescan, or check clipboard support.",
+      "recovery": "Keep available results.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
     }
   ]
 }

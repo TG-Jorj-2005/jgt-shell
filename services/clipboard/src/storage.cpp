@@ -151,7 +151,11 @@ Result<void> ClipboardHistory::load(const std::filesystem::path& stateDirectory)
     return fail(ErrorCode::CORE_003, "Clipboard history allocation failed");
 }
 
-Result<void> ClipboardHistory::save() try {
+Result<void> ClipboardHistory::save() {
+    return saveSnapshot(*this);
+}
+
+Result<void> ClipboardHistory::saveSnapshot(const ClipboardHistory& snapshot) try {
     if (!options_.enabled || !options_.persist) {
         return {};
     }
@@ -159,7 +163,7 @@ Result<void> ClipboardHistory::save() try {
         return storageError("Load clipboard history before saving");
     }
     json entries = json::array();
-    for (const auto& entry : entries_) {
+    for (const auto& entry : snapshot.entries_) {
         entries.push_back({{"kind", entry.kind == HistoryKind::Text ? "text" : "png"},
                            {"pinned", entry.pinned}, {"bytes", encode(entry.bytes)}});
     }

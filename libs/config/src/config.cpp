@@ -337,7 +337,7 @@ void fields(const Json& json, ConfigSnapshot& out, Validator& v) {
         }
         constexpr std::string_view groups[] = {
             "general", "profiles", "graphics", "render",
-            "diagnostics", "accessibility", "notifications"
+            "diagnostics", "accessibility", "notifications", "launcher", "clipboard"
         };
         if (std::ranges::find(groups, group) == std::end(groups)) {
             return false;
@@ -372,6 +372,27 @@ void fields(const Json& json, ConfigSnapshot& out, Validator& v) {
                 if (item.is_null()) out.notifications.output.reset();
                 else if (string && !string->empty() && safeText(*string, 255)) out.notifications.output = *string;
                 else v.issue(pointer.to_string());
+            } else if (group == "launcher" && key == "terminal") {
+                if (item.is_null()) out.launcher.terminal.clear();
+                else if (string && !string->empty() && safeText(*string, 4096)) {
+                    out.launcher.terminal = {*string};
+                } else if (item.is_array() && !item.empty() && item.size() <= 32) {
+                    // The program must be named; later arguments may be empty.
+                    std::vector<std::string> argv;
+                    for (const auto& arg : item) {
+                        const auto* text = arg.get_ptr<const std::string*>();
+                        if (!text || !(safeText(*text, 4096) || (!argv.empty() && text->empty()))) break;
+                        argv.push_back(*text);
+                    }
+                    if (argv.size() == item.size()) out.launcher.terminal = std::move(argv);
+                    else v.issue(pointer.to_string());
+                } else v.issue(pointer.to_string());
+            } else if (group == "clipboard" && key == "enabled") {
+                v.flag(item, pointer, out.clipboard.enabled);
+            } else if (group == "clipboard" && key == "persist") {
+                v.flag(item, pointer, out.clipboard.persist);
+            } else if (group == "clipboard" && key == "images") {
+                v.flag(item, pointer, out.clipboard.images);
             } else if (group == "graphics" && key == "softwareRendering") {
                 v.choice(item, pointer, out.graphics.softwareRendering, {"notify", "refuse", "allow"});
             } else if (group == "graphics" && key == "eglVendor") {

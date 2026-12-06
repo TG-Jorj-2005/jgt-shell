@@ -176,10 +176,13 @@ class VirtualKeyboard:
                      wayland_message(manager, 0, struct.pack("=II", seat, self.object_id)))
         # XKB keycodes are evdev keycodes plus eight.
         keymap = b"""xkb_keymap {
-            xkb_keycodes { minimum = 8; maximum = 36; <ESC> = 9; <TAB> = 23; <RTRN> = 36; };
+            xkb_keycodes { minimum = 8; maximum = 255; <ESC> = 9; <BKSP> = 22; <TAB> = 23; <AD03> = 26;
+                           <AD04> = 27; <RTRN> = 36; <AB03> = 54; };
             xkb_types { type "ONE_LEVEL" { modifiers = None; map[None] = Level1; }; };
             xkb_compatibility {};
-            xkb_symbols { key <ESC> { [ Escape ] }; key <TAB> { [ Tab ] }; key <RTRN> { [ Return ] }; };
+            xkb_symbols { key <ESC> { [ Escape ] }; key <BKSP> { [ BackSpace ] }; key <TAB> { [ Tab ] };
+                          key <AD03> { [ e ] }; key <AD04> { [ r ] }; key <RTRN> { [ Return ] };
+                          key <AB03> { [ c ] }; };
         };\0"""
         with os.fdopen(os.memfd_create("jgt-e2e-keymap", os.MFD_CLOEXEC), "wb") as file:
             file.write(keymap)
@@ -1042,6 +1045,71 @@ def check_invalid_archive(config, invalid):
     assert archive.read_bytes() == invalid, "invalid configuration archive differs from the original"
 
 
+LAUNCHER_KEYS = {"r": 19, "e": 18, "c": 46}  # evdev codes in the test keymap
+
+
+def launcher_fixture(runtime):
+    """Two private desktop entries whose Exec is a recorder inside the test runtime."""
+    data = Path(os.environ["XDG_DATA_HOME"])
+    applications = data / "applications"
+    applications.mkdir(mode=0o700, parents=True, exist_ok=True)
+    record = runtime / "launcher-record.txt"
+    recorder = runtime / "launcher-recorder.sh"
+    recorder.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{record}.tmp' && mv '{record}.tmp' '{record}'\n")
+    recorder.chmod(0o700)
+    (applications / "jgt-e2e-recorder.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Recorder Fixture\n"
+        f"Exec={recorder} --flag \"two words\" %f\n")
+    (applications / "jgt-e2e-other.desktop").write_text(
+        f"[Desktop Entry]\nType=Application\nName=Unrelated Fixture\nExec={recorder} other\n")
+    system = runtime / "launcher-system-data"  # keep the host's /usr/share/applications out of the index
+    system.mkdir(mode=0o700, exist_ok=True)
+    return record, recorder, str(system)
+
+
+def launcher_pickers(args, env, pointer, keyboard, record, recorder, log, expect, timeout):
+    def ctl(command):
+        return json.loads(subprocess.check_output([args.jgtctl, command, "toggle"], env=env, text=True,
+                                                  timeout=timeout))
+
+    status = expect(lambda item: item["launcher"]["index"] == "unscanned", "no application scan at startup")
+    assert status["launcher"]["mode"] is None and not status["launcher"]["capture_enabled"], status["launcher"]
+    assert ctl("launcher") == {"open": True}
+    status = expect(lambda item: outputs(item)[OUTPUT]["launcher_open"] and item["launcher"]["index"] == "ready",
+                    "launcher open with a scanned index")
+    assert status["launcher"]["mode"] == "launcher" and status["launcher"]["applications"] == 2, status["launcher"]
+    # Sway grants on-demand layer keyboard focus on an explicit click inside the panel.
+    pointer.click(1000, 60, 1280, 720)
+    expect(lambda item: outputs(item)[OUTPUT]["launcher_keyboard"], "launcher keyboard focus")
+    for key in "rec":
+        keyboard.tap(LAUNCHER_KEYS[key])
+    expect(lambda item: item["launcher"]["results"] >= 1, "query results")
+    keyboard.tap(28)  # Return activates the first result, the recorder entry.
+    wait_for(lambda _: record.is_file(), "recorder launched through the desktop entry", timeout)
+    assert record.read_text().splitlines() == ["--flag", "two words"], record.read_text()
+    expect(lambda item: not outputs(item)[OUTPUT]["launcher_open"], "activation closes the launcher")
+
+    # Clipboard capture is opt-in and off here; the picker opens with its disabled state.
+    assert ctl("clipboard") == {"open": True}
+    status = expect(lambda item: outputs(item)[OUTPUT]["launcher_open"] and item["launcher"]["mode"] == "clipboard",
+                    "clipboard picker open")
+    assert status["launcher"]["clipboard_entries"] == 0 and status["launcher"]["results"] == 0
+    assert ctl("emoji") == {"open": True}
+    expect(lambda item: outputs(item)[OUTPUT]["launcher_open"] and item["launcher"]["mode"] == "emoji",
+           "switching from the clipboard picker to the emoji picker")
+    pointer.click(1000, 60, 1280, 720)
+    expect(lambda item: outputs(item)[OUTPUT]["launcher_keyboard"], "emoji picker keyboard focus")
+    keyboard.tap(1)  # Escape
+    expect(lambda item: not outputs(item)[OUTPUT]["launcher_open"] and item["launcher"]["mode"] is None,
+           "Escape closes the emoji picker")
+    assert ctl("emoji") == {"open": True}
+    assert ctl("emoji") == {"open": False}
+    expect(lambda item: not outputs(item)[OUTPUT]["launcher_open"], "a second toggle closes the picker")
+    status = shell_status(Path(env["XDG_RUNTIME_DIR"]), timeout)
+    for private in ("Recorder Fixture", str(recorder), "two words"):
+        assert private not in json.dumps(status) and private not in log.read_text(), private
+
+
 def run(args, runtime, wayland, log):
     with private_socket(socket.SOCK_STREAM, runtime / "bind-probe"):
         pass
@@ -1074,7 +1142,7 @@ def run(args, runtime, wayland, log):
             return
 
         if args.mode in ("lifecycle", "fractional", "ledger-pressure", "wallpaper-reconfigure",
-                         "notifications_dock_wallpaper"):
+                         "notifications_dock_wallpaper", "launcher_pickers"):
             sway = Sway(wait_for(lambda _: sway_socket(runtime), "private Sway IPC socket", timeout))
             assert set(sway.outputs()) == {OUTPUT}, "expected one initial headless output"
             if args.mode == "lifecycle" and not sway.has_capability(1):
@@ -1109,6 +1177,14 @@ def run(args, runtime, wayland, log):
             except desktop_fixture.FixtureUnavailable as error:
                 raise Skip(str(error)) from error
             sway = Sway(wait_for(lambda _: sway_socket(runtime), "private Sway IPC socket", timeout))
+            pointer = OutputPointer(stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)),
+                                    wayland, OUTPUT, timeout)
+            keyboard = VirtualKeyboard(stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)),
+                                       wayland, timeout)
+            wait_for(lambda _: sway.has_capability(1) and sway.has_capability(2),
+                     "private pointer and keyboard", timeout)
+        if args.mode == "launcher_pickers":
+            record, recorder, env["XDG_DATA_DIRS"] = launcher_fixture(runtime)
             pointer = OutputPointer(stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)),
                                     wayland, OUTPUT, timeout)
             keyboard = VirtualKeyboard(stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)),
@@ -1182,6 +1258,10 @@ def run(args, runtime, wayland, log):
             assert "PRIVATE_MOCK_TRACK_" not in log.read_text()
         elif args.mode == "monitor-layout-privacy":
             monitor_layout_and_privacy(fake, expect)
+        elif args.mode == "launcher_pickers":
+            launcher_env = dict(env)
+            launcher_env.pop("__EGL_VENDOR_LIBRARY_FILENAMES", None)
+            launcher_pickers(args, launcher_env, pointer, keyboard, record, recorder, log, expect, timeout)
         elif args.mode == "notifications_dock_wallpaper":
             notifications_dock_wallpaper(runtime, fake, pointer, sway.outputs()[OUTPUT], expect, timeout, client, mock)
         elif args.mode == "corrupt-config":
@@ -1212,7 +1292,8 @@ def main():
     parser.add_argument("shell")
     parser.add_argument("mode", choices=("lifecycle", "fractional", "corrupt-config", "gpu-failure", "unicode",
                                          "ledger-pressure", "wallpaper-reconfigure", "monitor-layout-privacy",
-                                         "control_center_and_osd", "notifications_dock_wallpaper"))
+                                         "control_center_and_osd", "notifications_dock_wallpaper",
+                                         "launcher_pickers"))
     parser.add_argument("--mesa-vendor", required=True)
     parser.add_argument("--jgtctl")
     parser.add_argument("--sanitized", action="store_true")
@@ -1222,7 +1303,7 @@ def main():
     log = runtime / "shell-e2e.log"
     try:
         if (args.mode in ("lifecycle", "fractional", "ledger-pressure", "wallpaper-reconfigure",
-                           "control_center_and_osd", "notifications_dock_wallpaper")
+                           "control_center_and_osd", "notifications_dock_wallpaper", "launcher_pickers")
                 and not shutil.which("swaymsg")):
             raise Skip("swaymsg unavailable")
         run(args, runtime, wayland, log)

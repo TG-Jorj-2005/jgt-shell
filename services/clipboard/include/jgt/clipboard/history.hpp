@@ -62,6 +62,9 @@ public:
     // Load before saving. Call on a worker and move the restored model to the owning thread.
     Result<void> load(const std::filesystem::path& stateDirectory);
     Result<void> save();
+    // Write an owning-thread snapshot on the worker that holds the loaded file revision.
+    // Success advances this object's revision even if the owning thread has newer entries.
+    Result<void> saveSnapshot(const ClipboardHistory& snapshot);
     const std::list<HistoryEntry>& entries() const noexcept { return entries_; }
     std::size_t bytes() const noexcept { return bytes_; }
 

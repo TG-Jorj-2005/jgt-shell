@@ -13,10 +13,10 @@ jgt_set_warnings(jgt_shell_egl_vendor)
 jgt_enable_sanitizers(jgt_shell_egl_vendor)
 
 add_executable(jgt-shell main.cpp shell.cpp wallpaper.cpp)
-target_sources(jgt-shell PRIVATE desktop_services.cpp) # T6b service host
+target_sources(jgt-shell PRIVATE desktop_services.cpp app_launcher.cpp)
 target_link_libraries(jgt-shell PRIVATE
     jgt_build_info jgt_core jgt_diagnostics jgt_platform_api jgt_platform_os jgt_engine jgt_config
     jgt_theme jgt_ipc jgt_platform_wayland jgt_render_gles jgt_compositor_niri jgt_desktop
-    jgt_shell_egl_vendor PkgConfig::JGT_NOTIFY)
+    jgt_shell_egl_vendor jgt_services_launcher jgt_services_clipboard PkgConfig::JGT_NOTIFY)
 jgt_set_warnings(jgt-shell)
 jgt_enable_sanitizers(jgt-shell)

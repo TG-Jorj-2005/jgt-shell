@@ -119,6 +119,14 @@ struct ConfigSnapshot {
     struct Accessibility {
         bool reducedMotion = false;
     } accessibility;
+    struct Launcher {
+        std::vector<std::string> terminal;
+    } launcher;
+    struct Clipboard {
+        bool enabled = false;
+        bool persist = false;
+        bool images = false;
+    } clipboard;
     Shortcuts shortcuts;
 };
 

@@ -1,10 +1,15 @@
 #include "shell.hpp"
+#include "app_launcher.hpp"
 #include "desktop_services.hpp"
 #include "egl_vendor.hpp"
 #include "wallpaper.hpp"
 #include "desktop_panels_state.hpp"
 
+#include <jgt/clipboard/history.hpp>
+#include <jgt/desktop/launcher_view.hpp>
 #include <jgt/desktop/volume_osd.hpp>
+#include <jgt/launcher/emoji.hpp>
+#include <jgt/launcher/windows.hpp>
 
 #include <algorithm>
 #include <array>
@@ -242,13 +247,13 @@ struct Output {
 
     // T6c per-output surfaces and state.
     DockTrigger dockTrigger;
-    View toast, notificationCenter, gallery;
+    View toast, notificationCenter, gallery, launcher;
     std::vector<services::NotificationTarget> toastTargets;
     bool closeNotificationCenter = false;
     WallpaperGalleryState wallpaperGallery;
 
     auto renderViews() {
-        return std::array{&bar, &dock, &popup, &controlCenter, &volumeOsd, &toast, &notificationCenter, &gallery};
+        return std::array{&bar, &dock, &popup, &controlCenter, &volumeOsd, &toast, &notificationCenter, &gallery, &launcher};
     }
 
     desktop::Bar* barNode() const {
@@ -370,6 +375,57 @@ struct Stats {
     }
 };
 
+class LauncherClipboard final : public launcher::ClipboardWriter {
+public:
+    explicit LauncherClipboard(platform::ClipboardPort& port) : port_(port) {}
+    Result<void> writeText(std::string_view text, core::MonoTime deadline) noexcept override;
+
+private:
+    platform::ClipboardPort& port_;
+};
+
+struct LauncherState {
+    enum class Index { Unscanned, Scanning, Ready, Failed };
+    struct Target {
+        extensions::LauncherProvider* provider;
+        extensions::LauncherResultId id;
+    };
+
+    std::optional<desktop::LauncherMode> mode;
+    desktop::LauncherInput input;
+    std::vector<desktop::LauncherRow> rows;
+    std::vector<Target> targets;
+    std::string_view message;
+    bool dirty = false;
+    bool close = false;
+    Index index = Index::Unscanned;
+    std::size_t applicationsCount = 0;
+    extensions::QueryId query = 0;
+    std::stop_source cancellation;
+    std::array<extensions::RequestHandle, 4> requests;
+    extensions::RequestHandle activation;
+    core::TimerHandle queryTimer, actionTimer;
+    os::RequestHandle scan;
+    std::uint64_t scanGeneration = 0;
+    std::uint64_t windowsRevision = 0;
+
+    std::optional<AppLauncher> process;
+    std::optional<LauncherClipboard> clipboardWriter;
+    std::optional<launcher::ApplicationsProvider> applications;
+    std::optional<launcher::WindowsProvider> windows;
+    std::optional<launcher::CalculatorProvider> calculator;
+    std::optional<launcher::EmojiProvider> emoji;
+
+    clipboard::ClipboardHistory history;
+    std::shared_ptr<clipboard::ClipboardHistory> storage;
+    core::Subscription selection, hintRead, payloadRead;
+    os::RequestHandle load, save;
+    std::uint64_t saveGeneration = 0;
+    bool saving = false;
+    bool saveDirty = false;
+    bool storageReady = false;
+};
+
 class Shell {
 public:
     Shell(const Options& options, const os::XdgPaths& paths, config::ConfigSnapshot config,
@@ -469,6 +525,24 @@ private:
     Result<ipc::Json> desktopAction(std::string_view, const ipc::Json&);
     static bool desktopActionAllowed(std::string_view, const ipc::Json&);
 
+    Result<ipc::Json> launcherAction(desktop::LauncherMode, const ipc::Json&);
+    void closeLauncher(Output&);
+    void syncLauncher(Output&);
+    void handleLauncherInput(Output&, const wayland::InputEvent&);
+    void rescanLauncher();
+    void cancelLauncherQuery();
+    void queryLauncher();
+    void activateLauncher();
+    std::string_view launcherMessage() const;
+    ipc::Json launcherStatus() const;
+    void initLauncherProviders();
+    void initClipboardCapture();
+    void startClipboardCapture();
+    void clipboardOffer(const platform::ClipboardSelection*);
+    void readClipboardPayload(clipboard::CapturePlan, std::optional<std::string>);
+    void saveClipboardHistory();
+
+    LauncherState launcher_;
     NotificationsState notifications_;
     core::ResourcePolicy surfacePolicy_;
 
@@ -594,12 +668,16 @@ Result<void> Shell::startIpc() {
         {"wallpaper.next", {ipc::MethodClass::Action, [this](const Json& p) { return desktopAction("wallpaper.next", p); }}},
         {"wallpaper.set", {ipc::MethodClass::Action, [this](const Json& p) { return desktopAction("wallpaper.set", p); }}},
         {"wallpaper.gallery", {ipc::MethodClass::Action, [this](const Json& p) { return desktopAction("wallpaper.gallery", p); }}},
+        {"launcher.toggle", {ipc::MethodClass::Action, [this](const Json& p) { return launcherAction(desktop::LauncherMode::Universal, p); }}},
+        {"clipboard.toggle", {ipc::MethodClass::Action, [this](const Json& p) { return launcherAction(desktop::LauncherMode::Clipboard, p); }}},
+        {"emoji.toggle", {ipc::MethodClass::Action, [this](const Json& p) { return launcherAction(desktop::LauncherMode::Emoji, p); }}},
         {"bar.focus", {ipc::MethodClass::Action, [this](const Json& params) { return focusBar(params); }}},
     }, [](std::string_view method, ipc::MethodClass classification, const Json& params) {
         if (classification != ipc::MethodClass::Action || !params.is_object()) {
             return false;
         }
-        if (method == "quit" || method == "controlCenter.toggle") {
+        if (method == "quit" || method == "controlCenter.toggle" || method == "launcher.toggle" ||
+            method == "clipboard.toggle" || method == "emoji.toggle") {
             return params.empty();
         }
         if (method != "bar.focus") {
@@ -728,7 +806,7 @@ ipc::Json Shell::status() const {
         awaitingWallpaperRelease += background && output.background.buffer->busy();
         const auto surfaces = static_cast<int>(background) + output.bar.mapped() +
             output.dock.mapped() + output.popup.mapped() + output.controlCenter.mapped() + output.volumeOsd.mapped() +
-            output.toast.mapped() + output.notificationCenter.mapped() + output.gallery.mapped();
+            output.toast.mapped() + output.notificationCenter.mapped() + output.gallery.mapped() + output.launcher.mapped();
         const auto* wallpaper = output.background.buffer.get();
         auto& detail = details.emplace_back(Json{{"name", output.identity.name}, {"surfaces", surfaces},
             {"monitor_key_kind", monitorKeyKindName(output.monitorKeyKind)},
@@ -742,6 +820,7 @@ ipc::Json Shell::status() const {
             {"wallpaper_state", wallpaperState(output.background)},
             {"wallpaper_size", wallpaper ? Json{wallpaper->size().width, wallpaper->size().height} : Json(nullptr)},
             {"control_center_open", output.controlCenter.mapped()},
+            {"launcher_open", output.launcher.mapped()}, {"launcher_keyboard", output.launcher.keyboardEntered},
             {"control_center_keyboard", output.controlCenter.keyboardEntered},
             {"osd_visible", output.volumeOsd.mapped()},
             {"media_visible", output.bar.mapped() && bar && bar->mediaVisible()},
@@ -777,6 +856,7 @@ ipc::Json Shell::status() const {
         {"media_play_pause", media.playPause},
         {"media_playing", media.playback == services::PlaybackStatus::Playing},
         {"osd_keyboard_enters", osdKeyboardEnters_}}},
+        {"launcher", launcherStatus()},
         {"ready", ready_}, {"outputs", outputs_.size()}, {"output_details", std::move(details)},
         {"startup", stats_.startupJson()}, {"bar_focus_cooldown_ms", cooldown.count()},
         {"compositor_available", static_cast<bool>(snapshot_)}, {"safe_mode", options_.safeMode},
@@ -928,6 +1008,7 @@ Result<void> Shell::run() {
         }
     }
 
+    initClipboardCapture();
     const auto topology = [this](const auto&) {
         topologyChanged_ = true;
         schedule();
@@ -960,6 +1041,14 @@ Result<void> Shell::run() {
 
 void Shell::shutdown() {
     ipc_.reset();
+    cancelLauncherQuery();
+    launcher_.selection.cancel();
+    launcher_.hintRead.cancel();
+    launcher_.payloadRead.cancel();
+    launcher_.scan.cancel();
+    launcher_.load.cancel();
+    launcher_.save.cancel();
+    launcher_.windows.reset();
     osdTimer_.cancel();
     desktopServices_.shutdown();
     notifications_.timer.cancel();
@@ -1124,6 +1213,7 @@ void Shell::removeOutput(Output& output) {
     detach(output.notificationCenter);
     releaseGalleryTextures(output);
     detach(output.gallery);
+    closeLauncher(output);
     detach(output.dock);
     detach(output.bar);
 }
@@ -1411,6 +1501,8 @@ void Shell::handleInputs(std::span<const wayland::InputEvent> events) {
                 dispatch(output.toast, event, nullptr);
             } else if (output.notificationCenter.surface && output.notificationCenter.surface->id() == event.surface) {
                 dispatchNotificationCenter(output.notificationCenter, event);
+            } else if (output.launcher.surface && output.launcher.surface->id() == event.surface) {
+                handleLauncherInput(output, event);
             } else if (output.gallery.surface && output.gallery.surface->id() == event.surface) {
                 dispatch(output.gallery, event, nullptr);
             } else if (output.popup.surface && !output.closePopup && output.popup.surface->id() == event.surface) {
@@ -2323,6 +2415,7 @@ void Shell::pump() {
             return;
         }
         syncGallery(output);
+        syncLauncher(output);
         if (keyboardBar_ == &output && output.bar.surface->current().closed) {
             leaveBarKeyboard();
         }
@@ -2344,7 +2437,7 @@ void Shell::pump() {
             return;
         }
         for (auto* view : {&output.dock, &output.popup, &output.controlCenter, &output.volumeOsd,
-                           &output.toast, &output.notificationCenter, &output.gallery}) {
+                           &output.toast, &output.notificationCenter, &output.gallery, &output.launcher}) {
             if (auto result = render(*view); !result) {
                 handleRenderFailure(*view, result.error());
                 return;
@@ -2366,6 +2459,7 @@ void Shell::pump() {
 }
 
 #include "desktop_panels.inc"
+#include "launcher_panel.inc"
 
 } // namespace
 

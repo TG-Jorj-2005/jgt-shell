@@ -194,7 +194,7 @@ This is a Draft 2020-12 proposal for the schema shipped at `config/schemas/confi
         "showDescriptions": {"$ref": "#/$defs/on"},
         "rememberRecent": {"$ref": "#/$defs/on"},
         "recentLimit": {"type": "integer", "minimum": 0, "maximum": 50, "default": 12},
-        "terminal": {"anyOf": [{"$ref": "#/$defs/path"}, {"type": "null"}], "default": null},
+        "terminal": {"anyOf": [{"$ref": "#/$defs/path"}, {"$ref": "#/$defs/argv"}, {"type": "null"}], "default": null},
         "providers": {
           "type": "object", "additionalProperties": false,
           "properties": {
@@ -305,6 +305,7 @@ This is a Draft 2020-12 proposal for the schema shipped at `config/schemas/confi
       "properties": {
         "enabled": {"$ref": "#/$defs/off"},
         "persist": {"$ref": "#/$defs/off"},
+        "images": {"$ref": "#/$defs/off"},
         "maxEntries": {"type": "integer", "minimum": 1, "maximum": 100, "default": 100},
         "maxTextBytes": {"type": "integer", "minimum": 1, "maximum": 1048576, "default": 1048576},
         "maxImageBytes": {"type": "integer", "minimum": 1, "maximum": 8388608, "default": 8388608},
