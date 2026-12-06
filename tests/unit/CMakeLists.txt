@@ -127,9 +127,22 @@ target_sources(jgt_unit_tests PRIVATE services/network_bluetooth.cpp)
 
 target_sources(jgt_unit_tests PRIVATE desktop/t6c.cpp desktop/launcher.cpp desktop/style.cpp desktop/list_panel.cpp)
 
-if(NOT JGT_FAULT_INJECTION)
-    add_test(NAME shell_no_fault_hook
-        COMMAND "${CMAKE_COMMAND}" "-DSHELL=$<TARGET_FILE:jgt-shell>"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/recovery/no_fault_hook.cmake")
-    set_tests_properties(shell_no_fault_hook PROPERTIES LABELS unit TIMEOUT 20)
+# The supervision unit compiled as release builds compile it, without the fault hooks, in every
+# configuration. Fault builds also check the shell itself as a positive control.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(JGT_TEST_NOTIFY REQUIRED IMPORTED_TARGET libsystemd)
+add_library(jgt_supervision_production OBJECT "${PROJECT_SOURCE_DIR}/apps/shell/supervision.cpp")
+target_link_libraries(jgt_supervision_production PRIVATE
+    jgt_core jgt_diagnostics jgt_platform_os jgt_recovery PkgConfig::JGT_TEST_NOTIFY)
+jgt_set_warnings(jgt_supervision_production)
+if(JGT_FAULT_INJECTION)
+    set(jgt_no_fault_files "$<TARGET_OBJECTS:jgt_supervision_production>")
+    set(jgt_no_fault_control "-DCONTROL=$<TARGET_FILE:jgt-shell>")
+else()
+    set(jgt_no_fault_files "$<TARGET_OBJECTS:jgt_supervision_production>;$<TARGET_FILE:jgt-shell>")
+    set(jgt_no_fault_control "")
 endif()
+add_test(NAME shell_no_fault_hook
+    COMMAND "${CMAKE_COMMAND}" "-DFILES=${jgt_no_fault_files}" ${jgt_no_fault_control}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/recovery/no_fault_hook.cmake")
+set_tests_properties(shell_no_fault_hook PROPERTIES LABELS unit TIMEOUT 20)
