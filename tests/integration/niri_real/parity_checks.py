@@ -152,8 +152,10 @@ def main():
     rect, = sway.outputs().values()
     config = config / "jgt-shell"
     config.mkdir(mode=0o700)
+    # The dock auto-hides by default since T6c; the parity checks inspect its running apps.
     (config / "config.json").write_text(json.dumps({"schemaVersion": 1,
-        "bar": {"position": "top", "height": BAR_HEIGHT, "showSeconds": False}, "wallpaper": {"path": None}}))
+        "bar": {"position": "top", "height": BAR_HEIGHT, "showSeconds": False}, "wallpaper": {"path": None},
+        "dock": {"autoHide": False}}))
     with socket.socket(socket.AF_UNIX) as pointer, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
         enable_virtual_pointer(pointer, parent, TIMEOUT)
         wait_for(lambda _: sway.has_pointer(), "private virtual pointer", TIMEOUT)
