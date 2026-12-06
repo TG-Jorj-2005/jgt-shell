@@ -429,7 +429,7 @@ struct LauncherState {
     std::shared_ptr<clipboard::ClipboardHistory> storage;
     core::Subscription selection, hintRead, payloadRead;
     os::RequestHandle load, save;
-    std::uint64_t saveGeneration = 0;
+    std::uint64_t loadGeneration = 0, saveGeneration = 0;
     bool saving = false;
     bool saveDirty = false;
     bool storageReady = false;
@@ -603,6 +603,7 @@ private:
     ipc::Json launcherStatus() const;
     void initLauncherProviders();
     void initClipboardCapture();
+    bool restoreClipboardHistory(clipboard::HistoryFile);
     void startClipboardCapture();
     void clipboardOffer(const platform::ClipboardSelection*);
     void readClipboardPayload(clipboard::CapturePlan, std::optional<std::string>);

@@ -1114,6 +1114,35 @@ def launcher_pickers(args, env, pointer, keyboard, record, recorder, log, expect
         assert private not in json.dumps(status) and private not in log.read_text(), private
 
 
+CLIPBOARD_SEEDED = "seeded clipboard entry"
+CLIPBOARD_FRESH = "fresh clipboard entry"
+
+
+def clipboard_state():
+    return Path(os.environ["XDG_STATE_HOME"]) / "jgt-shell/clipboard.json"
+
+
+def clipboard_history(env, log, expect, timeout):
+    # Restore runs as a size probe and a bounded load on workers; the save is reserved first.
+    state = clipboard_state()
+    expect(lambda item: item["launcher"]["capture_enabled"] and item["launcher"]["clipboard_entries"] == 1,
+           "persisted clipboard history restored")
+    subprocess.run(["wl-copy", "--", CLIPBOARD_FRESH], env=env, check=True, timeout=timeout)
+    expect(lambda item: item["launcher"]["clipboard_entries"] == 2, "a new copy recorded")
+
+    def saved(_):
+        entries = json.loads(state.read_text())["entries"]
+        return len(entries) == 2 and entries
+
+    entries = wait_for(saved, "history saved with the new entry", timeout)
+    texts = sorted(bytes.fromhex(entry["bytes"]).decode() for entry in entries)
+    assert texts == sorted((CLIPBOARD_FRESH, CLIPBOARD_SEEDED)), texts
+    assert stat.S_IMODE(state.stat().st_mode) == 0o600
+    status = shell_status(Path(env["XDG_RUNTIME_DIR"]), timeout)
+    for private in (CLIPBOARD_FRESH, CLIPBOARD_SEEDED):
+        assert private not in json.dumps(status) and private not in log.read_text(), private
+
+
 def studio_file_action(runtime, timeout, expect, action, params):
     reply = shell_request(runtime, timeout, f"studio.{action}", params)
     request = reply["request"]
@@ -1304,7 +1333,8 @@ def run(args, runtime, wayland, log):
             return
 
         if args.mode in ("lifecycle", "fractional", "ledger-pressure", "wallpaper-reconfigure",
-                         "notifications_dock_wallpaper", "launcher_pickers", "studio_settings"):
+                         "notifications_dock_wallpaper", "launcher_pickers", "studio_settings",
+                         "clipboard_history"):
             sway = Sway(wait_for(lambda _: sway_socket(runtime), "private Sway IPC socket", timeout))
             assert set(sway.outputs()) == {OUTPUT}, "expected one initial headless output"
             if args.mode == "lifecycle" and not sway.has_capability(1):
@@ -1425,6 +1455,12 @@ def run(args, runtime, wayland, log):
             launcher_env = dict(env)
             launcher_env.pop("__EGL_VENDOR_LIBRARY_FILENAMES", None)
             launcher_pickers(args, launcher_env, pointer, keyboard, record, recorder, log, expect, timeout)
+        elif args.mode == "clipboard_history":
+            if not shutil.which("wl-copy"):
+                raise Skip("wl-copy unavailable")
+            copy_env = dict(env)
+            copy_env.pop("__EGL_VENDOR_LIBRARY_FILENAMES", None)
+            clipboard_history(copy_env, log, expect, timeout)
         elif args.mode == "studio_settings":
             panel_env = dict(env)
             panel_env.pop("__EGL_VENDOR_LIBRARY_FILENAMES", None)
@@ -1466,7 +1502,7 @@ def main():
     parser.add_argument("mode", choices=("lifecycle", "fractional", "corrupt-config", "gpu-failure", "unicode",
                                          "ledger-pressure", "wallpaper-reconfigure", "monitor-layout-privacy",
                                          "control_center_and_osd", "notifications_dock_wallpaper",
-                                         "launcher_pickers", "studio_settings"))
+                                         "launcher_pickers", "studio_settings", "clipboard_history"))
     parser.add_argument("--mesa-vendor", required=True)
     parser.add_argument("--jgtctl")
     parser.add_argument("--sanitized", action="store_true")
@@ -1477,7 +1513,7 @@ def main():
     try:
         if (args.mode in ("lifecycle", "fractional", "ledger-pressure", "wallpaper-reconfigure",
                            "control_center_and_osd", "notifications_dock_wallpaper", "launcher_pickers",
-                           "studio_settings")
+                           "studio_settings", "clipboard_history")
                 and not shutil.which("swaymsg")):
             raise Skip("swaymsg unavailable")
         run(args, runtime, wayland, log)
@@ -1628,6 +1664,16 @@ if __name__ == "__main__":
             config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
             config.parent.mkdir(mode=0o700, exist_ok=True)
             config.write_text('{"schemaVersion":1,"profiles":{"graphics":{"mode":"lite"}},"dock":{"autoHide":false}}')
+        elif len(sys.argv) > 2 and sys.argv[2] == "clipboard_history":
+            config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
+            config.parent.mkdir(mode=0o700, exist_ok=True)
+            config.write_text('{"schemaVersion":1,"dock":{"autoHide":false},'
+                              '"clipboard":{"enabled":true,"persist":true}}')
+            state = clipboard_state()
+            state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            seeded = {"kind": "text", "pinned": True, "bytes": CLIPBOARD_SEEDED.encode().hex()}
+            state.write_text(json.dumps({"schemaVersion": 1, "entries": [seeded]}))
+            state.chmod(0o600)
         elif len(sys.argv) > 2 and sys.argv[2] in ("unicode", "control_center_and_osd", "studio_settings"):
             # rendered_outputs() counts a mapped dock; the schema default hides it.
             config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"

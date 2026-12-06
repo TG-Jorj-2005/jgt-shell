@@ -6,6 +6,7 @@
 #include <optional>
 #include <string_view>
 
+#include <jgt/os/unique_fd.hpp>
 #include <jgt/platform/clipboard.hpp>
 
 namespace jgt::clipboard {
@@ -17,6 +18,8 @@ inline constexpr std::size_t maxHistoryEntries = 50;
 inline constexpr std::size_t maxHistoryText = 256 * 1024;
 inline constexpr std::size_t maxHistoryImage = 4 * 1024 * 1024;
 inline constexpr std::size_t maxHistoryBytes = 64 * 1024 * 1024;
+// Hex encoding doubles each payload; the rest is the JSON envelope.
+inline constexpr std::size_t maxHistoryFileBytes = 2 * maxHistoryBytes + 8192;
 
 struct HistoryOptions {
     bool enabled = false;
@@ -40,6 +43,12 @@ struct CapturePlan {
     bool mayRead(std::optional<std::string_view> hint) const noexcept;
 };
 
+// A persisted history opened for a bounded restore. No descriptor means there is no file.
+struct HistoryFile {
+    os::UniqueFd descriptor;
+    std::size_t size = 0;
+};
+
 struct HistoryEntry {
     std::string id;
     HistoryKind kind;
@@ -59,7 +68,12 @@ public:
     bool pin(std::string_view id, bool pinned) noexcept;
     bool erase(std::string_view id) noexcept;
     std::vector<std::string> searchText(std::string_view query, std::size_t maxResults) const;
+    // Open the history file (no symlinks, owner-only, at most maxHistoryFileBytes) and report its
+    // size, so the caller can reserve memory for the restore before load(). Call on a worker.
+    Result<HistoryFile> probe(const std::filesystem::path& stateDirectory) const;
     // Load before saving. Call on a worker and move the restored model to the owning thread.
+    // A probed file is read through the same descriptor and never past its probed size.
+    Result<void> load(const std::filesystem::path& stateDirectory, HistoryFile file);
     Result<void> load(const std::filesystem::path& stateDirectory);
     Result<void> save();
     // Write an owning-thread snapshot on the worker that holds the loaded file revision.

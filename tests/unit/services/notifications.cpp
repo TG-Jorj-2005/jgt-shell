@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <jgt/os/unique_fd.hpp>
 
+#include "foreign_endian.hpp"
 #include "notifications/wire.hpp"
 
 using namespace jgt;
@@ -147,6 +148,49 @@ TEST_CASE("Notification hint decoder rejects only malformed requests", "[unit][n
         CHECK(notification.urgency == NotificationUrgency::Critical);
         REQUIRE(static_cast<bool>(notification.image) == expectImage);
         if (expectImage) CHECK(notification.image->rgba == std::vector<std::uint8_t>{1, 2, 3, 4});
+    } else {
+        REQUIRE_FALSE(parsed);
+        CHECK(parsed.error().code == ErrorCode::DBUS_003);
+    }
+}
+
+TEST_CASE("Notification hints from a foreign-endian sender walk numeric arrays within the budget", "[unit][notifications]") {
+    // sd-bus cannot point into a byte-swapped array of multi-byte elements, so these are walked
+    // one budget unit per element instead of rejecting the notification.
+    std::size_t count = 16;
+    bool valid = true;
+    SECTION("small unknown array is accepted") {}
+    SECTION("an array past the hint budget is rejected") {
+        count = 4096;
+        valid = false;
+    }
+    jgt::test::ForeignWriter body;
+    const auto hints = body.beginArray(8);
+    const auto entry = [&](std::string_view key, std::string_view signature) {
+        body.align(8);
+        body.string(key);
+        body.signature(signature);
+    };
+    entry("resident", "b");
+    body.put(std::uint32_t{1});
+    entry("transient", "b");
+    body.put(std::uint32_t{1});
+    entry("urgency", "y");
+    body.byte(2);
+    entry("vendor", "an");
+    const auto values = body.beginArray(2);
+    for (std::size_t i = 0; i < count; ++i) body.put(static_cast<std::int16_t>(i));
+    body.endArray(values);
+    body.endArray(hints);
+    jgt::test::ForeignMessage message("a{sv}", body.bytes);
+
+    Notification notification;
+    auto parsed = readHints(message.message.get(), notification);
+    if (valid) {
+        REQUIRE(parsed);
+        CHECK(notification.resident);
+        CHECK(notification.transient);
+        CHECK(notification.urgency == NotificationUrgency::Critical);
     } else {
         REQUIRE_FALSE(parsed);
         CHECK(parsed.error().code == ErrorCode::DBUS_003);

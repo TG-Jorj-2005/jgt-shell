@@ -324,42 +324,56 @@ void Shell::initClipboardCapture() {
     launcher_.history = clipboard::ClipboardHistory(options);
     if (options.persist && ensureWorkers()) {
         launcher_.storage = std::make_shared<clipboard::ClipboardHistory>(options);
-        // Restore holds the file text, its parsed JSON and the decoded entries at once: reserve
-        // three times the file size (the worker still caps the read). A failed stat reserves
-        // only the fixed overhead; the load then reports the missing or unreadable file.
-        std::size_t peak = 64 * 1024;
-        struct stat file {};
-        const auto historyFile = paths_.path(os::XdgDir::State) / "clipboard.json";
-        if (!paths_.path(os::XdgDir::State).empty() && ::lstat(historyFile.c_str(), &file) == 0 && S_ISREG(file.st_mode)) {
-            peak += 3 * static_cast<std::size_t>(file.st_size);
-        }
-        auto loaded = workers_->submit<clipboard::ClipboardHistory>({{0, 8}, 1}, core::deadlineAfter(seconds(5)),
-            os::JobPriority::Background, peak,
-            [paths = paths_, storage = launcher_.storage](os::CancellationToken token) -> Result<clipboard::ClipboardHistory> {
+        // Probe on a worker first: the restore is admitted for the size of the descriptor it reads.
+        auto probed = workers_->submit<clipboard::HistoryFile>({{0, 8}, ++launcher_.loadGeneration},
+            core::deadlineAfter(seconds(5)), os::JobPriority::Background, 0,
+            [paths = paths_, storage = launcher_.storage](os::CancellationToken token) -> Result<clipboard::HistoryFile> {
                 if (token.stopRequested()) return fail(ErrorCode::LAUNCHUI_003, "Clipboard restore cancelled");
                 if (auto directory = paths.ensureDir(os::XdgDir::State); !directory)
                     return std::unexpected(directory.error());
-                if (auto result = storage->load(paths.path(os::XdgDir::State)); !result)
-                    return std::unexpected(result.error());
-                // The storage object keeps only the file revision; the owning thread keeps the entries.
-                auto restored = *storage;
-                for (const auto& entry : restored.entries()) storage->erase(entry.id);
-                return restored;
-            }, [this](Result<clipboard::ClipboardHistory> history) {
-                if (history) {
-                    launcher_.history = std::move(*history);
-                    launcher_.storageReady = true;
-                    if (launcher_.mode == LauncherMode::Clipboard) queryLauncher();
-                } else log(ModuleId::Desktop, ErrorCode::CLIPBOARD_001);
-                startClipboardCapture();
+                return storage->probe(paths.path(os::XdgDir::State));
+            }, [this](Result<clipboard::HistoryFile> file) {
+                if (!file || !restoreClipboardHistory(std::move(*file))) {
+                    log(ModuleId::Desktop, ErrorCode::CLIPBOARD_001);
+                    startClipboardCapture();
+                }
             });
-        if (loaded) {
-            launcher_.load = std::move(*loaded);
+        if (probed) {
+            launcher_.load = std::move(*probed);
             return;
         }
     }
     if (options.persist) log(ModuleId::Desktop, ErrorCode::CLIPBOARD_001);
     startClipboardCapture();
+}
+
+bool Shell::restoreClipboardHistory(clipboard::HistoryFile file) {
+    // Restore holds the file text, its parsed JSON tree and the decoded entries at once, then
+    // copies the entries out of the storage object: three times the file size is an estimate
+    // of that peak (maxHistoryFileBytes bounds the product). The read never passes file.size.
+    const auto peak = 64 * 1024 + 3 * std::min(file.size, clipboard::maxHistoryFileBytes);
+    auto loaded = workers_->submit<clipboard::ClipboardHistory>({{0, 8}, ++launcher_.loadGeneration},
+        core::deadlineAfter(seconds(5)), os::JobPriority::Background, peak,
+        [paths = paths_, storage = launcher_.storage, file = std::move(file)](os::CancellationToken token) mutable
+            -> Result<clipboard::ClipboardHistory> {
+            if (token.stopRequested()) return fail(ErrorCode::LAUNCHUI_003, "Clipboard restore cancelled");
+            if (auto result = storage->load(paths.path(os::XdgDir::State), std::move(file)); !result)
+                return std::unexpected(result.error());
+            // The storage object keeps only the file revision; the owning thread keeps the entries.
+            auto restored = *storage;
+            for (const auto& entry : restored.entries()) storage->erase(entry.id);
+            return restored;
+        }, [this](Result<clipboard::ClipboardHistory> history) {
+            if (history) {
+                launcher_.history = std::move(*history);
+                launcher_.storageReady = true;
+                if (launcher_.mode == LauncherMode::Clipboard) queryLauncher();
+            } else log(ModuleId::Desktop, ErrorCode::CLIPBOARD_001);
+            startClipboardCapture();
+        });
+    if (!loaded) return false;
+    launcher_.load = std::move(*loaded);
+    return true;
 }
 
 void Shell::startClipboardCapture() {
@@ -415,12 +429,19 @@ void Shell::readClipboardPayload(clipboard::CapturePlan plan, std::optional<std:
 
 void Shell::saveClipboardHistory() {
     if (!launcher_.saveDirty || launcher_.saving || !launcher_.storageReady) return;
-    // Peak while saving: the snapshot copy (1x), hex payloads in the JSON tree (2x), the serialized
-    // text (2x) and the previous file read for the revision check (about 2x).
-    const auto peak = 7 * launcher_.history.bytes() + 64 * 1024;
+    // The snapshot copy is reserved before it is made and held until the job ends. The worker
+    // then holds hex payloads in the JSON tree (2x) and the serialized text (2x); the revision
+    // check streams the previous file, so its size does not count. The multipliers are estimates.
+    const auto bytes = launcher_.history.bytes();
+    auto reservation = decodeLedger_->reserve(bytes + sizeof(clipboard::ClipboardHistory));
+    if (!reservation) {
+        log(ModuleId::Desktop, ErrorCode::CLIPBOARD_001);
+        return;
+    }
+    const auto peak = 4 * bytes + 128 * 1024;
     auto save = workers_->submit<void>({{0, 9}, ++launcher_.saveGeneration}, core::deadlineAfter(seconds(5)),
         os::JobPriority::Background, peak,
-        [storage = launcher_.storage, snapshot = launcher_.history](os::CancellationToken token) {
+        [storage = launcher_.storage, snapshot = launcher_.history, copy = std::move(*reservation)](os::CancellationToken token) {
             if (token.stopRequested()) return Result<void>(fail(ErrorCode::LAUNCHUI_003, "Clipboard save cancelled"));
             return storage->saveSnapshot(snapshot);
         }, [this](Result<void> result) {

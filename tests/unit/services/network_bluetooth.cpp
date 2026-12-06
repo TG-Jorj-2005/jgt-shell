@@ -7,6 +7,8 @@
 #include <unistd.h>
 
 #include "bluetooth/bluetooth_values.hpp"
+#include "dbus/properties.hpp"
+#include "foreign_endian.hpp"
 #include "network/network_values.hpp"
 
 using namespace jgt;
@@ -254,4 +256,22 @@ TEST_CASE("BlueZ ObjectManager bounds records and isolates invalid interfaces", 
         CHECK(value->model.adapters.size() == maxAdapters);
         CHECK(value->model.devices.size() == maxDevices);
     }
+}
+
+TEST_CASE("D-Bus value skipping walks foreign-endian numeric arrays within the budget", "[unit][dbus-values]") {
+    // sd-bus cannot point into a byte-swapped array of multi-byte elements; the skip walks it.
+    jgt::test::ForeignWriter body;
+    body.signature("au");
+    const auto values = body.beginArray(4);
+    for (std::uint32_t i = 0; i < 32; ++i) body.put(i);
+    body.endArray(values);
+    jgt::test::ForeignMessage message("v", body.bytes);
+    unsigned budget = 64;
+    bool expected = true;
+    SECTION("within the budget") {}
+    SECTION("past the budget") {
+        budget = 16;
+        expected = false;
+    }
+    CHECK(dbus::detail::skipBounded(message.message.get(), budget) == expected);
 }

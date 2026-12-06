@@ -1,10 +1,12 @@
 #include <jgt/clipboard/history.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <format>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 
 #include <jgt/core/detail/bounded_json.hpp>
 #include <jgt/os/atomic_file.hpp>
@@ -13,7 +15,7 @@ namespace jgt::clipboard {
 namespace {
 
 using nlohmann::json;
-constexpr std::size_t maxFileBytes = 2 * maxHistoryBytes + 8192;
+constexpr std::size_t maxFileBytes = maxHistoryFileBytes;
 constexpr std::string_view pngSignature = "\x89PNG\r\n\x1a\n";
 
 std::string encode(std::string_view bytes) {
@@ -65,7 +67,43 @@ bool validEntry(const json& entry) {
 
 } // namespace
 
-Result<void> ClipboardHistory::load(const std::filesystem::path& stateDirectory) try {
+Result<HistoryFile> ClipboardHistory::probe(const std::filesystem::path& stateDirectory) const try {
+    if (!stateDirectory.is_absolute()) {
+        return storageError("Clipboard state directory must be absolute");
+    }
+    auto file = os::openFileForRead(stateDirectory / "clipboard.json");
+    if (!file) {
+        if (file.error().systemError != ENOENT) {
+            return std::unexpected(file.error());
+        }
+        return HistoryFile{os::UniqueFd(), 0};
+    }
+    struct stat status {};
+    if (::fstat(file->get(), &status) != 0 || status.st_uid != ::geteuid() || (status.st_mode & 0077) != 0) {
+        return storageError("Clipboard history permissions are unsafe");
+    }
+    if (status.st_size < 0 || std::cmp_greater(status.st_size, maxFileBytes)) {
+        return fail(ErrorCode::CLIPBOARD_001, "Clipboard history exceeds its size limit", EFBIG);
+    }
+    return HistoryFile{std::move(*file), static_cast<std::size_t>(status.st_size)};
+} catch (const std::bad_alloc&) {
+    return fail(ErrorCode::CORE_003, "Clipboard history allocation failed");
+}
+
+Result<void> ClipboardHistory::load(const std::filesystem::path& stateDirectory) {
+    if (!options_.enabled || !options_.persist) {
+        return {};
+    }
+    auto file = probe(stateDirectory);
+    if (!file) {
+        loadedFile_.clear();
+        savedHash_.reset();
+        return std::unexpected(file.error());
+    }
+    return load(stateDirectory, std::move(*file));
+}
+
+Result<void> ClipboardHistory::load(const std::filesystem::path& stateDirectory, HistoryFile file) try {
     if (!options_.enabled || !options_.persist) {
         return {};
     }
@@ -75,21 +113,14 @@ Result<void> ClipboardHistory::load(const std::filesystem::path& stateDirectory)
         return storageError("Clipboard state directory must be absolute");
     }
     const auto path = stateDirectory / "clipboard.json";
-    const auto file = os::openFileForRead(path);
-    if (!file) {
-        if (file.error().systemError != ENOENT) {
-            return std::unexpected(file.error());
-        }
+    if (!file.descriptor) {
         entries_.clear();
         bytes_ = 0;
         loadedFile_ = path;
         return {};
     }
-    struct stat status {};
-    if (::fstat(file->get(), &status) != 0 || status.st_uid != ::geteuid() || (status.st_mode & 0077) != 0) {
-        return storageError("Clipboard history permissions are unsafe");
-    }
-    const auto raw = os::readFileBounded(file->get(), maxFileBytes);
+    // The caller reserved memory for the probed size: a file that grew since is refused (EFBIG).
+    const auto raw = os::readFileBounded(file.descriptor.get(), std::min(file.size, maxFileBytes));
     if (!raw) {
         // Keep oversized or unreadable files in place and prevent a subsequent save.
         return std::unexpected(raw.error());

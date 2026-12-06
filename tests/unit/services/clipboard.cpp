@@ -1,3 +1,6 @@
+#include <cerrno>
+#include <fstream>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <jgt/clipboard/history.hpp>
@@ -135,4 +138,56 @@ TEST_CASE("Clipboard history preserves a corrupt file before allowing recovery",
     CHECK(jgt::os::readFileBounded(archived, 8192).value() == corrupt);
     REQUIRE(history.save());
     CHECK(jgt::os::readFileBounded(archived, 8192).value() == corrupt);
+}
+
+TEST_CASE("Clipboard restore reads only the probed size through the probed descriptor", "[unit][clipboard]") {
+    jgt::test::TempDirectory temp;
+    const auto path = temp.path / "clipboard.json";
+    const HistoryOptions options{.enabled = true, .persist = true};
+
+    ClipboardHistory missing(options);
+    auto none = missing.probe(temp.path);
+    REQUIRE(none);
+    CHECK_FALSE(none->descriptor);
+    REQUIRE(missing.load(temp.path, std::move(*none)));
+    CHECK(missing.entries().empty());
+
+    ClipboardHistory first(options);
+    REQUIRE(first.load(temp.path));
+    REQUIRE(first.record(selection(), 1, std::nullopt, "kept").value());
+    REQUIRE(first.save());
+    const auto saved = jgt::os::readFileBounded(path, 8192).value();
+
+    SECTION("a file that grows after the probe is refused and kept") {
+        ClipboardHistory history(options);
+        auto probed = history.probe(temp.path);
+        REQUIRE(probed);
+        CHECK(probed->size == saved.size());
+        {
+            std::ofstream grow(path, std::ios::binary | std::ios::app);
+            grow << std::string(4096, ' ');
+        }
+        const auto loaded = history.load(temp.path, std::move(*probed));
+        REQUIRE_FALSE(loaded);
+        CHECK(loaded.error().systemError == EFBIG);
+        CHECK(history.entries().empty());
+        CHECK_FALSE(history.save());
+        CHECK(std::filesystem::file_size(path) == saved.size() + 4096);
+    }
+    SECTION("a file replaced after the probe is read from the probed descriptor") {
+        ClipboardHistory history(options);
+        auto probed = history.probe(temp.path);
+        REQUIRE(probed);
+        REQUIRE(jgt::os::atomicWrite(path, R"({"schemaVersion":1,"entries":[]})"));
+        REQUIRE(history.load(temp.path, std::move(*probed)));
+        REQUIRE(history.entries().size() == 1);
+        CHECK(history.entries().front().bytes == "kept");
+    }
+    SECTION("a file over the history size limit is refused before any read") {
+        std::filesystem::resize_file(path, maxHistoryFileBytes + 1);
+        ClipboardHistory history(options);
+        const auto probed = history.probe(temp.path);
+        REQUIRE_FALSE(probed);
+        CHECK(probed.error().systemError == EFBIG);
+    }
 }
