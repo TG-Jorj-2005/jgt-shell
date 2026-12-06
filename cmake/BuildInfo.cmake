@@ -44,6 +44,7 @@ inline constexpr std::string_view version = "@VERSION@";
 inline constexpr std::string_view revision = "@revision@";
 inline constexpr std::string_view description = "@description@";
 inline constexpr std::string_view type = "@BUILD_TYPE@";
+inline constexpr std::string_view compiler = "@COMPILER@";
 inline constexpr bool dirty = @dirty@;
 inline constexpr std::string_view versionLine =
     "@VERSION@ revision=@revision@ describe=@description@ dirty=@dirty@ build_type=@BUILD_TYPE@";

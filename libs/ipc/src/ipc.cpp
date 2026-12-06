@@ -56,11 +56,13 @@ std::string descriptorPath(int fd) {
     return "/proc/self/fd/" + std::to_string(fd);
 }
 
-bool sameUid(int fd) {
+bool sameUid(int fd, pid_t* pid = nullptr) {
     ucred credentials{};
     socklen_t size = sizeof(credentials);
-    return ::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &size) == 0 &&
-        size == sizeof(credentials) && credentials.uid == ::getuid();
+    if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &size) != 0 ||
+        size != sizeof(credentials) || credentials.uid != ::getuid()) return false;
+    if (pid) *pid = credentials.pid;
+    return true;
 }
 
 std::size_t frameSize(const char* header) {
@@ -580,7 +582,7 @@ Result<std::unique_ptr<Server>> Server::start(core::EventLoop& loop, const os::X
 }
 
 Result<Json> request(const os::XdgPaths& paths, std::string_view method, const Json& params,
-                     core::MonoDuration timeout) try {
+                     core::MonoDuration timeout, pid_t* peerPid) try {
     const auto deadline = core::deadlineAfter(timeout);
     auto addr = address(paths);
     if (!addr) {
@@ -603,7 +605,8 @@ Result<Json> request(const os::XdgPaths& paths, std::string_view method, const J
             return fail(ErrorCode::IPC_001, "IPC connection failed", error == 0 ? errno : error);
         }
     }
-    if (!sameUid(fd.get())) {
+    pid_t pid = 0;
+    if (!sameUid(fd.get(), &pid)) {
         return fail(ErrorCode::SEC_001, "IPC server UID does not match");
     }
     auto hello = exchange(fd.get(), {{"id", 1}, {"method", "hello"},
@@ -615,7 +618,9 @@ Result<Json> request(const os::XdgPaths& paths, std::string_view method, const J
         (*hello)["version"] != 1 || !hello->contains("protocol") || (*hello)["protocol"] != protocol) {
         return fail(ErrorCode::IPC_003, "IPC server did not negotiate version one");
     }
-    return exchange(fd.get(), {{"id", 2}, {"method", method}, {"params", params}}, deadline);
+    auto reply = exchange(fd.get(), {{"id", 2}, {"method", method}, {"params", params}}, deadline);
+    if (reply && peerPid) *peerPid = pid;
+    return reply;
 } catch (const nlohmann::json::exception&) {
     return fail(malformed, "IPC JSON is invalid");
 }

@@ -34,6 +34,7 @@ add_custom_target(jgt_build_info_header ALL
         "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
         "-DHEADER=${jgt_build_info_dir}/jgt/build_info.hpp"
         "-DVERSION=${PROJECT_VERSION}" "-DBUILD_TYPE=${CMAKE_BUILD_TYPE}"
+        "-DCOMPILER=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
         -P "${PROJECT_SOURCE_DIR}/cmake/BuildInfo.cmake"
     VERBATIM)
 add_library(jgt_build_info INTERFACE)

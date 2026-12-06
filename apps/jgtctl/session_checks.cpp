@@ -158,7 +158,7 @@ Json niriVersion(int fd, core::MonoTime deadline) {
     std::string line;
     std::array<char, 1024> bytes{};
     while (line.size() < 4096 && ready(fd, POLLIN, deadline)) {
-        const auto received = ::recv(fd, bytes.data(), bytes.size(), 0);
+        const auto received = ::recv(fd, bytes.data(), std::min(bytes.size(), 4096 - line.size()), 0);
         if (received < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (received <= 0) break;
         line.append(bytes.data(), static_cast<std::size_t>(received));

@@ -54,14 +54,14 @@ std::optional<Options> options(std::span<char* const> args) {
     return flags;
 }
 
-std::string readText(const fs::path& path, std::size_t limit) {
-    auto bytes = os::readFileBounded(path, limit);
+std::string readText(const fs::path& path, std::size_t limit, std::optional<core::MonoTime> deadline = {}) {
+    auto bytes = os::readFileBounded(path, limit, deadline);
     return bytes ? std::move(*bytes) : std::string{};
 }
 
-void checkOs(Report& report) {
-    auto bytes = readText("/etc/os-release", 16384);
-    if (bytes.empty()) bytes = readText("/usr/lib/os-release", 16384);
+void checkOs(Report& report, std::optional<core::MonoTime> deadline = {}) {
+    auto bytes = readText("/etc/os-release", 16384, deadline);
+    if (bytes.empty()) bytes = readText("/usr/lib/os-release", 16384, deadline);
     std::istringstream lines(bytes);
     Json observed = Json::object();
     for (std::string line; std::getline(lines, line);) {
@@ -92,14 +92,20 @@ Json memoryValue(std::string_view meminfo, std::string_view name) {
     return result.ec == std::errc{} ? Json(number) : Json(nullptr);
 }
 
-void checkHardware(Report& report, std::string_view memory) {
+void checkHardware(Report& report, std::string_view memory, std::optional<core::MonoTime> deadline = {}) {
     const auto cpu = ::sysconf(_SC_NPROCESSORS_ONLN);
     const auto total = memoryValue(memory, "MemTotal:");
     report.check("hardware", "hardware.capacity", cpu > 0 && !total.is_null() ? Status::Ok : Status::Unavailable,
                  {{"onlineCpus", cpu > 0 ? Json(cpu) : Json(nullptr)}, {"memTotalKiB", total}});
     Json drm = Json::array();
     std::error_code ec;
+    std::size_t inspected = 0;
+    bool limited = false;
     for (fs::directory_iterator it("/sys/class/drm", ec), end; !ec && it != end; it.increment(ec)) {
+        if (deadline && (++inspected > 4096 || core::MonoClock::now() >= *deadline || drm.size() == 64)) {
+            limited = true;
+            break;
+        }
         const auto name = it->path().filename().native();
         if (!name.starts_with("card") || name.size() == 4 ||
             name.find_first_not_of("0123456789", 4) != name.npos) continue;
@@ -107,21 +113,27 @@ void checkHardware(Report& report, std::string_view memory) {
         // directory once, then read only these two attributes without following links.
         const os::UniqueFd device(::open((it->path() / "device").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
         if (!device) continue;
-        const auto vendorValue = os::readFileBoundedAt(device.get(), "vendor", 4096);
-        if (!vendorValue) continue;
+        const auto vendorValue = os::readFileBoundedAt(device.get(), "vendor", 4096, deadline);
+        if (!vendorValue) {
+            limited |= vendorValue.error().systemError == EFBIG || vendorValue.error().systemError == ETIMEDOUT;
+            continue;
+        }
         auto vendor = *vendorValue;
         if (vendor.ends_with('\n')) vendor.pop_back();
         if (vendor.size() != 6 || !vendor.starts_with("0x") ||
             vendor.find_first_not_of("0123456789abcdefABCDEF", 2) != vendor.npos) continue;
-        const auto boot = os::readFileBoundedAt(device.get(), "boot_vga", 4096);
+        const auto boot = os::readFileBoundedAt(device.get(), "boot_vga", 4096, deadline);
+        if (!boot) limited |= boot.error().systemError == EFBIG || boot.error().systemError == ETIMEDOUT;
         Json bootVga = nullptr;
         if (boot && (*boot == "1\n" || *boot == "0\n")) bootVga = (*boot == "1\n");
         drm.push_back({{"vendor", vendor}, {"bootVga", bootVga}});
-        if (drm.size() == 64) break;
+        if (drm.size() == 64 && !deadline) break;
     }
     // Decide the status before moving: argument evaluation order is unspecified.
     const auto status = drm.empty() ? Status::Unavailable : Status::Ok;
-    report.check("hardware", "hardware.drm", status, {{"devices", std::move(drm)}});
+    Json observed{{"devices", std::move(drm)}};
+    if (limited || (deadline && core::MonoClock::now() >= *deadline)) observed["limited"] = true;
+    report.check("hardware", "hardware.drm", status, std::move(observed));
 }
 
 Json pressure(std::string_view line) {
@@ -330,6 +342,18 @@ void checkGraphics(Report& report, bool enabled) {
 
 } // namespace
 
+void reportMachineChecks(Report& report) {
+    checkOs(report, core::deadlineAfter(std::chrono::seconds(1)));
+    const auto deadline = core::deadlineAfter(std::chrono::seconds(1));
+    checkHardware(report, readText("/proc/meminfo", 32 * 1024, deadline), deadline);
+    checkNiri(report);
+}
+
+void reportGraphicsChecks(Report& report, const Result<Json>& status, bool probe) {
+    checkLiveGraphics(report, status);
+    if (probe) checkGraphics(report, true);
+}
+
 std::string_view codeId(ErrorCode code) {
     const auto* entry = errorInfo(code);
     return entry ? entry->id : "";
@@ -340,7 +364,7 @@ bool shellOffline(const Error& error) {
         (error.systemError == ENOENT || error.systemError == ECONNREFUSED);
 }
 
-Result<Json> requestShell(const os::XdgPaths& paths, std::string_view method, const Json& params) {
+Result<Json> requestShell(const os::XdgPaths& paths, std::string_view method, const Json& params, pid_t* peerPid) {
     const auto& runtime = paths.path(os::XdgDir::Runtime);
     std::error_code ec;
     // Confirm absence without a connect attempt where the sandbox denies socket access.
@@ -348,11 +372,11 @@ Result<Json> requestShell(const os::XdgPaths& paths, std::string_view method, co
         (!ec || ec == std::errc::no_such_file_or_directory)) {
         return fail(ErrorCode::IPC_001, "Shell IPC socket is absent", ENOENT);
     }
-    return ipc::request(paths, method, params);
+    return ipc::request(paths, method, params, std::chrono::seconds(2), peerPid);
 }
 
-Result<Json> shellStatus(const os::XdgPaths& paths) {
-    auto status = requestShell(paths, "status");
+Result<Json> shellStatus(const os::XdgPaths& paths, pid_t* peerPid) {
+    auto status = requestShell(paths, "status", Json::object(), peerPid);
     if (status && !status->is_object()) return fail(ErrorCode::IPC_004, "Shell status reply is invalid");
     return status;
 }

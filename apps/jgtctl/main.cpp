@@ -42,6 +42,7 @@ int usage() {
                  "       launcher toggle | clipboard toggle | emoji toggle | studio toggle | settings toggle |\n"
                  "       wallpaper next|set PATH|gallery | recovery status|list [--json] |\n"
                  "       recovery restore --last-known-good |\n"
+                 "       report create --redact [--output DIR] [--probe-graphics] |\n"
                  "       recovery safe-mode --clear | migrate --from DIRECTORY [--apply] | shortcuts export\n";
     return Usage;
 }
@@ -118,6 +119,9 @@ int run(int argc, char** argv) {
     }
     if (command == "doctor") {
         return doctor(*paths, {argv + 2, static_cast<std::size_t>(argc - 2)});
+    }
+    if (command == "report") {
+        return createReport(*paths, {argv + 2, static_cast<std::size_t>(argc - 2)});
     }
     if (command == "diagnostics" && argc == 2) {
         return showDiagnostics(*paths);

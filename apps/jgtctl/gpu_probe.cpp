@@ -118,7 +118,9 @@ struct Child {
     }
 };
 
-bool spawn(Child& child, const fs::path& path, int output, bool audio) {
+enum class Diagnostic { Graphics, Audio, Isolated };
+
+bool spawn(Child& child, const fs::path& path, std::span<std::string> arguments, int output, Diagnostic kind) {
     posix_spawn_file_actions_t actions;
     if (::posix_spawn_file_actions_init(&actions) != 0) {
         return false;
@@ -139,7 +141,7 @@ bool spawn(Child& child, const fs::path& path, int output, bool audio) {
     sigset_t all;
     ::sigemptyset(&none);
     ::sigfillset(&all);
-    const int stdoutAction = audio
+    const int stdoutAction = kind == Diagnostic::Audio
         ? ::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
         : ::posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO);
     if (stdoutAction != 0 ||
@@ -154,19 +156,22 @@ bool spawn(Child& child, const fs::path& path, int output, bool audio) {
         return false;
     }
     auto executablePath = path.native();
-    char status[] = "status";
-    char* argv[] = {executablePath.data(), audio ? status : nullptr, nullptr};
+    std::vector<char*> argv{executablePath.data()};
+    for (auto& argument : arguments) argv.push_back(argument.data());
+    argv.push_back(nullptr);
     std::vector<char*> environment;
-    for (auto item = environ; *item; ++item) {
-        if (audio ? forwardedToAudio(*item) : forwarded(*item)) {
-            environment.push_back(*item);
+    if (kind != Diagnostic::Isolated) {
+        for (auto item = environ; *item; ++item) {
+            if (kind == Diagnostic::Audio ? forwardedToAudio(*item) : forwarded(*item)) {
+                environment.push_back(*item);
+            }
         }
     }
     environment.push_back(nullptr);
-    return ::posix_spawn(&child.pid, path.c_str(), &actions, &attributes, argv, environment.data()) == 0;
+    return ::posix_spawn(&child.pid, path.c_str(), &actions, &attributes, argv.data(), environment.data()) == 0;
 }
 
-Probe runProbe(const fs::path& path, bool audio) {
+CommandOutput capture(const fs::path& path, std::span<std::string> arguments, seconds timeout, Diagnostic kind) {
     if (path.empty()) {
         return {};
     }
@@ -182,8 +187,8 @@ Probe runProbe(const fs::path& path, bool audio) {
         return {State::SpawnFailed};
     }
     Child child;
-    const auto deadline = core::deadlineAfter(audio ? seconds(2) : seconds(5));
-    if (!spawn(child, path, output.get(), audio)) {
+    const auto deadline = core::deadlineAfter(timeout);
+    if (!spawn(child, path, arguments, output.get(), kind)) {
         return {State::SpawnFailed};
     }
     output.reset();
@@ -228,8 +233,16 @@ Probe runProbe(const fs::path& path, bool audio) {
             }
         }
     }
-    if (audio) return {State::Complete, exit};
-    auto json = core::detail::BoundedJson::parse(bytes, 16);
+    return {State::Complete, exit, std::move(bytes)};
+}
+
+} // namespace
+
+Probe runGpuProbe() {
+    const auto output = capture(findProbe(), {}, seconds(5), Diagnostic::Graphics);
+    const auto exit = output.exitStatus;
+    if (output.state != State::Complete) return {output.state, exit};
+    auto json = core::detail::BoundedJson::parse(output.bytes, 16);
     if (!json || !json->is_object() || !json->contains("schemaVersion") || (*json)["schemaVersion"] != 1 ||
         !json->contains("status") || (*json)["status"] != (*exit == 0 ? "ok" : "unavailable")) {
         return {State::InvalidOutput, exit};
@@ -251,9 +264,14 @@ Probe runProbe(const fs::path& path, bool audio) {
             version("egl"), version("gl")};
 }
 
-} // namespace
+Probe runAudioStatus() {
+    std::array<std::string, 1> arguments{"status"};
+    const auto output = capture(findTool("wpctl"), arguments, seconds(2), Diagnostic::Audio);
+    return {output.state, output.exitStatus};
+}
 
-Probe runGpuProbe() { return runProbe(findProbe(), false); }
-Probe runAudioStatus() { return runProbe(findTool("wpctl"), true); }
+CommandOutput captureDiagnostic(const fs::path& path, std::span<std::string> arguments, seconds timeout) {
+    return capture(path, arguments, timeout, Diagnostic::Isolated);
+}
 
 } // namespace jgt::ctl

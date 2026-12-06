@@ -202,10 +202,16 @@ For `ENOSPC`, check both available bytes and inodes on the filesystem containing
 ## Redacted support bundle
 
 ```sh
-jgtctl report create --redact
+jgtctl report create --redact [--output DIR] [--probe-graphics]
 ```
 
-Run the command as the affected user. Inspect the output locally before sharing it. The report can contain build version and commit, OS and compositor capabilities, graphics information, service health, sanitized config, recent diagnostics, performance summaries and recovery history. Check that it excludes raw core dumps, credentials, clipboard contents, notification summaries and bodies, window titles, network identifiers, unnecessary personal paths and unrelated files. Add the expected behavior, observed code and approximate failure time to your report. JGT does not upload bundles automatically.
+Run the command as the affected user. It creates a plain directory with mode `0700` under `$XDG_STATE_HOME/jgt-shell/reports/` with a UTC timestamp. Its files have mode `0600`. Use `--output DIR` for a new directory under an existing parent you own. The command refuses existing destinations and symlink components. Add `--probe-graphics` to run the timed EGL/GLES probe.
+
+Start with `REPORT.md`. The manifest lists file sizes and SHA-256 hashes, the log source, exclusions and collection gaps (`JGT-REPORT-002`). The 8 MiB bundle contains build and system versions, hardware capacity, graphics health and EGL vendor selection, module health, sanitized configuration, performance counters, recovery history and crash metadata. An offline shell leaves live diagnostics unavailable. Logs use recent shell IPC records when exposed and otherwise use JGT’s rotating state files, with a limit of 2,000 records and 2 MiB.
+
+The bundle keeps recognized configuration keys and enum values, replaces other strings and paths, removes unknown keys and anonymizes monitor identifiers. Crash metadata includes the local crash marker and, when `coredumpctl` is available, a summary limited to the affected user's matching JGT Shell executable. The journal query has three seconds to complete and retains only timestamps, signal numbers and the executable basename. The shell's own recovery metadata is available through `recovery.json`.
+
+The bundle excludes passwords, tokens, clipboard contents and history, notification text, window titles, Wi-Fi identifiers, environment dumps, unrelated logs and raw core dumps. Timestamps, hardware vendor IDs, the kernel version and error-code timelines can still identify a machine or correlate activity. Review every file before sharing. Add the expected behavior, observed code and approximate failure time when reporting an issue. Nothing is uploaded.
 
 ## Roll back to the QML shell
 

@@ -8,6 +8,9 @@ add_test(NAME jgtctl_link_isolation
     COMMAND "${CMAKE_COMMAND}" "-DJGTCTL=$<TARGET_FILE:jgtctl>" "-DLDD=${JGT_LDD}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/jgtctl-link.cmake")
 set_tests_properties(jgtctl_offline jgtctl_link_isolation PROPERTIES LABELS integration TIMEOUT 20)
+add_test(NAME jgtctl_report_privacy
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/jgtctl_report.py" $<TARGET_FILE:jgtctl>)
+set_tests_properties(jgtctl_report_privacy PROPERTIES LABELS integration TIMEOUT 30)
 
 add_subdirectory(dbus)
 
@@ -100,6 +103,12 @@ option(JGT_ENABLE_ASAN_UBSAN_E2E "Run the shell lifecycle E2E test with ASan and
 
 if(NOT JGT_SANITIZERS OR (JGT_SANITIZERS STREQUAL "address,undefined" AND JGT_ENABLE_ASAN_UBSAN_E2E))
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
+    add_test(NAME jgtctl_report_live COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+        "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/jgtctl_report_live.py"
+        $<TARGET_FILE:jgt-shell> $<TARGET_FILE:jgtctl> --mesa-vendor "${mesa_vendor}")
+    set_tests_properties(jgtctl_report_live PROPERTIES LABELS "integration;wayland"
+        SKIP_RETURN_CODE 77 TIMEOUT 60)
 
     function(add_shell_e2e name mode timeout)
         add_test(NAME "${name}" COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"

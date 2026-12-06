@@ -47,7 +47,7 @@ struct CrashMarker {
 };
 static_assert(sizeof(CrashMarker) == 16);
 
-Result<std::optional<CrashMarker>> readCrashMarker(int directory);
+Result<std::optional<CrashMarker>> readCrashMarker(int directory, std::optional<core::MonoTime> deadline = {});
 Result<void> removeCrashMarker(int directory);
 
 class CrashHandler {

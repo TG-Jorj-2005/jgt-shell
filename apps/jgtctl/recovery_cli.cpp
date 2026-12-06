@@ -14,6 +14,7 @@
 #include <jgt/config/config.hpp>
 #include <jgt/core/detail/bounded_json.hpp>
 #include <jgt/diagnostics/logger.hpp>
+#include <jgt/recovery/recovery.hpp>
 
 namespace jgt::ctl {
 namespace {
@@ -79,10 +80,10 @@ Startup decodeStartup(const Result<std::string>& bytes) {
     return {"valid", std::move(clean), std::move(*parsed), !knownPhase || !knownMode};
 }
 
-Startup readStartup(const fs::path& state) {
+Startup readStartup(const fs::path& state, std::optional<core::MonoTime> deadline = {}) {
     if (state.empty()) return {"unavailable"};
     // Same bound as the writer (libs/recovery, jgt.startup.v1): 8 KiB.
-    return decodeStartup(os::readFileBounded(state / startupFile, 8192));
+    return decodeStartup(os::readFileBounded(state / startupFile, 8192, deadline));
 }
 
 Json crashMarker(const fs::path& state) {
@@ -138,14 +139,17 @@ void appendRecent(std::deque<Json>& records, std::size_t limit, Json value) {
     records.push_back(std::move(value));
 }
 
-Json recentRecovery(const fs::path& state) {
+Json recentRecovery(const fs::path& state, std::size_t limit = 10, bool support = false) {
     if (state.empty()) return {{"state", "unavailable"}};
-    const auto bytes = os::readFileBounded(state / recoveryFile, 128 * 1024);
+    const auto deadline = core::deadlineAfter(std::chrono::seconds(1));
+    const auto bytes = os::readFileBounded(state / recoveryFile, 128 * 1024, deadline);
     if (!bytes) return {{"state", bytes.error().systemError == ENOENT ? "absent" : "unreadable"}};
     std::deque<Json> recent;
     std::size_t invalid = 0;
+    bool limited = false;
     lines(*bytes, [&](std::string_view line) {
-        const auto json = core::detail::BoundedJson::parse(line, 8);
+        if (core::MonoClock::now() >= deadline) return;
+        const auto json = core::detail::BoundedJson::parse(line, 8, 256);
         if (!json || !json->is_object() ||
             (json->contains("schema") && (*json)["schema"] != "jgt.recovery.v1") ||
             !json->contains("code") || !catalogueCode((*json)["code"]) ||
@@ -153,9 +157,26 @@ Json recentRecovery(const fs::path& state) {
             ++invalid;
             return;
         }
-        appendRecent(recent, 10, {{"code", (*json)["code"]}, {"result", (*json)["result"]}});
+        Json clean{{"code", (*json)["code"]}, {"result", (*json)["result"]}};
+        if (support) {
+            const auto time = json->value("ts_wall", Json(nullptr));
+            if (timestamp(time)) clean["ts_wall"] = time;
+            for (const auto* key : {"seq", "attempt"}) {
+                const auto value = json->value(key, Json(nullptr));
+                if (value.is_number_unsigned()) clean[key] = value;
+            }
+            const auto strategy = json->value("strategy", Json(nullptr));
+            if (oneOf(strategy, {"count-startup-failure", "select-recovery", "enter-safe-mode",
+                                "refuse-startup", "record-crash", "watchdog"})) clean["strategy"] = strategy;
+            if (json->value("module", Json(nullptr)) == "Supervisor") clean["module"] = "Supervisor";
+        }
+        if (recent.size() == limit) limited = true;
+        appendRecent(recent, limit, std::move(clean));
     });
-    return {{"state", "read"}, {"invalidLines", invalid}, {"records", recent}};
+    if (core::MonoClock::now() >= deadline) return {{"state", "unreadable"}};
+    Json result{{"state", "read"}, {"invalidLines", invalid}, {"records", recent}};
+    if (support && limited) result["limited"] = true;
+    return result;
 }
 
 bool backupName(std::string_view name, std::string_view prefix, std::string_view allowed) {
@@ -281,7 +302,7 @@ int clearSafeMode(const os::XdgPaths& paths) {
     return saved ? Ok : printFailure(saved.error());
 }
 
-Json projectRecord(const Json& json) {
+Json projectRecord(const Json& json, ReportLogs* audit = nullptr) {
     if (!json.is_object()) return nullptr;
     const auto code = json.value("code", Json(nullptr));
     const auto wall = json.value("ts_wall", Json(nullptr));
@@ -313,6 +334,38 @@ Json projectRecord(const Json& json) {
             clean["recovery"] = {{"result", result}};
             const auto attempt = recovery->value("attempt", Json(nullptr));
             if (attempt.is_number_unsigned()) clean["recovery"]["attempt"] = attempt;
+        }
+    }
+    if (audit) {
+        const auto mono = json.value("ts_mono", Json(nullptr));
+        if (mono.is_number_integer()) clean["ts_mono"] = mono;
+        const auto id = code.get_ref<const std::string&>();
+        if (const auto known = errorCodeFromId(id)) {
+            const auto message = json.find("msg");
+            const auto* info = errorInfo(*known);
+            if (info && message != json.end() && *message == info->title) clean["msg"] = info->title;
+        }
+        const auto fields = json.find("fields");
+        if (fields != json.end() && fields->is_object()) {
+            Json safe = Json::object();
+            for (const auto& [key, value] : fields->items()) {
+                if (value.is_number() && (key == "id" || key == "count" || key == "duration_us" || key == "errno")) {
+                    safe[key] = value;
+                } else if (key != "suppressed" || !value.is_number_unsigned()) {
+                    ++audit->droppedFields;
+                }
+            }
+            clean["fields"] = std::move(safe);
+        }
+        for (const auto* key : {"id", "count", "duration_us", "errno"}) {
+            const auto value = json.find(key);
+            if (value != json.end() && value->is_number()) clean[key] = *value;
+        }
+        for (const auto& [key, value] : json.items()) {
+            if (!clean.contains(key)) ++audit->droppedFields;
+        }
+        if (recovery != json.end() && recovery->is_object() && clean.contains("recovery")) {
+            audit->droppedFields += recovery->size() - clean["recovery"].size();
         }
     }
     return clean;
@@ -370,6 +423,144 @@ int liveExit(const Result<Json>& shell) {
 }
 
 } // namespace
+
+Json reportRecovery(const os::XdgPaths& paths) {
+    const auto& state = paths.path(os::XdgDir::State);
+    const auto deadline = core::deadlineAfter(std::chrono::seconds(1));
+    auto startup = readStartup(state, deadline);
+    if (core::MonoClock::now() >= deadline) startup = {"unreadable"};
+    Json marker{{"present", core::MonoClock::now() < deadline ? crashMarker(state) : Json(nullptr)}};
+    if (marker["present"] == true) {
+        const auto dir = os::openStorageDirectory(state);
+        const auto data = dir ? jgt::recovery::readCrashMarker(dir->get(), deadline)
+                              : Result<std::optional<jgt::recovery::CrashMarker>>(std::unexpected(dir.error()));
+        if (data && *data && core::MonoClock::now() < deadline) marker["signal"] = (**data).signal;
+    }
+    return {{"startupState", startup.state}, {"startup", startup.data}, {"crashMarker", marker},
+            {"history", recentRecovery(state, 50, true)}};
+}
+
+ReportLogs reportLogs(const os::XdgPaths& paths, const Json& recent) {
+    constexpr std::size_t byteLimit = 2 * 1024 * 1024;
+    constexpr std::size_t recordLimit = 2000;
+    constexpr std::size_t lineLimit = 16 * 1024;
+    const auto deadline = core::deadlineAfter(std::chrono::seconds(1));
+    ReportLogs logs;
+    std::deque<std::string> records;
+    std::size_t serialized = 0;
+    const auto readLine = [&](std::string_view line, auto& fileRecords) {
+        if (core::MonoClock::now() >= deadline) {
+            logs.limited = true;
+            return;
+        }
+        if (line.size() > lineLimit) {
+            ++logs.invalidLines;
+            logs.limited = true;
+            return;
+        }
+        const auto parsed = core::detail::BoundedJson::parse(line, 16, 512);
+        const auto projected = parsed ? projectRecord(*parsed, &logs) : Json(nullptr);
+        if (projected.is_null()) {
+            ++logs.invalidLines;
+            return;
+        }
+        if (fileRecords.size() == recordLimit) {
+            logs.limited = true;
+            fileRecords.pop_front();
+        }
+        fileRecords.push_back(projected.dump() + '\n');
+    };
+    const auto store = [&](auto& fileRecords) {
+        while (!fileRecords.empty()) {
+            auto& line = fileRecords.back();
+            if (records.size() == recordLimit || line.size() > byteLimit - serialized) {
+                logs.limited = true;
+                break;
+            }
+            serialized += line.size();
+            records.push_front(std::move(line));
+            fileRecords.pop_back();
+        }
+    };
+    std::size_t remaining = byteLimit;
+    if (recent.is_array()) {
+        logs.source = "ipc";
+        std::deque<std::string> fileRecords;
+        for (const auto& record : recent) {
+            const auto line = record.is_string() ? record.get<std::string>() : record.dump();
+            if (line.size() > remaining || core::MonoClock::now() >= deadline) {
+                logs.limited = true;
+                break;
+            }
+            remaining -= line.size();
+            readLine(line, fileRecords);
+        }
+        store(fileRecords);
+    } else {
+        const auto& state = paths.path(os::XdgDir::State);
+        if (state.empty()) return logs;
+        const auto storage = os::openStorageDirectory(state);
+        if (!storage) {
+            logs.unreadable = storage.error().systemError != ENOENT;
+            return logs;
+        }
+        const auto directory = subdir(storage->get(), "logs");
+        if (!directory) {
+            logs.unreadable = errno != ENOENT;
+            return logs;
+        }
+        // Start with the live file, then walk rotations from newest to oldest.
+        for (const auto* name : {"shell.jsonl", "shell.jsonl.1", "shell.jsonl.2", "shell.jsonl.3"}) {
+            const auto fd = os::openFileForReadAt(directory.get(), name);
+            if (!fd) {
+                if (fd.error().systemError != ENOENT) logs.unreadable = true;
+                continue;
+            }
+            struct stat status{};
+            if (::fstat(fd->get(), &status) != 0 || !S_ISREG(status.st_mode) ||
+                status.st_uid != ::geteuid() || status.st_nlink != 1 || status.st_size < 0) {
+                logs.unreadable = true;
+                continue;
+            }
+            logs.source = "state-files";
+            if (status.st_size == 0) continue;
+            if (remaining == 0 || records.size() == recordLimit || core::MonoClock::now() >= deadline) {
+                logs.limited = true;
+                break;
+            }
+            const auto size = static_cast<std::uintmax_t>(status.st_size);
+            const auto take = static_cast<std::size_t>(std::min<std::uintmax_t>(size, remaining));
+            remaining -= take;
+            std::string bytes(take, '\0');
+            std::size_t offset = 0;
+            while (offset < take && core::MonoClock::now() < deadline) {
+                const auto count = ::pread(fd->get(), bytes.data() + offset, std::min(take - offset, lineLimit),
+                                           status.st_size - static_cast<off_t>(take - offset));
+                if (count < 0 && errno == EINTR) continue;
+                if (count <= 0) break;
+                offset += static_cast<std::size_t>(count);
+            }
+            if (offset != take) {
+                if (core::MonoClock::now() >= deadline) logs.limited = true;
+                else logs.unreadable = true;
+                continue;
+            }
+            std::string_view tail(bytes);
+            if (size > take) {
+                logs.limited = true;
+                const auto first = tail.find('\n');
+                if (first == tail.npos) continue;
+                tail.remove_prefix(first + 1);
+            }
+            std::deque<std::string> fileRecords;
+            lines(tail, [&](std::string_view line) { readLine(line, fileRecords); });
+            store(fileRecords);
+        }
+    }
+    logs.bytes.reserve(serialized);
+    for (const auto& line : records) logs.bytes += line;
+    return logs;
+}
 
 void checkRecovery(Report& report, const os::XdgPaths& paths) {
     const auto& state = paths.path(os::XdgDir::State);

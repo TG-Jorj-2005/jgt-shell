@@ -57,7 +57,8 @@ std::optional<int> smallNumber(const Json& value, const char* key, int max) {
     return found->get<int>();
 }
 
-Result<std::string> readPrivate(int directory, const char* file, std::size_t limit) {
+Result<std::string> readPrivate(int directory, const char* file, std::size_t limit,
+                                std::optional<core::MonoTime> deadline = {}) {
     auto fd = os::openFileForReadAt(directory, file);
     if (!fd) return std::unexpected(fd.error());
     struct stat status {};
@@ -65,7 +66,7 @@ Result<std::string> readPrivate(int directory, const char* file, std::size_t lim
         status.st_uid != ::geteuid() || (status.st_mode & 0777) != 0600 || status.st_nlink != 1) {
         return fail(ErrorCode::SUP_007, "Recovery file ownership or permissions are unsafe");
     }
-    return os::readFileBounded(fd->get(), limit);
+    return os::readFileBounded(fd->get(), limit, deadline);
 }
 
 bool startupFailed(Phase phase) {
@@ -218,8 +219,8 @@ void finishStartup(StartupState& state, bool clean, int status, std::string now)
     }
 }
 
-Result<std::optional<CrashMarker>> readCrashMarker(int directory) {
-    const auto bytes = readPrivate(directory, markerFile, sizeof(CrashMarker));
+Result<std::optional<CrashMarker>> readCrashMarker(int directory, std::optional<core::MonoTime> deadline) {
+    const auto bytes = readPrivate(directory, markerFile, sizeof(CrashMarker), deadline);
     if (!bytes) {
         if (bytes.error().systemError == ENOENT) return std::optional<CrashMarker>{};
         return std::unexpected(bytes.error());

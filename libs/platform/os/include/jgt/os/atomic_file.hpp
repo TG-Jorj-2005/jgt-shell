@@ -38,10 +38,13 @@ Result<ContentHash> hashContent(std::string_view contents);
 Result<UniqueFd> openStorageDirectory(const std::filesystem::path& directory);
 Result<UniqueFd> openFileForRead(const std::filesystem::path& path);
 Result<UniqueFd> openFileForReadAt(int directory, std::string_view name);
-// Reads from offset zero without changing the descriptor's position.
-Result<std::string> readFileBounded(int fd, std::size_t maxBytes);
-Result<std::string> readFileBounded(const std::filesystem::path& path, std::size_t maxBytes);
-Result<std::string> readFileBoundedAt(int directory, std::string_view name, std::size_t maxBytes);
+// Reads from offset zero without changing the descriptor's position. A deadline
+// is checked between system calls and does not interrupt an in-flight call.
+Result<std::string> readFileBounded(int fd, std::size_t maxBytes, std::optional<core::MonoTime> deadline = {});
+Result<std::string> readFileBounded(const std::filesystem::path& path, std::size_t maxBytes,
+                                    std::optional<core::MonoTime> deadline = {});
+Result<std::string> readFileBoundedAt(int directory, std::string_view name, std::size_t maxBytes,
+                                      std::optional<core::MonoTime> deadline = {});
 
 // Replaces path with a private file. DurabilityUncertain means rename succeeded.
 Result<void> atomicWrite(const std::filesystem::path& path, std::string_view contents);

@@ -110,7 +110,7 @@ Result<std::size_t> checkReadSize(int fd, std::size_t limit) {
     return static_cast<std::size_t>(status.st_size);
 }
 
-Result<std::string> readBounded(int fd, std::size_t limit) {
+Result<std::string> readBounded(int fd, std::size_t limit, std::optional<core::MonoTime> deadline) {
     const auto size = checkReadSize(fd, limit);
     if (!size) {
         return std::unexpected(size.error());
@@ -120,6 +120,9 @@ Result<std::string> readBounded(int fd, std::size_t limit) {
     contents.reserve(*size);
     std::array<char, 8192> buffer;
     for (;;) {
+        if (deadline && core::MonoClock::now() >= *deadline) {
+            return storageError("Storage read exceeded its deadline", ETIMEDOUT);
+        }
         const auto remaining = limit - contents.size();
         const auto count = ::pread(fd, buffer.data(),
                                    remaining < buffer.size() ? remaining + 1 : buffer.size(),
@@ -131,6 +134,9 @@ Result<std::string> readBounded(int fd, std::size_t limit) {
             return storageError("Could not read storage file", errno);
         }
         if (count == 0) {
+            if (deadline && core::MonoClock::now() >= *deadline) {
+                return storageError("Storage read exceeded its deadline", ETIMEDOUT);
+            }
             return contents;
         }
         if (std::cmp_greater(count, remaining)) {
@@ -140,9 +146,10 @@ Result<std::string> readBounded(int fd, std::size_t limit) {
     }
 }
 
-Result<std::string> readAt(int dir, const char* name, std::size_t limit) {
+Result<std::string> readAt(int dir, const char* name, std::size_t limit,
+                           std::optional<core::MonoTime> deadline) {
     const auto fd = openAt(dir, name);
-    return fd ? readBounded(fd->get(), limit) : Result<std::string>(std::unexpected(fd.error()));
+    return fd ? readBounded(fd->get(), limit, deadline) : Result<std::string>(std::unexpected(fd.error()));
 }
 
 bool matchesArchiveAt(int dir, const char* name, std::string_view bytes) {
@@ -488,24 +495,26 @@ Result<UniqueFd> openFileForReadAt(int directory, std::string_view name) try {
     return storageError("Could not allocate storage path");
 }
 
-Result<std::string> readFileBounded(const fs::path& path, std::size_t maxBytes) {
+Result<std::string> readFileBounded(const fs::path& path, std::size_t maxBytes,
+                                    std::optional<core::MonoTime> deadline) {
     const auto fd = openFileForRead(path);
-    return fd ? readFileBounded(fd->get(), maxBytes) : Result<std::string>(std::unexpected(fd.error()));
+    return fd ? readFileBounded(fd->get(), maxBytes, deadline) : Result<std::string>(std::unexpected(fd.error()));
 }
 
-Result<std::string> readFileBounded(int fd, std::size_t maxBytes) try {
-    return readBounded(fd, maxBytes);
+Result<std::string> readFileBounded(int fd, std::size_t maxBytes, std::optional<core::MonoTime> deadline) try {
+    return readBounded(fd, maxBytes, deadline);
 } catch (const std::bad_alloc&) {
     return storageError("Could not allocate bounded storage read");
 } catch (const std::length_error&) {
     return storageError("Storage file exceeds string capacity", EFBIG);
 }
 
-Result<std::string> readFileBoundedAt(int directory, std::string_view name, std::size_t maxBytes) try {
+Result<std::string> readFileBoundedAt(int directory, std::string_view name, std::size_t maxBytes,
+                                      std::optional<core::MonoTime> deadline) try {
     if (!validStorageName(name)) {
         return storageError("Invalid storage filename");
     }
-    return readAt(directory, std::string(name).c_str(), maxBytes);
+    return readAt(directory, std::string(name).c_str(), maxBytes, deadline);
 } catch (const std::bad_alloc&) {
     return storageError("Could not allocate bounded storage read");
 } catch (const std::length_error&) {

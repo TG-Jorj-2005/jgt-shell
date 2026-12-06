@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <sys/types.h>
 
 #include <nlohmann/json.hpp>
 #include <jgt/core/event_loop.hpp>
@@ -50,8 +51,9 @@ private:
 
 // One timed connection, handshake and request. Socket absence/refusal is
 // reported in systemError for callers that distinguish an offline shell.
+// peerPid, if provided, is set from SO_PEERCRED only after a successful reply.
 Result<Json> request(const os::XdgPaths& paths, std::string_view method,
                      const Json& params = Json::object(),
-                     core::MonoDuration timeout = std::chrono::seconds(2));
+                     core::MonoDuration timeout = std::chrono::seconds(2), pid_t* peerPid = nullptr);
 
 } // namespace jgt::ipc

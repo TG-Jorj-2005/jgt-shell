@@ -22,8 +22,9 @@ struct Report {
 
 std::string_view codeId(ErrorCode code);
 bool shellOffline(const Error& error);
-Result<Json> requestShell(const os::XdgPaths& paths, std::string_view method, const Json& params = Json::object());
-Result<Json> shellStatus(const os::XdgPaths& paths);
+Result<Json> requestShell(const os::XdgPaths& paths, std::string_view method, const Json& params = Json::object(),
+                          pid_t* peerPid = nullptr);
+Result<Json> shellStatus(const os::XdgPaths& paths, pid_t* peerPid = nullptr);
 std::string utc(std::time_t time);
 std::string redact(std::string_view text);
 Json redactJson(Json value);
@@ -34,6 +35,20 @@ bool timestamp(const Json& value);
 
 int doctor(const os::XdgPaths& paths, std::span<char* const> args);
 int recovery(const os::XdgPaths& paths, std::span<char* const> args);
+int createReport(const os::XdgPaths& paths, std::span<char* const> args);
+void reportMachineChecks(Report& report);
+void reportGraphicsChecks(Report& report, const Result<Json>& status, bool probe);
+Json reportRecovery(const os::XdgPaths& paths);
+
+struct ReportLogs {
+    std::string bytes;
+    std::string_view source;
+    std::size_t invalidLines = 0;
+    std::size_t droppedFields = 0;
+    bool limited = false;
+    bool unreadable = false;
+};
+ReportLogs reportLogs(const os::XdgPaths& paths, const Json& recent);
 int showDiagnostics(const os::XdgPaths& paths);
 int showCapabilities(const os::XdgPaths& paths);
 void checkRecovery(Report& report, const os::XdgPaths& paths);
