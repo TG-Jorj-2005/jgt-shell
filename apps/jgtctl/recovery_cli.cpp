@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <iostream>
 #include <memory>
+#include <sys/file.h>
 #include <sys/stat.h>
 
 #include <jgt/config/config.hpp>
@@ -45,10 +46,11 @@ Startup decodeStartup(const Result<std::string>& bytes) {
     const auto mode = parsed->value("mode", Json(nullptr));
     const auto started = parsed->value("lastStart", Json(nullptr));
     if (parsed->value("schema", Json(nullptr)) != "jgt.startup.v1" ||
-        !phase.is_string() || !mode.is_string() || !timestamp(started)) return {"invalid"};
-    const bool knownPhase = oneOf(phase, {"starting", "ready", "running", "stopped"});
+        !(phase.is_string() || phase.is_null()) || !mode.is_string() || !timestamp(started)) return {"invalid"};
+    // `safe-mode --clear` removes the phase: no run is in progress and none is counted as failed.
+    const bool knownPhase = phase.is_null() || oneOf(phase, {"starting", "ready", "running", "stopped"});
     const bool knownMode = oneOf(mode, {"normal", "recovery", "safe", "refused"});
-    clean["phase"] = knownPhase ? phase : Json("unknown");
+    if (!phase.is_null()) clean["phase"] = knownPhase ? phase : Json("unknown");
     clean["mode"] = knownMode ? mode : Json("unknown");
     clean["lastStart"] = started;
     if (const auto ready = parsed->find("readyAt"); ready != parsed->end() && !ready->is_null()) {
@@ -255,7 +257,12 @@ int clearSafeMode(const os::XdgPaths& paths) {
     if (!dir) return printFailure(dir.error());
     const auto lock = os::FileLock::acquireAt(dir->get(), core::deadlineAfter(std::chrono::seconds(2)));
     if (!lock) return printFailure(lock.error());
-    const auto startup = decodeStartup(os::readFileBoundedAt(dir->get(), startupFile, 4096));
+    // A running shell holds this lock on the state directory and rewrites startup.json when it exits.
+    if (::flock(dir->get(), LOCK_EX | LOCK_NB) != 0) {
+        std::cerr << codeId(ErrorCode::SUP_007) << " The shell is running. Stop it before clearing Safe Mode.\n";
+        return Errors;
+    }
+    const auto startup = decodeStartup(os::readFileBoundedAt(dir->get(), startupFile, 8192));
     if (badStartup(startup)) {
         std::cerr << "Startup record is unreadable or invalid. Preserve it before clearing Safe Mode.\n";
         return Errors;
@@ -266,6 +273,9 @@ int clearSafeMode(const os::XdgPaths& paths) {
     if (startup.state == "valid") {
         clean["schema"] = "jgt.startup.v1";
         clean["mode"] = "normal";
+        // An unfinished phase would count the cleared run as one more startup failure.
+        clean.erase("phase");
+        clean.erase("readyAt");
     }
     const auto saved = os::atomicWriteAt(dir->get(), startupFile, clean.dump() + '\n');
     return saved ? Ok : printFailure(saved.error());

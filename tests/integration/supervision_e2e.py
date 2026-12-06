@@ -100,7 +100,7 @@ class Shell:
         return self.process.wait(timeout=timeout)
 
 
-def escalation(shell, runtime, log):
+def escalation(shell, runtime, log, jgtctl=None):
     """Two aborted starts select Recovery, then Safe Mode; a failing Safe Mode is refused with 78."""
     env = dict(base_env(), JGT_FAULT="startup-abort")
     assert run_once(shell, env, log) == FAULT_EXIT
@@ -129,6 +129,25 @@ def escalation(shell, runtime, log):
         assert expected in recorded, (expected, recorded)
     assert recorded.index("JGT-SUP-003") < recorded.index("JGT-SUP-004"), recorded
     assert "JGT-SUP-004" in log.read_text(errors="replace"), "refusal was not reported on stderr"
+    if not jgtctl:
+        return
+
+    # The offline TTY repair path: clear, then the next start is normal and counts no failure.
+    clear = [jgtctl, "recovery", "safe-mode", "--clear"]
+    result = subprocess.run(clear, env=base_env(), capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+    cleared = startup()
+    assert cleared["mode"] == "normal" and cleared["consecutiveFailures"] == 0, cleared
+    assert not cleared["safeMode"] and "phase" not in cleared, cleared
+    with ExitStack() as stack:
+        running = Shell(stack, shell, base_env(), log, runtime)
+        running.wait_ready()
+        assert running.status()["mode"] == "normal"
+        # A running shell owns the state directory; clearing now would be overwritten at exit.
+        busy = subprocess.run(clear, env=base_env(), capture_output=True, text=True, timeout=10)
+        assert busy.returncode == 2 and "JGT-SUP-007" in busy.stderr, (busy.returncode, busy.stderr)
+        assert running.terminate() == 0
+    assert startup()["consecutiveFailures"] == 0 and startup()["phase"] == "stopped", startup()
 
 
 def clean_reset(shell, runtime, log):
@@ -257,11 +276,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("shell")
     parser.add_argument("mode", choices=tuple(MODES))
+    parser.add_argument("--jgtctl")
     args = parser.parse_args()
     runtime, _ = runtime_paths()
     log = runtime / "supervision-e2e.log"
     try:
-        MODES[args.mode](args.shell, runtime, log)
+        if args.mode == "escalation":
+            escalation(args.shell, runtime, log, args.jgtctl)
+        else:
+            MODES[args.mode](args.shell, runtime, log)
     except Skip as error:
         print(f"SKIP: {error}", file=sys.stderr)
         return 77

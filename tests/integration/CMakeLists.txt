@@ -159,7 +159,7 @@ if(NOT JGT_SANITIZERS OR (JGT_SANITIZERS STREQUAL "address,undefined" AND JGT_EN
             foreach(mode escalation clean-reset last-known-good safe-flags watchdog watchdog-disabled)
                 add_test(NAME "supervision_e2e_${mode}" COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
                     "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/supervision_e2e.py"
-                    $<TARGET_FILE:jgt-shell> "${mode}")
+                    $<TARGET_FILE:jgt-shell> "${mode}" --jgtctl $<TARGET_FILE:jgtctl>)
                 set_tests_properties("supervision_e2e_${mode}" PROPERTIES LABELS "integration;wayland;supervision"
                     SKIP_RETURN_CODE 77 TIMEOUT 90)
             endforeach()

@@ -133,7 +133,7 @@ Use `JGT_LOG=info,niri=debug,audio=trace` to override logging thresholds for one
 | `jgtctl recovery status [--json]` | Read startup state, mode, last exit and crash-marker presence. |
 | `jgtctl recovery list [--json]` | List config and theme last-known-good copies and config backups with UTC modification times. |
 | `jgtctl recovery restore --last-known-good` | Explicitly restore a validated last-known-good configuration. |
-| `jgtctl recovery safe-mode --clear` | Clear Safe Mode and reset the startup-failure counter after a repair. |
+| `jgtctl recovery safe-mode --clear` | Clear Safe Mode and reset the startup-failure counter after a repair. Refused with JGT-SUP-007 while the shell runs, because the shell rewrites its startup state when it exits. |
 
 | Exit | Meaning |
 |---|---|
