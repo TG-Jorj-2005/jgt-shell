@@ -1015,9 +1015,11 @@ def notifications_dock_wallpaper(runtime, fake, pointer, rect, expect, timeout, 
 
 
 @contextmanager
-def start_shell(binary, env, log, *, stats=False):
+def start_shell(binary, env, log, *, stats=False, safe_mode=False):
     with log.open("wb") as output:
         command = [binary, "--stats-on-exit"] if stats else [binary]
+        if safe_mode:
+            command.append("--safe-mode")
         process = subprocess.Popen(command, env=env, stdout=output, stderr=subprocess.STDOUT)
         try:
             yield process
@@ -1112,6 +1114,20 @@ def launcher_pickers(args, env, pointer, keyboard, record, recorder, log, expect
         assert private not in json.dumps(status) and private not in log.read_text(), private
 
 
+def studio_file_action(runtime, timeout, expect, action, params):
+    reply = shell_request(runtime, timeout, f"studio.{action}", params)
+    request = reply["request"]
+    assert reply == {"request": request} and type(request) is int and request > 0, reply
+
+    def finished(item):
+        status = item["studio"]["file_action"]
+        return status and status["request"] == request and status["state"] in ("done", "failed")
+
+    status = expect(finished, f"Studio {action} completed")["studio"]["file_action"]
+    assert status["action"] == action, status
+    return status
+
+
 def studio_settings(args, env, pointer, keyboard, log, expect, timeout):
     runtime = Path(env["XDG_RUNTIME_DIR"])
     data = Path(env["XDG_DATA_HOME"]) / "jgt-shell"
@@ -1166,16 +1182,43 @@ def studio_settings(args, env, pointer, keyboard, log, expect, timeout):
     import_path = runtime / "private-studio-import.json"
     import_path.write_text(json.dumps({"schemaVersion": 1, "name": "E2E Import", "id": "user:e2e-import",
                                       "inherits": "builtin:jgt-dark", "geometry": {"iconSize": 20}}))
-    assert shell_request(runtime, timeout, "studio.import", {"path": str(import_path)}) == {"id": "user:e2e-import"}
-    assert (data / "themes/e2e-import.json").is_file()
+    imported_file = data / "themes/e2e-import.json"
+    validated = studio_file_action(runtime, timeout, expect, "import", {"path": str(import_path)})
+    assert validated["state"] == "done" and validated["id"] == "user:e2e-import", validated
+    assert validated["installed"] is False and validated["error"] is None, validated
+    assert not imported_file.exists()
+    installed = studio_file_action(runtime, timeout, expect, "import", {"path": str(import_path), "install": True})
+    assert installed["request"] > validated["request"], installed
+    assert installed["state"] == "done" and installed["id"] == "user:e2e-import", installed
+    assert installed["installed"] is True and installed["error"] is None, installed
+    assert imported_file.is_file()
     expect(lambda item: item["studio"]["themes"] == studio["themes"] + 1, "Studio catalogue refresh after import")
     shell_request(runtime, timeout, "studio.import", {"path": import_path.name}, expected_error="JGT-IPC-002")
+    shell_request(runtime, timeout, "studio.import", {"path": str(import_path), "install": 1},
+                  expected_error="JGT-IPC-002")
     shell_request(runtime, timeout, "studio.export", {"id": "user:../escape"}, expected_error="JGT-IPC-002")
-    assert shell_request(runtime, timeout, "studio.export", {"id": "builtin:nord"}) == {"ok": True}
-    export = data / "exports/nord.json"
+    export = data / "exports/builtin-nord.json"
+    export_target = runtime / "studio-export-target"
+    export_target.mkdir(mode=0o700)
+    export.parent.symlink_to(export_target, target_is_directory=True)
+    refused = studio_file_action(runtime, timeout, expect, "export", {"id": "builtin:nord"})
+    assert refused["state"] == "failed" and refused["error"] == "JGT-THEME-003", refused
+    assert not export.exists()
+    export.parent.unlink()
+    exported = studio_file_action(runtime, timeout, expect, "export", {"id": "builtin:nord"})
+    assert exported["state"] == "done" and exported["id"] == "builtin:nord", exported
+    assert exported["installed"] is False and exported["error"] is None, exported
     assert stat.S_IMODE(export.parent.stat().st_mode) == 0o700
     assert stat.S_IMODE(export.stat().st_mode) == 0o600
     assert json.loads(export.read_text())["id"] == "builtin:nord"
+    user_export = export.parent / "user-e2e-import.json"
+    export.parent.chmod(0o750)
+    refused = studio_file_action(runtime, timeout, expect, "export", {"id": "user:e2e-import"})
+    assert refused["state"] == "failed" and refused["error"] == "JGT-THEME-003", refused
+    assert not user_export.exists()
+    export.parent.chmod(0o700)
+    exported = studio_file_action(runtime, timeout, expect, "export", {"id": "user:e2e-import"})
+    assert exported["state"] == "done" and exported["id"] == json.loads(user_export.read_text())["id"], exported
 
     keyboard.tap(108)
     expect(lambda item: item["studio"]["previewing"], "preview before close")
@@ -1207,8 +1250,26 @@ def studio_settings(args, env, pointer, keyboard, log, expect, timeout):
                     item["settings"]["error"] == "JGT-CONFIG-004" and
                     item["theme"]["reduced_motion"] and item["theme"]["high_contrast"],
                     "closed Settings recovers its live state after a stale commit")
-    for private in (str(runtime), str(data), str(config_path), "E2E Import"):
+    for private in (str(runtime), str(data), str(config_path), import_path.name, "E2E Import"):
         assert private not in json.dumps(status) and private not in log.read_text(), private
+
+
+def studio_quota(shell, env, runtime, log, timeout):
+    env = dict(env, XDG_DATA_HOME=str(runtime / "studio-quota-data"))
+    themes = Path(env["XDG_DATA_HOME"]) / "jgt-shell/themes"
+    themes.mkdir(mode=0o700, parents=True)
+    for index in range(256):
+        (themes / f"existing-{index}.json").write_text("{}")
+    with start_shell(shell, env, log) as process:
+        def expect(predicate, description):
+            return wait_status(runtime, process, predicate, description, timeout)
+
+        expect(lambda item: item["ready"], "shell ready for Studio quota check")
+        status = studio_file_action(runtime, timeout, expect, "import",
+                                    {"path": str(runtime / "private-studio-import.json"), "install": True})
+        assert status["state"] == "failed" and status["error"] == "JGT-THEME-003", status
+        assert status["id"] is None and status["installed"] is False, status
+        assert not (themes / "e2e-import.json").exists()
 
 
 def run(args, runtime, wayland, log):
@@ -1386,6 +1447,8 @@ def run(args, runtime, wayland, log):
 
         process.send_signal(signal.SIGTERM)
         assert process.wait(timeout=timeout) == 0, f"SIGTERM produced exit status {process.returncode}"
+        if args.mode == "studio_settings":
+            studio_quota(args.shell, env, runtime, log.with_name("desktop-studio-quota.log"), timeout)
         if args.mode == "notifications_dock_wallpaper":
             shell_log = log.read_text()
             assert "jgt-private-notification-summary" not in shell_log and "A & B" not in shell_log
@@ -1452,6 +1515,16 @@ def test_config_contract(shell, jgtctl):
     env = dict(os.environ, LIBGL_ALWAYS_SOFTWARE="1", GALLIUM_DRIVER="llvmpipe", LP_NUM_THREADS="2")
     for name in ("NOTIFY_SOCKET", "WAYLAND_SOCKET", "__EGL_VENDOR_LIBRARY_FILENAMES"):
         env.pop(name, None)
+    with start_shell(shell, env, log, safe_mode=True) as process:
+        status = wait_status(runtime, process, lambda item: item["ready"], "Safe Mode shell ready", 8)
+        assert status["safe_mode"] and status["theme"]["id"] == "builtin:jgt-dark", status
+        assert status["studio"]["file_action"] is None, status
+        for method, params in (("studio.toggle", {}), ("settings.toggle", {}),
+                               ("studio.import", {"path": str(runtime / "unused.json"), "install": True}),
+                               ("studio.export", {"id": "builtin:nord"})):
+            shell_request(runtime, 5, method, params, expected_error="JGT-IPC-002")
+    # Safe Mode neither creates nor rewrites theme selection state (its log fallback may still write).
+    assert not (Path(env["XDG_STATE_HOME"]) / "jgt-shell/theme").exists()
     sway = Sway(wait_for(lambda _: sway_socket(runtime), "private Sway IPC socket", 5))
     with ExitStack() as stack:
         if not sway.has_pointer():

@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <sys/stat.h>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -27,6 +26,11 @@
 #include <map>
 #include <set>
 #include <type_traits>
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -433,13 +437,23 @@ struct LauncherState {
 };
 
 struct StudioState {
+    struct FileAction {
+        std::uint64_t request;
+        std::string_view action;
+        bool install;
+        std::optional<Result<std::string>> result;
+    };
+
     desktop::ListInput input;
     std::vector<theme::ThemeInfo> catalogue;
     std::string committed;
     std::optional<ErrorCode> error;
-    os::RequestHandle scan, commit;
+    os::RequestHandle scan, commit, fileJob;
+    std::optional<FileAction> fileAction;
+    std::weak_ptr<const std::string> fileInput;
     std::uint64_t scanGeneration = 0;
     std::uint64_t commitGeneration = 0;
+    std::uint64_t fileGeneration = 0;
     std::uint64_t commits = 0;
     bool open = false;
     bool close = false;
@@ -596,6 +610,7 @@ private:
     Result<ipc::Json> toggleStudio();
     Result<ipc::Json> importStudioTheme(const ipc::Json&);
     Result<ipc::Json> exportStudioTheme(const ipc::Json&);
+    Result<ipc::Json> startStudioFileAction(std::string_view action, std::string input, bool install);
     void closeStudio(Output&);
     void syncStudio(Output&);
     void handleStudioInput(Output&, const wayland::InputEvent&);
@@ -752,8 +767,10 @@ bool studioThemeId(std::string_view id) {
 }
 
 bool studioFileActionAllowed(std::string_view method, const ipc::Json& params) {
-    if (params.size() != 1) return false;
     const bool importing = method == "studio.import";
+    const auto install = params.find("install");
+    if (install != params.end() && (!importing || !install->is_boolean())) return false;
+    if (params.size() != (install == params.end() ? 1U : 2U)) return false;
     const auto value = params.find(importing ? "path" : "id");
     if (value == params.end() || !value->is_string()) return false;
     const auto& text = value->get_ref<const std::string&>();
@@ -797,8 +814,12 @@ Result<void> Shell::startIpc() {
         {"studio.export", {ipc::MethodClass::Action, [this](const Json& p) { return exportStudioTheme(p); }}},
         {"settings.toggle", {ipc::MethodClass::Action, [this](const Json&) { return toggleSettings(); }}},
         {"bar.focus", {ipc::MethodClass::Action, [this](const Json& params) { return focusBar(params); }}},
-    }, [](std::string_view method, ipc::MethodClass classification, const Json& params) {
+    }, [safeMode = options_.safeMode](std::string_view method, ipc::MethodClass classification, const Json& params) {
         if (classification != ipc::MethodClass::Action || !params.is_object()) {
+            return false;
+        }
+        if (safeMode && (method == "studio.toggle" || method == "studio.import" ||
+                         method == "studio.export" || method == "settings.toggle")) {
             return false;
         }
         if (method == "quit" || method == "controlCenter.toggle" || method == "launcher.toggle" ||
@@ -1190,6 +1211,7 @@ void Shell::shutdown() {
     cancelStudioPreview();
     studio_.scan.cancel();
     studio_.commit.cancel();
+    studio_.fileJob.cancel();
     settings_.timer.cancel();
     settings_.job.cancel();
     osdTimer_.cancel();
@@ -2633,9 +2655,11 @@ Result<void> run(const Options& options) {
     }
     // Structured journald records replace stderr only when stderr already is the journal.
     const bool journal = diagnostics::stderrIsJournal();
+    // Safe Mode keeps its diagnostics: the log fallback is not theme or config state.
     diagnostics::Logger logger({.stderrSink = !journal, .journalSink = journal, .stateFileFallback = true});
     config::ConfigSnapshot config;
     config::Revision revision;
+    std::filesystem::path themeState;
     if (!options.safeMode) {
         auto loaded = options.config ? config::validateFile(*options.config) : config::ConfigStore(*paths).load();
         if (!loaded) {
@@ -2660,22 +2684,20 @@ Result<void> run(const Options& options) {
                           .module = ModuleId::Config, .code = issue.code,
                           .operation = diagnostics::Operation::Read, .fields = {}});
         }
-    }
-    // User themes live under $XDG_DATA_HOME/jgt-shell/themes. The engine keeps its selection
-    // records in a private state subdirectory; without one it still runs, without persistence.
-    std::filesystem::path themeState;
-    if (paths->ensureDir(os::XdgDir::State)) {
-        const auto directory = paths->path(os::XdgDir::State) / "theme";
-        // The engine opens it without following links and refuses group- or world-writable modes.
-        if (::mkdir(directory.c_str(), 0700) == 0 || errno == EEXIST) {
-            themeState = directory;
+        // The engine runs without persistence if its private selection directory is unavailable.
+        if (paths->ensureDir(os::XdgDir::State)) {
+            const auto directory = paths->path(os::XdgDir::State) / "theme";
+            // The engine opens it without following links and refuses group- or world-writable modes.
+            if (::mkdir(directory.c_str(), 0700) == 0 || errno == EEXIST) {
+                themeState = directory;
+            }
+        }
+        if (themeState.empty()) {
+            logger.write({.level = diagnostics::Level::Warn, .module = ModuleId::Theme, .code = ErrorCode::THEME_001,
+                          .operation = diagnostics::Operation::Write, .fields = {}});
         }
     }
-    if (themeState.empty()) {
-        logger.write({.level = diagnostics::Level::Warn, .module = ModuleId::Theme, .code = ErrorCode::THEME_001,
-                      .operation = diagnostics::Operation::Write, .fields = {}});
-    }
-    theme::ThemeEngine themes(userThemeDirectory(*paths), themeState);
+    auto themes = options.safeMode ? theme::ThemeEngine{} : theme::ThemeEngine(userThemeDirectory(*paths), themeState);
     if (auto themed = themes.switchTheme(config.theme); !themed) {
         revision.reset();
         logger.write({.level = diagnostics::Level::Info, .module = ModuleId::Theme, .code = themed.error().code,

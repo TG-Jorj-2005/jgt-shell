@@ -21,13 +21,108 @@ std::filesystem::path userThemeDirectory(const os::XdgPaths& paths) {
     return data.empty() ? data : data / "themes";
 }
 
-Result<std::filesystem::path> studioDirectory(const os::XdgPaths& paths, std::string_view name) {
-    if (auto ensured = paths.ensureDir(os::XdgDir::Data); !ensured) return std::unexpected(ensured.error());
-    auto directory = paths.path(os::XdgDir::Data) / name;
-    if (::mkdir(directory.c_str(), 0700) != 0 && errno != EEXIST) {
+Result<void> checkStudioDirectory(int fd, mode_t forbidden) {
+    struct stat status {};
+    if (::fstat(fd, &status) != 0) {
+        return fail(ErrorCode::THEME_003, "Could not inspect theme data directory", errno);
+    }
+    if (status.st_uid != ::geteuid() || (status.st_mode & forbidden) != 0) {
+        return fail(ErrorCode::THEME_003, "Unsafe theme data directory ownership or permissions");
+    }
+    return {};
+}
+
+Result<os::UniqueFd> studioDirectory(const os::XdgPaths& paths, const char* name) {
+    if (const auto ensured = paths.ensureDir(os::XdgDir::Data); !ensured) {
+        return fail(ErrorCode::THEME_003, "Could not prepare application data directory", ensured.error().systemError);
+    }
+    const auto parent = os::openStorageDirectory(paths.path(os::XdgDir::Data));
+    if (!parent) {
+        return fail(ErrorCode::THEME_003, "Could not open application data directory", parent.error().systemError);
+    }
+    if (const auto checked = checkStudioDirectory(parent->get(), 0022); !checked) {
+        return std::unexpected(checked.error());
+    }
+    if (::mkdirat(parent->get(), name, 0700) != 0 && errno != EEXIST) {
         return fail(ErrorCode::THEME_003, "Could not create theme data directory", errno);
     }
+    os::UniqueFd directory(::openat(parent->get(), name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (!directory) return fail(ErrorCode::THEME_003, "Could not open theme data directory", errno);
+    if (const auto checked = checkStudioDirectory(directory.get(), 0077); !checked) {
+        return std::unexpected(checked.error());
+    }
     return directory;
+}
+
+Result<void> checkStudioThemeQuota(int directory) {
+    constexpr std::size_t maxThemes = 256;
+    constexpr std::size_t scanLimit = 512;
+    os::UniqueFd listing(::openat(directory, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (!listing) return fail(ErrorCode::THEME_003, "Could not list installed themes", errno);
+    const auto close = [](DIR* stream) { ::closedir(stream); };
+    const std::unique_ptr<DIR, decltype(close)> stream(::fdopendir(listing.get()), close);
+    if (!stream) return fail(ErrorCode::THEME_003, "Could not list installed themes", errno);
+    listing.release();
+
+    std::size_t themes = 0;
+    std::size_t visited = 0;
+    while (visited < scanLimit) {
+        errno = 0;
+        const auto* entry = ::readdir(stream.get());
+        if (!entry) {
+            if (errno != 0) return fail(ErrorCode::THEME_003, "Could not read installed themes", errno);
+            return {};
+        }
+        const std::string_view name = entry->d_name;
+        if (name == "." || name == "..") continue;
+        ++visited;
+        if (!name.ends_with(".json")) continue;
+        struct stat status {};
+        if (::fstatat(directory, entry->d_name, &status, AT_SYMLINK_NOFOLLOW) != 0) {
+            return fail(ErrorCode::THEME_003, "Could not inspect installed theme", errno);
+        }
+        if (S_ISREG(status.st_mode) && ++themes >= maxThemes) {
+            return fail(ErrorCode::THEME_003, "Installed theme quota reached");
+        }
+    }
+    return fail(ErrorCode::THEME_003, "Installed theme scan limit reached");
+}
+
+Result<std::string> importStudioFile(const theme::ThemeEngine& engine, const os::XdgPaths& paths,
+                                    const std::string& path, bool install, os::CancellationToken token) {
+    auto candidate = engine.importTheme(path);
+    if (!candidate) return std::unexpected(candidate.error());
+    if (install) {
+        if (token.stopRequested()) return fail(ErrorCode::CORE_003, "Studio import expired");
+        auto directory = studioDirectory(paths, "themes");
+        if (!directory) return std::unexpected(directory.error());
+        const auto quota = checkStudioThemeQuota(directory->get());
+        if (!quota) return std::unexpected(quota.error());
+        if (token.stopRequested()) return fail(ErrorCode::CORE_003, "Studio import expired");
+        // The quota pins the verified directory. ThemeEngine still reopens its path for the install.
+        if (const auto installed = engine.installTheme(*candidate); !installed) {
+            return std::unexpected(installed.error());
+        }
+    }
+    return std::move(candidate->id);
+}
+
+Result<std::string> exportStudioFile(const theme::ThemeEngine& engine, const os::XdgPaths& paths,
+                                    const std::string& id, os::CancellationToken token) {
+    const auto candidate = engine.resolve(id);
+    if (!candidate.valid() || candidate.id != id) return fail(ErrorCode::THEME_001, "No valid theme with this ID");
+    const auto bytes = engine.exportTheme(candidate);
+    if (!bytes) return std::unexpected(bytes.error());
+    if (token.stopRequested()) return fail(ErrorCode::CORE_003, "Studio export expired");
+    auto directory = studioDirectory(paths, "exports");
+    if (!directory) return std::unexpected(directory.error());
+    auto filename = id + ".json";
+    filename[id.find(':')] = '-';
+    if (token.stopRequested()) return fail(ErrorCode::CORE_003, "Studio export expired");
+    if (const auto saved = os::atomicWriteAt(directory->get(), filename, *bytes); !saved) {
+        return std::unexpected(saved.error());
+    }
+    return id;
 }
 
 } // namespace
@@ -54,10 +149,19 @@ void Shell::closePanelPeers(Output& output) {
 
 ipc::Json Shell::studioStatus() const {
     const auto selected = studio_.input.selected();
+    ipc::Json fileAction = nullptr;
+    if (studio_.fileAction) {
+        const auto& [request, action, install, result] = *studio_.fileAction;
+        const bool done = result && result->has_value();
+        fileAction = {{"request", request}, {"action", action},
+            {"state", !result ? "pending" : done ? "done" : "failed"},
+            {"id", done ? ipc::Json(**result) : ipc::Json(nullptr)}, {"installed", done && install},
+            {"error", result && !done ? ipc::Json(errorInfo(result->error().code)->id) : ipc::Json(nullptr)}};
+    }
     return {{"open", studio_.open}, {"previewing", studio_.previewing}, {"themes", studio_.catalogue.size()},
         {"selected", selected < studio_.catalogue.size() ? studio_.catalogue[selected].id : ""},
         {"contrast_warnings", std::ranges::count_if(themes_.active().issues, contrastWarning)},
-        {"commits", studio_.commits}, {"error", panelError(studio_.error)}};
+        {"commits", studio_.commits}, {"error", panelError(studio_.error)}, {"file_action", std::move(fileAction)}};
 }
 
 std::unique_ptr<Node> Shell::studioScene() const {
@@ -276,23 +380,38 @@ void Shell::persistStudioTheme() {
 }
 
 Result<ipc::Json> Shell::importStudioTheme(const ipc::Json& params) {
-    const auto theme = themes_.importTheme(params.at("path").get_ref<const std::string&>());
-    if (!theme) return std::unexpected(theme.error());
-    if (auto directory = studioDirectory(paths_, "themes"); !directory) return std::unexpected(directory.error());
-    if (auto installed = themes_.installTheme(*theme); !installed) return std::unexpected(installed.error());
-    if (studio_.open) loadStudioCatalogue();
-    return ipc::Json{{"id", theme->id}};
+    return startStudioFileAction("import", params.at("path").get_ref<const std::string&>(),
+                                 params.value("install", false));
 }
 
 Result<ipc::Json> Shell::exportStudioTheme(const ipc::Json& params) {
-    const auto& id = params.at("id").get_ref<const std::string&>();
-    const auto theme = themes_.resolve(id);
-    if (!theme.valid() || theme.id != id) return fail(ErrorCode::THEME_001, "No valid theme with this ID");
-    auto bytes = themes_.exportTheme(theme);
-    if (!bytes) return std::unexpected(bytes.error());
-    auto directory = studioDirectory(paths_, "exports");
-    if (!directory) return std::unexpected(directory.error());
-    const auto filename = id.substr(id.find(':') + 1) + ".json";
-    if (auto saved = os::atomicWrite(*directory / filename, *bytes); !saved) return std::unexpected(saved.error());
-    return ipc::Json{{"ok", true}};
+    return startStudioFileAction("export", params.at("id").get_ref<const std::string&>(), false);
+}
+
+Result<ipc::Json> Shell::startStudioFileAction(std::string_view action, std::string input, bool install) {
+    // A worker can report timeout before its storage call has returned. Keep the action exclusive.
+    if (!studio_.fileInput.expired() || (studio_.fileAction && !studio_.fileAction->result)) {
+        return fail(ErrorCode::IPC_002, "Studio file action pending");
+    }
+    if (const auto ready = ensureWorkers(); !ready) return std::unexpected(ready.error());
+    const auto request = ++studio_.fileGeneration;
+    auto argument = std::make_shared<const std::string>(std::move(input));
+    auto job = workers_->submit<std::string>({{0, 13}, request}, core::deadlineAfter(seconds(5)),
+        os::JobPriority::Interactive, 0,
+        [paths = paths_, argument, action, install](os::CancellationToken token) -> Result<std::string> {
+            if (token.stopRequested()) return fail(ErrorCode::CORE_003, "Studio file action expired");
+            const theme::ThemeEngine engine(userThemeDirectory(paths));
+            return action == "import" ? importStudioFile(engine, paths, *argument, install, token) :
+                                        exportStudioFile(engine, paths, *argument, token);
+        }, [this, request](Result<std::string> result) {
+            if (!studio_.fileAction || studio_.fileAction->request != request) return;
+            auto& actionStatus = *studio_.fileAction;
+            actionStatus.result.emplace(std::move(result));
+            if (*actionStatus.result && actionStatus.install && studio_.open) loadStudioCatalogue();
+        });
+    if (!job) return std::unexpected(job.error());
+    studio_.fileInput = argument;
+    studio_.fileAction = StudioState::FileAction{request, action, install, std::nullopt};
+    studio_.fileJob = std::move(*job);
+    return ipc::Json{{"request", request}};
 }

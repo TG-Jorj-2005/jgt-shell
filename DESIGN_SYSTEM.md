@@ -338,7 +338,7 @@ The installed gallery, editing, validation, previews, import and export work off
 
 The in-shell Studio panel (`jgtctl studio toggle`) lists validated built-in and installed themes with family, variant and appearance. Moving selection previews a theme and shows the contrast warning count and affected roles. Enter applies the preview, C cancels it, R rolls back the last applied theme, and Escape closes the panel and cancels any preview. Apply and rollback also save `general.theme`. A stale config revision surfaces `JGT-CONFIG-004` while the engine retains its applied theme.
 
-Same-UID IPC provides `studio.import` for validated JSON at an explicit absolute path and installs it under a new user ID. `studio.export` writes validated JSON to the private XDG exports directory. Both operations are local.
+Same-UID IPC accepts one Studio file action at a time and returns its request number immediately. Poll `studio.file_action` in shell status for the result. `studio.import` validates JSON at an explicit absolute path and reports the theme ID. Pass `install: true` to install under a new user ID. Installation is refused once the themes directory contains 256 regular JSON files or the quota scan reaches its 512-entry limit. `studio.export` writes validated JSON to the private XDG exports directory, retaining the namespace in filenames such as `builtin-nord.json` and `user-custom.json`. Safe Mode uses the built-in theme without user theme state and disables the Studio and Settings IPC actions.
 
 ### Planned separate-process editor
 
