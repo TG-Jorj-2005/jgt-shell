@@ -196,3 +196,50 @@ TEST_CASE("Desktop entry bounds and UTF-8 validation include unknown keys and co
         REQUIRE_FALSE(parseDesktopEntry(std::string(desktop).append("#").append(invalid), {}));
     }
 }
+
+TEST_CASE("Desktop entry lists drop empty items and cap their count", "[unit][launcher]") {
+    // A value of separators must not expand into thousands of empty strings.
+    const auto separators = parseDesktopEntry(
+        std::string(desktop) + "Keywords=" + std::string(maxDesktopValueBytes, ';') + "\n", {});
+    REQUIRE(separators);
+    REQUIRE(*separators);
+    CHECK((*separators)->keywords.empty());
+
+    std::string keywords = "Keywords=;;first;;";
+    std::string desktops;
+    for (std::size_t n = 0; n <= maxDesktopListItems; ++n) {
+        keywords += "k" + std::to_string(n) + ";";
+        desktops += "D" + std::to_string(n) + ";";
+    }
+    const auto truncated = parseDesktopEntry(std::string(desktop) + keywords + "\n", {});
+    REQUIRE(truncated);
+    REQUIRE(*truncated);
+    REQUIRE((*truncated)->keywords.size() == maxDesktopListItems);
+    CHECK((*truncated)->keywords.front() == "first");
+
+    // Visibility lists are rejected rather than truncated, which could flip their meaning.
+    for (const auto* key : {"OnlyShowIn=", "NotShowIn="}) {
+        INFO(key);
+        const auto parsed = parseDesktopEntry(std::string(desktop) + key + desktops + "\n",
+                                              {.currentDesktops = {"D64"}});
+        REQUIRE_FALSE(parsed);
+        CHECK(parsed.error().code == ErrorCode::LAUNCHER_001);
+    }
+    // An escape error after the item limit is still reported.
+    REQUIRE_FALSE(parseDesktopEntry(std::string(desktop) + keywords + "bad\\x;\n", {}));
+}
+
+TEST_CASE("Desktop entry Exec caps its argument count", "[unit][launcher]") {
+    const auto prefix = std::string("[Desktop Entry]\nType=Application\nName=Example\nExec=fixture");
+    std::string arguments;
+    for (std::size_t n = 1; n < maxDesktopArguments; ++n) arguments += " a";
+    const auto maximal = parseDesktopEntry(prefix + arguments + "\n", {});
+    REQUIRE(maximal);
+    REQUIRE(*maximal);
+    CHECK((*maximal)->argv.size() == maxDesktopArguments);
+    const auto excess = parseDesktopEntry(prefix + arguments + " a\n", {});
+    REQUIRE_FALSE(excess);
+    CHECK(excess.error().code == ErrorCode::LAUNCHER_001);
+    // %i expands to two arguments and counts against the same limit.
+    REQUIRE_FALSE(parseDesktopEntry(prefix + arguments.substr(2) + " %i\nIcon=example\n", {}));
+}

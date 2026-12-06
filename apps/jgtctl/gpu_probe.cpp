@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
 
@@ -45,10 +46,12 @@ fs::path findProbe() {
     std::string_view entries(path);
     for (;;) {
         const auto separator = entries.find(':');
-        auto entry = entries.substr(0, separator);
-        auto candidate = fs::path(entry.empty() ? "." : entry) / executable;
-        if (runnable(candidate)) {
-            return candidate;
+        const fs::path entry(entries.substr(0, separator));
+        // An empty or relative entry would resolve against the working directory.
+        if (entry.is_absolute()) {
+            if (auto candidate = entry / executable; runnable(candidate)) {
+                return candidate;
+            }
         }
         if (separator == entries.npos) {
             return {};
@@ -57,10 +60,38 @@ fs::path findProbe() {
     }
 }
 
+// The probe must see the same GPU selection as the shell would, and nothing
+// else: no service, compositor or session sockets and no inherited secrets.
+// __EGL_VENDOR_LIBRARY_FILENAMES is never forwarded (ADR-0016).
+bool forwarded(std::string_view item) {
+    // The probe selects its EGL platform explicitly, so no EGL platform variable is needed.
+    constexpr std::array<std::string_view, 16> names{"PATH", "HOME", "LANG", "LANGUAGE", "TZ",
+        "XDG_RUNTIME_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "WAYLAND_DISPLAY", "DRI_PRIME",
+        "GBM_BACKEND", "LD_LIBRARY_PATH", "ASAN_OPTIONS", "UBSAN_OPTIONS", "LSAN_OPTIONS",
+        "TSAN_OPTIONS"};
+    constexpr std::array<std::string_view, 9> prefixes{"LC_", "MESA_", "LIBGL_", "GALLIUM_", "LP_",
+        "__GLX_", "__GL_", "__NV_", "__EGL_"};
+    const auto equals = item.find('=');
+    if (equals == item.npos || equals == 0) {
+        return false;
+    }
+    const auto name = item.substr(0, equals);
+    if (name == "__EGL_VENDOR_LIBRARY_FILENAMES") {
+        return false;
+    }
+    return std::ranges::find(names, name) != names.end() ||
+        std::ranges::any_of(prefixes, [name](std::string_view prefix) { return name.starts_with(prefix); });
+}
+
+// The probe leads its own process group so that a timeout also stops any
+// descendant that still holds the output pipe. The leader is observed with
+// WNOWAIT and reaped only after the group is killed, so its PID, and with it
+// the group ID, cannot be reused while the group is signalled.
 struct Child {
     pid_t pid = -1;
     ~Child() {
         if (pid > 0) {
+            ::kill(-pid, SIGKILL);
             ::kill(pid, SIGKILL);
             while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
         }
@@ -75,22 +106,40 @@ bool spawn(Child& child, fs::path path, int output) {
     struct DestroyActions {
         posix_spawn_file_actions_t* actions;
         ~DestroyActions() { ::posix_spawn_file_actions_destroy(actions); }
-    } destroy{&actions};
+    } destroyActions{&actions};
+    posix_spawnattr_t attributes;
+    if (::posix_spawnattr_init(&attributes) != 0) {
+        return false;
+    }
+    struct DestroyAttributes {
+        posix_spawnattr_t* attributes;
+        ~DestroyAttributes() { ::posix_spawnattr_destroy(attributes); }
+    } destroyAttributes{&attributes};
+    sigset_t none;
+    sigset_t all;
+    ::sigemptyset(&none);
+    ::sigfillset(&all);
     if (::posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO) != 0 ||
         ::posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) != 0 ||
-        ::posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) != 0) {
+        ::posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) != 0 ||
+        ::posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1) != 0 ||
+        ::posix_spawnattr_setflags(&attributes,
+            POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF) != 0 ||
+        ::posix_spawnattr_setpgroup(&attributes, 0) != 0 ||
+        ::posix_spawnattr_setsigmask(&attributes, &none) != 0 ||
+        ::posix_spawnattr_setsigdefault(&attributes, &all) != 0) {
         return false;
     }
     auto executablePath = path.native();
     char* argv[] = {executablePath.data(), nullptr};
     std::vector<char*> environment;
     for (auto item = environ; *item; ++item) {
-        if (!std::string_view(*item).starts_with("__EGL_VENDOR_LIBRARY_FILENAMES=")) {
+        if (forwarded(*item)) {
             environment.push_back(*item);
         }
     }
     environment.push_back(nullptr);
-    return ::posix_spawn(&child.pid, path.c_str(), &actions, nullptr, argv, environment.data()) == 0;
+    return ::posix_spawn(&child.pid, path.c_str(), &actions, &attributes, argv, environment.data()) == 0;
 }
 
 } // namespace
@@ -127,12 +176,12 @@ Probe runGpuProbe() {
             return {State::TimedOut, exit};
         }
         if (!exit) {
-            int status = 0;
-            const auto pid = ::waitpid(child.pid, &status, WNOHANG);
-            if (pid == child.pid) {
-                child.pid = -1;
-                exit = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-            } else if (pid < 0 && errno != EINTR) {
+            siginfo_t info{};
+            if (::waitid(P_PID, static_cast<id_t>(child.pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0) {
+                if (info.si_pid == child.pid) {
+                    exit = info.si_code == CLD_EXITED ? info.si_status : 128 + info.si_status;
+                }
+            } else if (errno != EINTR) {
                 child.pid = -1;
                 return {State::SpawnFailed};
             }

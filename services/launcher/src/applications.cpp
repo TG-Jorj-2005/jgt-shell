@@ -29,6 +29,9 @@ using namespace extensions;
 using os::UniqueFd;
 namespace fs = std::filesystem;
 constexpr std::size_t maxEntries = 4096;
+// Retained index bytes across all entries. A desktop of about 200 applications
+// needs well under 1 MiB; the cap bounds hostile trees of many large entries.
+constexpr std::size_t maxIndexBytes = 16 * 1024 * 1024;
 constexpr std::size_t maxNodes = 32768;
 constexpr std::size_t maxDirectories = 64;
 constexpr std::size_t maxDepth = 4;
@@ -56,7 +59,9 @@ public:
     Scanner(int root, int procFds, const DesktopEntryEnvironment& environment)
         : root_(root), procFds_(procFds), environment_(environment) {}
 
-    bool full() const noexcept { return candidates_ >= maxEntries || visited_ >= maxNodes; }
+    bool full() const noexcept {
+        return candidates_ >= maxEntries || visited_ >= maxNodes || bytes_ >= maxIndexBytes;
+    }
 
     Result<void> scan(const fs::path& path, std::string_view prefix = {}, std::size_t depth = 0) {
         if (full()) return {};
@@ -108,7 +113,16 @@ public:
                 auto entry = parseDesktopEntry(*text, environment_, childPath.native());
                 if (!entry && entry.error().code != ErrorCode::LAUNCHER_001)
                     return std::unexpected(entry.error());
-                if (entry && *entry) entries.push_back({std::move(id), std::move(**entry)});
+                if (entry && *entry) {
+                    const auto bytes = sizeof(IndexedApplication) + id.size() + desktopEntryFootprint(**entry);
+                    if (bytes > maxIndexBytes - bytes_) {
+                        // Stop at the budget instead of skipping, so the index stays a scan prefix.
+                        bytes_ = maxIndexBytes;
+                        return {};
+                    }
+                    bytes_ += bytes;
+                    entries.push_back({std::move(id), std::move(**entry)});
+                }
             }
         }
         return {};
@@ -124,6 +138,7 @@ private:
     std::unordered_set<std::string> ids_;
     std::size_t candidates_ = 0;
     std::size_t visited_ = 0;
+    std::size_t bytes_ = 0;
 };
 
 bool byName(const IndexedApplication& lhs, const IndexedApplication& rhs) noexcept {

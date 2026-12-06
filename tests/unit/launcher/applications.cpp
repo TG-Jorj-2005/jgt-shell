@@ -177,6 +177,36 @@ TEST_CASE("Applications scan caps desktop file candidates", "[unit][launcher]") 
     CHECK(scan->entries().size() == 4096);
 }
 
+TEST_CASE("Applications scan stops at its aggregate index byte budget", "[unit][launcher]") {
+    TempDirectory temp;
+    const auto data = temp.path / "data/applications";
+    // Each entry retains 64 actions of 256 one-byte arguments from about 40 KiB of text.
+    std::string actions = "Actions=";
+    std::string groups;
+    std::string arguments;
+    for (std::size_t n = 1; n < maxDesktopArguments; ++n) arguments += " a";
+    for (std::size_t n = 0; n < 64; ++n) {
+        const auto id = "a" + std::to_string(n);
+        actions += id + ";";
+        groups += "[Desktop Action " + id + "]\nName=Action\nExec=fixture" + arguments + "\n";
+    }
+    const auto text = "[Desktop Entry]\nType=Application\nExec=fixture\nName=Fixture\n" + actions + "\n" + groups;
+    REQUIRE(text.size() <= maxDesktopFileBytes);
+    const auto single = parseDesktopEntry(text, {});
+    REQUIRE(single);
+    REQUIRE(*single);
+    REQUIRE((*single)->actions.size() == 64);
+    const auto footprint = desktopEntryFootprint(**single);
+    constexpr std::size_t budget = 16 * 1024 * 1024;
+    const auto fitting = budget / (footprint + 64);
+    for (std::size_t n = 0; n < fitting + 8; ++n) writeFile(data / (std::to_string(n) + ".desktop"), text);
+    const auto scan = scanApplications({.filesystemRoot = temp.path, .dataDirs = "/data"});
+    REQUIRE(scan);
+    CHECK(scan->entries().size() > 0);
+    CHECK(scan->entries().size() <= budget / footprint);
+    CHECK(scan->entries().size() < fitting + 8);
+}
+
 TEST_CASE("Application results rank all fields and break ties deterministically", "[unit][launcher]") {
     TempDirectory temp;
     const auto data = temp.path / "data/applications";

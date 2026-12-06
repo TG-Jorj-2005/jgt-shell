@@ -14,6 +14,9 @@ namespace jgt::launcher {
 inline constexpr std::size_t maxDesktopFileBytes = 64 * 1024;
 inline constexpr std::size_t maxDesktopValueBytes = 4096;
 inline constexpr std::size_t maxDesktopKeys = 512;
+// Non-empty items kept from a list value such as Keywords or Actions.
+inline constexpr std::size_t maxDesktopListItems = 64;
+inline constexpr std::size_t maxDesktopArguments = 256;
 
 struct DesktopEntryEnvironment {
     std::string locale{};
@@ -44,5 +47,8 @@ struct DesktopEntry {
 Result<std::optional<DesktopEntry>> parseDesktopEntry(
     std::string_view text, const DesktopEntryEnvironment& environment,
     std::string_view location = {});
+
+// Approximate bytes an indexed entry retains, for aggregate index budgets.
+std::size_t desktopEntryFootprint(const DesktopEntry& entry) noexcept;
 
 } // namespace jgt::launcher

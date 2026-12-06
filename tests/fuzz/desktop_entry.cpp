@@ -11,6 +11,7 @@ namespace {
 
 void checkArgv(const std::vector<std::string>& argv) {
     JGT_FUZZ_CHECK(!argv.empty() && !argv.front().empty());
+    JGT_FUZZ_CHECK(argv.size() <= jgt::launcher::maxDesktopArguments);
     JGT_FUZZ_CHECK(!argv.front().contains('='));
     JGT_FUZZ_CHECK(!argv.front().contains('/') || argv.front().front() == '/');
     std::size_t bytes = 0;
@@ -40,6 +41,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     JGT_FUZZ_CHECK(!entry.name.empty() && jgt::fuzz::validUtf8(entry.name));
     JGT_FUZZ_CHECK(entry.name.size() <= jgt::launcher::maxDesktopValueBytes);
     checkArgv(entry.argv);
+    // List values cannot expand: no empty items and a fixed item limit.
+    JGT_FUZZ_CHECK(entry.keywords.size() <= jgt::launcher::maxDesktopListItems);
+    for (const auto& keyword : entry.keywords) {
+        JGT_FUZZ_CHECK(!keyword.empty());
+    }
+    JGT_FUZZ_CHECK(entry.actions.size() <= jgt::launcher::maxDesktopListItems);
     for (const auto& action : entry.actions) {
         checkArgv(action.argv);
         JGT_FUZZ_CHECK(jgt::fuzz::validUtf8(action.name));

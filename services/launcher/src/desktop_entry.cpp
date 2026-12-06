@@ -154,13 +154,25 @@ Result<std::string> stringValue(std::string_view value) {
     return decoded;
 }
 
-Result<std::vector<std::string>> listValue(std::string_view value) {
+enum class ListOverflow { Truncate, Reject };
+
+// Empty items carry no meaning in desktop lists and are dropped, so a short
+// value of separators cannot expand into thousands of strings. Escapes are
+// still validated past the item limit.
+Result<std::vector<std::string>> listValue(std::string_view value, ListOverflow overflow) {
     std::vector<std::string> items;
     std::string item;
+    bool overflowed = false;
+    const auto finish = [&] {
+        if (item.empty()) return;
+        if (items.size() < maxDesktopListItems) items.push_back(std::move(item));
+        else overflowed = true;
+        item.clear();
+    };
     for (std::size_t pos = 0; pos < value.size(); ++pos) {
         const char ch = value[pos];
         if (ch == ';') {
-            items.push_back(std::exchange(item, {}));
+            finish();
         } else if (ch == '\\') {
             if (++pos == value.size()) return invalid("Incomplete desktop list escape");
             auto escaped = escape(value[pos], true);
@@ -170,7 +182,8 @@ Result<std::vector<std::string>> listValue(std::string_view value) {
             item.push_back(ch);
         }
     }
-    if (!item.empty()) items.push_back(std::move(item));
+    finish();
+    if (overflowed && overflow == ListOverflow::Reject) return invalid("Desktop list has too many items");
     return items;
 }
 
@@ -265,6 +278,7 @@ Result<std::vector<std::string>> execValue(std::string_view raw, const ExecField
                 constexpr std::string_view option = "--icon";
                 const auto bytes = option.size() + fields.icon.size() + 2;
                 if (bytes > remaining) return invalid("Expanded desktop Exec exceeds its byte limit");
+                if (argv.size() + 2 > maxDesktopArguments) return invalid("Desktop Exec has too many arguments");
                 remaining -= bytes;
                 argv.emplace_back(option);
                 argv.emplace_back(fields.icon);
@@ -278,6 +292,7 @@ Result<std::vector<std::string>> execValue(std::string_view raw, const ExecField
         }
         if (!expanded.empty() || retainEmpty) {
             if (expanded.size() >= remaining) return invalid("Expanded desktop Exec exceeds its byte limit");
+            if (argv.size() >= maxDesktopArguments) return invalid("Desktop Exec has too many arguments");
             remaining -= expanded.size() + 1;
             argv.push_back(std::move(expanded));
         }
@@ -301,8 +316,9 @@ std::string displayIcon(std::string_view icon) {
 
 Result<bool> showInDesktop(const Keys& keys, const DesktopEntryEnvironment& environment) {
     const auto only = lookup(keys, "OnlyShowIn");
-    auto included = listValue(only.value_or(""));
-    auto excluded = listValue(lookup(keys, "NotShowIn").value_or(""));
+    // Truncating a visibility list could change which desktops it names.
+    auto included = listValue(only.value_or(""), ListOverflow::Reject);
+    auto excluded = listValue(lookup(keys, "NotShowIn").value_or(""), ListOverflow::Reject);
     if (!included) return std::unexpected(included.error());
     if (!excluded) return std::unexpected(excluded.error());
     for (const auto& desktop : environment.currentDesktops) {
@@ -374,7 +390,7 @@ Result<std::optional<DesktopEntry>> parseEntry(std::string_view text,
     if (!genericName) return std::unexpected(genericName.error());
     auto icon = stringValue(lookup(keys, "Icon").value_or(""));
     if (!icon) return std::unexpected(icon.error());
-    auto keywords = listValue(localized(keys, "Keywords", locales).value_or(""));
+    auto keywords = listValue(localized(keys, "Keywords", locales).value_or(""), ListOverflow::Truncate);
     if (!keywords) return std::unexpected(keywords.error());
     const ExecFields fields{*name, *icon, location};
     auto argv = execValue(lookup(keys, "Exec").value_or(""), fields);
@@ -383,7 +399,7 @@ Result<std::optional<DesktopEntry>> parseEntry(std::string_view text,
     if (!workingDirectory) return std::unexpected(workingDirectory.error());
     auto terminal = booleanValue(keys, "Terminal");
     if (!terminal) return std::unexpected(terminal.error());
-    auto actionIds = listValue(lookup(keys, "Actions").value_or(""));
+    auto actionIds = listValue(lookup(keys, "Actions").value_or(""), ListOverflow::Truncate);
     if (!actionIds) return std::unexpected(actionIds.error());
     auto actions = readActions(*groups, *actionIds, locales, fields, maxDesktopFileBytes - argvBytes(*argv));
     return DesktopEntry{
@@ -393,6 +409,22 @@ Result<std::optional<DesktopEntry>> parseEntry(std::string_view text,
 }
 
 } // namespace
+
+std::size_t desktopEntryFootprint(const DesktopEntry& entry) noexcept {
+    const auto text = [](const std::string& value) { return sizeof(std::string) + value.size(); };
+    const auto list = [&](const std::vector<std::string>& values) {
+        std::size_t bytes = sizeof(values);
+        for (const auto& value : values) bytes += text(value);
+        return bytes;
+    };
+    std::size_t bytes = sizeof(DesktopEntry) + text(entry.name) + text(entry.genericName) +
+        text(entry.icon) + list(entry.keywords) + list(entry.argv) + text(entry.workingDirectory);
+    for (const auto& action : entry.actions) {
+        bytes += sizeof(DesktopAction) + text(action.id) + text(action.name) + text(action.icon) +
+            list(action.argv);
+    }
+    return bytes;
+}
 
 Result<std::optional<DesktopEntry>> parseDesktopEntry(std::string_view text,
                                                      const DesktopEntryEnvironment& environment,

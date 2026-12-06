@@ -614,33 +614,19 @@ std::unexpected<Error> Renderer::Impl::shaderError(std::string_view message, GLu
     }
     auto error = graphicsError(message);
     if (options.shaderDiagnostic) {
-        std::array<char, 512> log{};
-        GLsizei length = 0;
+        // Driver info logs are free text that can carry paths, source or device
+        // details. Report only that a log exists and its size; never its text.
+        GLint length = 0;
         if (object) {
             if (linking) {
-                glGetProgramInfoLog(object, static_cast<GLsizei>(log.size()), &length, log.data());
+                glGetProgramiv(object, GL_INFO_LOG_LENGTH, &length);
             } else {
-                glGetShaderInfoLog(object, static_cast<GLsizei>(log.size()), &length, log.data());
+                glGetShaderiv(object, GL_INFO_LOG_LENGTH, &length);
             }
         }
-        const auto text = std::string_view(log.data(), static_cast<std::size_t>(length));
-        std::string excerpt;
-        std::size_t pos = 0;
-        for (int line = 0; line < 3 && pos < text.size(); ++line) {
-            const auto end = text.find('\n', pos);
-            const auto lineText = text.substr(pos, end == text.npos ? end : end - pos);
-            // Driver logs may contain paths. Keep only printable, path-free lines.
-            if (lineText.find_first_of("/\\") == text.npos) {
-                for (const char c : lineText) {
-                    excerpt += c >= ' ' && c <= '~' ? c : ' ';
-                }
-                excerpt += '\n';
-            }
-            if (end == text.npos) {
-                break;
-            }
-            pos = end + 1;
-        }
+        const auto excerpt = length > 0
+            ? "Driver info log withheld (" + std::to_string(length) + " bytes)"
+            : std::string("No driver info log");
         try {
             options.shaderDiagnostic(error.error(), excerpt);
         } catch (...) {
