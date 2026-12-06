@@ -26,6 +26,8 @@ constexpr auto daemon = "org.freedesktop.DBus";
 constexpr auto daemonPath = "/org/freedesktop/DBus";
 constexpr auto timeout = 3s;
 constexpr auto refreshDelay = 50ms;
+constexpr std::size_t maxWatcherCandidates = 2 * tray::maxItems;
+constexpr std::size_t maxRefreshOwners = 2 * tray::maxItems;
 constexpr std::uint32_t doNotQueue = 4;
 constexpr std::uint32_t primaryOwner = 1;
 constexpr std::uint32_t nameExists = 3;
@@ -83,6 +85,10 @@ Result<std::string> ownerReply(sd_bus_message* msg) {
 
 std::string registeredKey(const ItemKey& key) { return key.name + key.path; }
 
+int registrationLimit(sd_bus_message* msg) noexcept {
+    return sd_bus_reply_method_errorf(msg, SD_BUS_ERROR_LIMITS_EXCEEDED, "Tray registration limit reached");
+}
+
 } // namespace
 
 struct TrayService::State : std::enable_shared_from_this<State> {
@@ -121,7 +127,8 @@ struct TrayService::State : std::enable_shared_from_this<State> {
             if (snapshot.availability == Availability::Available) report.state = LifecycleState::Ready;
             else report.state = LifecycleState::Unavailable;
             for (const auto& [key, record] : items) {
-                if (record.entry.item || record.entry.itemError) snapshot.entries.push_back(record.entry);
+                if (record.entry.item || record.entry.itemError ||
+                    record.entry.refreshState == TrayRefreshState::RateLimited) snapshot.entries.push_back(record.entry);
                 if (!report.reason) report.reason = record.entry.itemError;
                 if (!report.reason) report.reason = record.entry.menuError;
             }
@@ -133,7 +140,7 @@ struct TrayService::State : std::enable_shared_from_this<State> {
                 previous->embeddedWatcher != snapshot.embeddedWatcher ||
                 !std::ranges::equal(previous->entries, snapshot.entries, [](const auto& a, const auto& b) {
                     return a.item == b.item && a.menu == b.menu && a.itemError == b.itemError &&
-                           a.menuError == b.menuError;
+                           a.menuError == b.menuError && a.refreshState == b.refreshState;
                 })) (void)model.publish(std::move(snapshot));
             if (publication != revision) return;
             const auto old = health.observable().snapshot().value;
@@ -268,20 +275,9 @@ struct TrayService::State : std::enable_shared_from_this<State> {
 
     void connect() noexcept {
         try {
-            sd_bus* raw = nullptr;
-            if (options.address) {
-                if (sd_bus_new(&raw) < 0) { disconnected(); return; }
-                bus = Bus(raw, sd_bus_close_unref);
-                if (options.address->empty() || options.address->find('\0') != std::string::npos ||
-                    sd_bus_set_address(raw, options.address->c_str()) < 0 ||
-                    sd_bus_set_bus_client(raw, 1) < 0 || sd_bus_negotiate_fds(raw, 0) < 0 ||
-                    sd_bus_start(raw) < 0) { disconnected(); return; }
-            } else {
-                if (sd_bus_open_user(&raw) < 0) { disconnected(); return; }
-                bus = Bus(raw, sd_bus_close_unref);
-            }
+            bus = dbus::detail::openBus({dbus::BusKind::Session, options.address});
             moreWork = true;
-            if (arm()) return;
+            if (bus && arm()) return;
         } catch (const std::bad_alloc&) {
         }
         disconnected();
@@ -324,6 +320,7 @@ struct TrayService::State : std::enable_shared_from_this<State> {
         action.reset();
         actionToken = 0;
         items.clear();
+        refreshRates.clear();
         hosts.clear();
         registrations.clear();
         bus.reset();
@@ -524,6 +521,7 @@ struct TrayService::State : std::enable_shared_from_this<State> {
         if (*name == watcher) { changeWatcher(std::string(*next)); return; }
         if (old->empty()) return;
         if (*name == hostName && *old == ownName) { disconnected(); return; }
+        if (auto rate = refreshRates.find(*name); rate != refreshRates.end()) refreshRates.erase(rate);
 
         std::erase_if(registrations, [&](const auto& pair) {
             const auto& pending = pair.second;
@@ -603,12 +601,18 @@ struct TrayService::State : std::enable_shared_from_this<State> {
                 invalidateList(result.error().code);
                 return;
             }
-            auto keys = readList(msg);
-            if (!keys) { invalidateList(keys.error().code); return; }
-            std::erase_if(items, [&](const auto& item) { return !keys->contains(item.first); });
-            for (const auto& key : *keys) (void)addItem(key);
+            auto list = readList(msg);
+            if (!list) { invalidateList(list.error().code); return; }
+            // A partial list cannot establish that an existing item was removed.
+            if (!list->truncated) {
+                std::erase_if(items, [&](const auto& item) { return !list->items.contains(item.first); });
+            }
             listReady = true;
             watcherError.reset();
+            if (list->truncated) watcherError = ErrorCode::SNI_002;
+            for (const auto& key : list->items) {
+                if (!addItem(key)) watcherError = ErrorCode::SNI_002;
+            }
             auto completion = takeStaleAction();
             publish();
             complete(std::move(completion), stale(ErrorOutcome::Unspecified));
@@ -617,51 +621,84 @@ struct TrayService::State : std::enable_shared_from_this<State> {
         else invalidateList(request.error().code);
     }
 
-    static Result<std::set<ItemKey>> readList(sd_bus_message* msg) {
+    struct WatcherList {
+        std::set<ItemKey> items;
+        bool truncated = false;
+    };
+
+    static Result<WatcherList> readList(sd_bus_message* msg) {
         if (!hasSignature(msg, "v") || sd_bus_message_enter_container(msg, 'v', "as") <= 0 ||
             sd_bus_message_enter_container(msg, 'a', "s") <= 0) return invalidData();
-        std::set<ItemKey> keys;
+        WatcherList list;
         std::size_t count = 0;
         int end;
         while ((end = sd_bus_message_at_end(msg, 0)) == 0) {
+            if (++count > maxWatcherCandidates) {
+                list.truncated = true;
+                return list;
+            }
             auto value = readText(msg, 511);
-            if (!value || ++count > tray::maxItems) return invalidData();
+            if (!value) return invalidData();
             auto key = tray::itemKey(*value);
             if (!key) return invalidData();
-            keys.insert(std::move(*key));
+            list.items.insert(std::move(*key));
         }
         if (end < 0 || sd_bus_message_exit_container(msg) < 0 ||
             sd_bus_message_exit_container(msg) < 0) return invalidData();
-        return keys;
+        return list;
     }
 
     bool addItem(const ItemKey& key, const std::string& verifiedOwner = {}) {
         if (items.contains(key)) return true;
-        if (items.size() >= tray::maxItems) return false;
-        auto& record = items.try_emplace(key).first->second;
-        record.token = ++nextToken;
-        if (!verifiedOwner.empty() || key.name.starts_with(':')) {
-            record.owner = verifiedOwner.empty() ? key.name : verifiedOwner;
+        const auto& owner = verifiedOwner.empty() ? key.name : verifiedOwner;
+        if (owner.starts_with(':')) {
+            if (!hasItemRoom(owner)) return false;
+            auto& record = items.try_emplace(key).first->second;
+            record.token = ++nextToken;
+            record.owner = owner;
             refreshItem(key, record);
             return true;
         }
+        // A watcher's unresolved aliases must not consume the verified registration slots.
+        const auto pending = std::ranges::count_if(items, [](const auto& item) { return item.second.owner.empty(); });
+        if (static_cast<std::size_t>(pending) >= maxWatcherCandidates) return false;
+        auto candidate = items.try_emplace(key).first;
+        candidate->second.token = ++nextToken;
         auto request = lookupOwner(key.name, [this, key](auto* msg) {
             auto found = items.find(key);
             if (found == items.end()) return;
             auto& current = found->second;
             current.lookup.reset();
-            auto owner = ownerReply(msg);
-            if (!owner) current.entry.itemError = owner.error().code;
-            else if (owner->empty()) items.erase(found);
-            else {
-                current.owner = std::move(*owner);
+            auto resolved = ownerReply(msg);
+            if (!resolved) {
+                watcherError = resolved.error().code;
+                items.erase(found);
+            } else if (resolved->empty()) items.erase(found);
+            else if (!hasItemRoom(*resolved)) {
+                items.erase(found);
+                watcherError = ErrorCode::SNI_002;
+            } else {
+                current.owner = std::move(*resolved);
                 refreshItem(key, current);
             }
             publish();
         });
-        if (request) record.lookup = std::move(*request);
-        else record.entry.itemError = request.error().code;
+        if (request) candidate->second.lookup = std::move(*request);
+        else {
+            watcherError = request.error().code;
+            items.erase(candidate);
+        }
         return true;
+    }
+
+    bool hasItemRoom(std::string_view owner) const noexcept {
+        std::size_t total = 0, owned = 0;
+        for (const auto& [key, record] : items) {
+            if (record.owner.empty()) continue;
+            ++total;
+            if (record.owner == owner) ++owned;
+        }
+        return total < tray::maxItems && owned < tray::maxItemsPerOwner;
     }
 
     auto removeItem(std::map<ItemKey, Record>::iterator it) -> std::map<ItemKey, Record>::iterator {
@@ -674,7 +711,43 @@ struct TrayService::State : std::enable_shared_from_this<State> {
         return items.erase(it);
     }
 
+    bool consumeRefresh(const std::string& owner) {
+        const auto now = core::monoNow();
+        auto rate = refreshRates.find(owner);
+        if (rate == refreshRates.end()) {
+            // Keep depleted buckets after unregistration so re-registering cannot refill them.
+            std::erase_if(refreshRates, [now](const auto& entry) {
+                return entry.second.fullyRefilled(now);
+            });
+            if (refreshRates.size() >= maxRefreshOwners) return false;
+            rate = refreshRates.try_emplace(owner, now).first;
+        }
+        return rate->second.tryConsume(now);
+    }
+
+    std::size_t availablePixmapBytes(const Record& target) const noexcept {
+        std::size_t total = 0;
+        std::size_t owned = 0;
+        for (const auto& [key, record] : items) {
+            // The new item replaces the target's previous pixels in the current snapshot.
+            if (&record == &target || !record.entry.item) continue;
+            const auto bytes = tray::pixmapBytes(*record.entry.item);
+            total += bytes;
+            if (record.owner == target.owner) owned += bytes;
+        }
+        // Admission keeps both sums within budget; saturate anyway rather than wrap.
+        const auto trayLeft = total < tray::maxTrayPixmapBytes ? tray::maxTrayPixmapBytes - total : 0;
+        const auto ownerLeft = owned < tray::maxOwnerPixmapBytes ? tray::maxOwnerPixmapBytes - owned : 0;
+        return std::min(trayLeft, ownerLeft);
+    }
+
     void refreshItem(const ItemKey& key, Record& record) {
+        if (!consumeRefresh(record.owner)) {
+            record.entry.refreshState = TrayRefreshState::RateLimited;
+            queueItemRefresh(key, record, tray::refreshRefill);
+            return;
+        }
+        record.entry.refreshState = TrayRefreshState::Normal;
         auto request = call({record.owner, key.path, properties}, "GetAll", [](auto* msg) {
             return sd_bus_message_append(msg, "s", itemInterface);
         }, core::deadlineAfter(timeout), [this, key](auto* msg) {
@@ -683,7 +756,8 @@ struct TrayService::State : std::enable_shared_from_this<State> {
             auto& current = found->second;
             current.read.reset();
             auto status = checkReply(msg, current.owner.c_str());
-            auto item = status ? tray::parseItem(msg, current.token) : std::unexpected(status.error());
+            auto item = status ? tray::parseItem(msg, current.token, availablePixmapBytes(current))
+                               : std::unexpected(status.error());
             if (!item) {
                 invalidateItem(current, item.error().code);
             } else {
@@ -698,10 +772,10 @@ struct TrayService::State : std::enable_shared_from_this<State> {
         else invalidateItem(record, request.error().code);
     }
 
-    void queueItemRefresh(const ItemKey& key, Record& record) {
+    void queueItemRefresh(const ItemKey& key, Record& record, core::MonoDuration delay = refreshDelay) {
         if (record.read) { record.dirty = true; return; }
         if (record.refresh) return;
-        auto timer = loop.after(refreshDelay, [weak = weak_from_this(), key] {
+        auto timer = loop.after(delay, [weak = weak_from_this(), key] {
             auto self = weak.lock();
             if (!self) return;
             if (auto found = self->items.find(key); found != self->items.end()) {
@@ -727,6 +801,7 @@ struct TrayService::State : std::enable_shared_from_this<State> {
     static void invalidateItem(Record& record, ErrorCode reason) {
         record.entry.item.reset();
         record.entry.itemError = reason;
+        record.entry.refreshState = TrayRefreshState::Normal;
         resetMenu(record);
     }
 
@@ -760,8 +835,10 @@ struct TrayService::State : std::enable_shared_from_this<State> {
                     record.menuRevision = revision;
                 }
                 invalidateMenu(record, *valid ? std::optional<ErrorCode>{} : ErrorCode::DBUS_003);
-            } else if (*valid) queueItemRefresh(key, record);
-            else {
+            } else if (*valid) {
+                queueItemRefresh(key, record);
+                continue;
+            } else {
                 record.read.reset();
                 record.refresh.cancel();
                 record.dirty = false;
@@ -901,7 +978,11 @@ struct TrayService::State : std::enable_shared_from_this<State> {
                 if (key->name != verified) return -EACCES;
                 return acceptRegistration(msg, *key, verified, host);
             }
-            if (registrations.size() >= tray::maxItems) return -ENOSPC;
+            if (registrations.size() >= tray::maxItems) return registrationLimit(msg);
+            const auto pendingCount = std::ranges::count_if(registrations, [&](const auto& pending) {
+                return pending.second.sender == verified;
+            });
+            if (static_cast<std::size_t>(pendingCount) >= tray::maxItemsPerOwner) return registrationLimit(msg);
             const auto id = ++nextToken;
             const auto name = key->name;
             auto request = lookupOwner(name, [this, id, key = std::move(*key), host](auto* reply) {
@@ -927,7 +1008,7 @@ struct TrayService::State : std::enable_shared_from_this<State> {
             if (hosts.size() >= tray::maxItems && !hosts.contains(key.name)) return -ENOSPC;
             if (hosts.try_emplace(key.name, owner).second) emit("StatusNotifierHostRegistered");
         } else if (!items.contains(key)) {
-            if (!addItem(key, owner)) return -ENOSPC;
+            if (!addItem(key, owner)) return registrationLimit(msg);
             emit("StatusNotifierItemRegistered", registeredKey(key).c_str());
         }
         const int result = sd_bus_reply_method_return(msg, "");
@@ -961,6 +1042,7 @@ struct TrayService::State : std::enable_shared_from_this<State> {
     std::uint64_t nextToken = 0;
     std::uint64_t publication = 0;
     std::map<ItemKey, Record> items;
+    std::map<std::string, tray::OwnerRefreshRate, std::less<>> refreshRates;
     std::map<std::uint64_t, Registration> registrations;
     std::map<std::string, std::string, std::less<>> hosts;
     std::string ownName, watcherOwner;

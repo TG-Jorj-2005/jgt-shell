@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <iostream>
+#include <systemd/sd-bus.h>
 
 #include <jgt/os/event_loop.hpp>
 #include <jgt/services/dbus.hpp>
@@ -17,11 +19,12 @@ const dbus::Endpoint control{"org.jgt.Test.Tray", "/org/jgt/Test/Tray", "org.jgt
 class Scenario {
 public:
     Scenario(os::EventLoop& eventLoop, const char* address)
-        : loop(eventLoop), bus(loop, {dbus::BusKind::Session, address}),
-          tray(loop, {.allowEmbeddedWatcher = true, .address = address}) {}
+        : loop(eventLoop), bus(loop, {dbus::BusKind::Session, {}}),
+          systemBus(loop, {dbus::BusKind::System, {}}), explicitBus(loop, {dbus::BusKind::Session, address}),
+          tray(loop, {.allowEmbeddedWatcher = true, .address = {}}) {}
 
     int run() {
-        if (!tray.initialize() || !tray.activate() || !bus.start()) return 1;
+        if (!tray.initialize() || !tray.activate() || !bus.start() || !systemBus.start() || !explicitBus.start()) return 1;
         add("attach to incumbent and read initial list", [this] {
             auto first = entry("first");
             return first && first->item->pixmaps.size() == 1 &&
@@ -30,7 +33,20 @@ public:
                 first->item->iconThemePath == "/mock/theme" && first->item->tooltip &&
                 first->item->tooltip->title == "PRIVATE_TRAY_TOOLTIP" &&
                 available(false) && bus.status().snapshot().value && bus.status().snapshot().value->ready;
-        }, [this] { stage("register"); });
+        }, [this] { checkNoFds(bus); });
+        add("reject FD-bearing call on an explicit-address connection", [this] { return ready(explicitBus); },
+            [this] { checkNoFds(explicitBus); });
+        add("reject FD-bearing call on the default system connection", [this] { return ready(systemBus); },
+            [this] { checkNoFds(systemBus); });
+        add("cap incumbent registrations by the resolved owner", [this] {
+            const auto snapshot = tray.state().snapshot().value;
+            const auto health = tray.health().snapshot().value;
+            return snapshot && health && health->reason == ErrorCode::SNI_002 &&
+                std::ranges::count_if(snapshot->entries, [](const auto& value) {
+                    return value.item && value.item->id == "crowded";
+                }) == 8;
+        }, [this] { stage("close-crowded-owner"); });
+        add("register second mock item", [this] { stage("register"); });
         add("accept a registration signal", [this] { return entry("second").has_value(); },
             [this] { stage("title"); });
         add("coalesce title change", [this] {
@@ -113,6 +129,56 @@ public:
             [this] { return available(true); }, [this] { stage("embedded-register"); });
         add("publish embedded watcher items", [this] {
             return entry("first").has_value() && entry("second").has_value();
+        }, [this] { stage("owner-limit"); });
+        add("publish eight items from one owner", [this] {
+            for (int i = 0; i < 7; ++i) if (!entry("extra" + std::to_string(i))) return false;
+            return entry("first").has_value();
+        }, [this] { stage("refresh-flood"); });
+        add("refresh another owner while the first owner floods its items", [this] {
+            const auto snapshot = tray.state().snapshot().value;
+            if (snapshot) {
+                sawRateLimit |= std::ranges::any_of(snapshot->entries, [](const auto& value) {
+                    return value.item && value.item->id.starts_with("extra") && !value.itemError &&
+                        value.refreshState == TrayRefreshState::RateLimited;
+                });
+            }
+            const auto other = entry("second");
+            return other && other->item->title == "PRIVATE_TRAY_FLOOD_DONE" &&
+                other->refreshState == TrayRefreshState::Normal;
+        }, [this] {
+            if (!sawRateLimit) { failTest("typed owner refresh limit"); return; }
+            controlCall("CheckRefreshLimit", {}, [this](auto result) { if (!result) failTest("owner refresh budget"); });
+        });
+        add("register pixmap budget fixtures", [this] { stage("large-items"); });
+        add("seven distinct owners each retain both large pixmap arrays", [this] {
+            for (int i = 0; i < 7; ++i) {
+                const auto large = entry("large" + std::to_string(i));
+                if (!large || large->item->pixmaps.size() != 4 || !large->item->tooltip ||
+                    large->item->tooltip->pixmaps.size() != 4) return false;
+            }
+            return true;
+        }, [this] { stage("pixel-overflow"); });
+        add("isolate owner and aggregate pixmap overflow", [this] {
+            return entry("owner-overflow").has_value() && entry("global-overflow").has_value();
+        }, [this] {
+            for (auto id : {"owner-overflow", "global-overflow"}) {
+                const auto item = entry(id)->item;
+                if (!item->pixmapsDegraded || !item->pixmaps.empty() || !item->tooltip ||
+                    !item->tooltip->pixmaps.empty() || item->iconName != "mock-icon" ||
+                    item->tooltip->title != "PRIVATE_TRAY_TOOLTIP") failTest("pixmap budget fallback");
+            }
+            const auto first = entry("first");
+            const auto large = entry("large0");
+            if (!first || first->item->pixmaps.size() != 1 || !large || large->item->pixmaps.size() != 4) {
+                failTest("another item lost its existing pixmaps");
+            }
+            stage("release-pixels");
+        });
+        add("drop a disconnected owner's pixels", [this] { return !entry("large0"); },
+            [this] { stage("refill-pixels"); });
+        add("reuse freed space at the next refresh", [this] {
+            const auto probe = entry("global-overflow");
+            return probe && !probe->item->pixmapsDegraded && probe->item->pixmaps.size() == 4;
         }, [this] {
             auto result = tray.invoke(itemToken, TrayGesture::Activate, 12, -9, deadline(), reply());
             if (result || result.error().code != ErrorCode::SNI_001) failTest("old item token was accepted");
@@ -134,6 +200,26 @@ private:
     };
 
     static core::MonoTime deadline() { return core::deadlineAfter(2s); }
+
+    static bool ready(const dbus::BusConnection& connection) {
+        const auto status = connection.status().snapshot().value;
+        return status && status->ready;
+    }
+
+    void checkNoFds(dbus::BusConnection& connection) {
+        std::string unique;
+        if (!connection.withNative([&](sd_bus* native) {
+                const char* name{};
+                const int result = sd_bus_get_unique_name(native, &name);
+                if (result >= 0 && name && sd_bus_can_send(native, 'h') == 0) unique = name;
+                return result;
+            }) || unique.empty()) {
+            failTest("check private bus identity and FD capability");
+            return;
+        }
+        const std::array args{dbus::BasicValue(std::move(unique))};
+        controlCall("CheckNoFds", args, [this](auto result) { if (!result) failTest("FD-bearing call"); });
+    }
 
     bool available(bool embedded) const {
         const auto current = tray.state().snapshot().value;
@@ -209,19 +295,22 @@ private:
     }
 
     os::EventLoop& loop;
-    dbus::BusConnection bus;
+    dbus::BusConnection bus, systemBus, explicitBus;
     TrayService tray;
     core::Subscription tick, pending;
     std::vector<Step> steps;
     std::size_t currentStep = 0;
     std::uint64_t itemToken = 0, menuToken = 0;
-    bool waiting = false, failed = false;
+    bool waiting = false, failed = false, sawRateLimit = false;
 };
 
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc != 2 || !std::string_view(argv[1]).starts_with("unix:")) return 1;
+    // Both default connection kinds resolve to the fixture's isolated daemon.
+    if (setenv("DBUS_SESSION_BUS_ADDRESS", argv[1], 1) != 0 ||
+        setenv("DBUS_SYSTEM_BUS_ADDRESS", argv[1], 1) != 0) return 1;
     auto loop = os::EventLoop::create();
     return loop ? Scenario(**loop, argv[1]).run() : 1;
 }

@@ -24,7 +24,7 @@ struct TestMessage {
         REQUIRE(sd_bus_set_fd(bus.get(), input.get(), output.get()) >= 0);
         (void)input.release();
         (void)output.release();
-        REQUIRE(sd_bus_start(bus.get()) >= 0);
+        REQUIRE(dbus::detail::startWithoutFds(bus.get()) >= 0);
         sd_bus_message* raw = nullptr;
         REQUIRE(sd_bus_message_new_signal(bus.get(), &raw, "/test", "org.jgt.Test", "Payload") >= 0);
         message.reset(raw);

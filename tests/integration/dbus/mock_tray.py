@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 try:
     import dbus
@@ -20,6 +21,7 @@ WATCHER_PATH = "/StatusNotifierWatcher"
 ITEM = "org.kde.StatusNotifierItem"
 FIRST = "org.jgt.Test.TrayItem"
 SECOND = "org.jgt.Test.TraySecond"
+CROWDED = "org.jgt.Test.CrowdedTray"
 MENU = "com.canonical.dbusmenu"
 PROPERTIES = "org.freedesktop.DBus.Properties"
 CONTROL = "org.jgt.Test.Tray"
@@ -38,6 +40,7 @@ class Item(dbus.service.Object):
         self.title = "PRIVATE_TRAY_INITIAL"
         self.menu = menu
         self.width = 1
+        self.large = False
         self.reads = 0
         self.actions = []
 
@@ -48,7 +51,12 @@ class Item(dbus.service.Object):
         self.reads += 1
         icon = dbus.Array([(dbus.Int32(self.width), dbus.Int32(1), dbus.ByteArray(b"\xff\x01\x02\x03"))],
                           signature="(iiay)")
-        tooltip = dbus.Struct(("mock-icon", dbus.Array([], signature="(iiay)"), "PRIVATE_TRAY_TOOLTIP", ""),
+        tooltip_icons = dbus.Array([], signature="(iiay)")
+        if self.large:
+            image = (dbus.Int32(256), dbus.Int32(256), dbus.ByteArray(b"\xff\x01\x02\x03" * (256 * 256)))
+            icon = dbus.Array([image] * 4, signature="(iiay)")
+            tooltip_icons = icon
+        tooltip = dbus.Struct(("mock-icon", tooltip_icons, "PRIVATE_TRAY_TOOLTIP", ""),
                               signature="sa(iiay)ss")
         return {"Id": self.item_id, "Title": self.title, "Status": "Active", "Category": "ApplicationStatus",
                 "IconName": "mock-icon", "AttentionIconName": "mock-attention", "IconThemePath": "/mock/theme",
@@ -165,10 +173,40 @@ class Fixture(dbus.service.Object):
         self.second = Item(self.second_bus, "/Custom", "second")
         self.menu = Menu(self.first_bus)
         self.watcher = Watcher(self.watcher_bus, self.second_bus.get_unique_name() + "/Custom")
+        self.crowded_bus = dbus.bus.BusConnection(address)
+        own(self.crowded_bus, CROWDED)
+        paths = [f"/Item{i:02}" for i in range(64)]
+        self.crowded_items = [Item(self.crowded_bus, path, "crowded") for path in paths]
+        self.watcher.keys = [CROWDED + path for path in paths] + self.watcher.keys
+        self.extra = []
+        self.large_items = []
+
+    def register_item(self, bus, argument):
+        bus.call_blocking(WATCHER, WATCHER_PATH, WATCHER, "RegisterStatusNotifierItem", "s", (argument,), timeout=2)
+
+    def check_fd_rejected(self, destination, path, interface, method):
+        with open(os.devnull, "rb") as descriptor:
+            try:
+                self.first_bus.call_blocking(destination, path, interface, method, "h",
+                                             (dbus.types.UnixFd(descriptor.fileno()),), timeout=1)
+            except dbus.exceptions.DBusException as error:
+                if error.get_dbus_name() != "org.freedesktop.DBus.Error.NotSupported":
+                    raise
+            else:
+                raise ValueError("FD-bearing message was accepted")
+
+    @dbus.service.method(CONTROL, in_signature="s", out_signature="")
+    def CheckNoFds(self, destination):
+        self.check_fd_rejected(destination, CONTROL_PATH, CONTROL, "NoDescriptors")
 
     @dbus.service.method(CONTROL, in_signature="s", out_signature="")
     def Stage(self, step):
-        if step == "register":
+        if step == "close-crowded-owner":
+            self.watcher.keys = [FIRST]
+            for item in self.crowded_items:
+                item.remove_from_connection()
+            self.crowded_bus.close()
+        elif step == "register":
             if self.control.get_name_owner(WATCHER) != self.watcher_bus.get_unique_name():
                 raise ValueError("The tray replaced the incumbent")
             self.watcher.keys.append(self.watcher.second)
@@ -196,9 +234,9 @@ class Fixture(dbus.service.Object):
             self.second_bus = dbus.bus.BusConnection(self.address)
             own(self.second_bus, SECOND)
             self.second = Item(self.second_bus, "/Custom", "second")
-            for bus, arg in ((self.first_bus, FIRST), (self.second_bus, "/Custom")):
-                bus.call_blocking(WATCHER, WATCHER_PATH, WATCHER, "RegisterStatusNotifierItem", "s", (arg,),
-                                  timeout=2)
+            self.check_fd_rejected(WATCHER, WATCHER_PATH, WATCHER, "RegisterStatusNotifierItem")
+            self.register_item(self.first_bus, FIRST)
+            self.register_item(self.second_bus, "/Custom")
             items = self.control.call_blocking(WATCHER, WATCHER_PATH, PROPERTIES, "Get", "ss",
                                                (WATCHER, "RegisteredStatusNotifierItems"), timeout=2)
             if set(items) != {FIRST + "/StatusNotifierItem", self.second_bus.get_unique_name() + "/Custom"}:
@@ -215,6 +253,59 @@ class Fixture(dbus.service.Object):
                     raise
             else:
                 raise ValueError("Watcher accepted a registration from the wrong owner")
+        elif step == "owner-limit":
+            for i in range(7):
+                path = f"/Extra{i}"
+                self.extra.append(Item(self.first_bus, path, f"extra{i}"))
+                self.register_item(self.first_bus, path)
+            self.register_item(self.first_bus, FIRST)
+            try:
+                self.register_item(self.first_bus, "/OverLimit")
+            except dbus.exceptions.DBusException as error:
+                if error.get_dbus_name() != "org.freedesktop.DBus.Error.LimitsExceeded":
+                    raise
+            else:
+                raise ValueError("Watcher accepted a ninth item from the same owner")
+        elif step == "refresh-flood":
+            owner_items = [self.first, *self.extra]
+            self.flood_started = time.monotonic()
+            self.flood_initial_reads = sum(item.reads for item in owner_items)
+            rounds = 0
+
+            def flood():
+                nonlocal rounds
+                for item in owner_items:
+                    item.NewIcon()
+                rounds += 1
+                if rounds < 9:
+                    return GLib.SOURCE_CONTINUE
+                self.second.title = "PRIVATE_TRAY_FLOOD_DONE"
+                self.second.NewTitle()
+                return GLib.SOURCE_REMOVE
+
+            GLib.timeout_add(75, flood)
+        elif step == "large-items":
+            for i in range(7):
+                bus = dbus.bus.BusConnection(self.address)
+                item = Item(bus, "/Large", f"large{i}")
+                item.large = True
+                self.large_items.append((bus, item))
+                self.register_item(bus, "/Large")
+        elif step == "pixel-overflow":
+            owner_bus, _ = self.large_items[0]
+            self.owner_overflow = Item(owner_bus, "/Overflow", "owner-overflow")
+            self.register_item(owner_bus, "/Overflow")
+            self.probe_bus = dbus.bus.BusConnection(self.address)
+            self.probe = Item(self.probe_bus, "/Large", "global-overflow")
+            self.probe.large = True
+            self.register_item(self.probe_bus, "/Large")
+        elif step == "release-pixels":
+            bus, item = self.large_items[0]
+            self.owner_overflow.remove_from_connection()
+            item.remove_from_connection()
+            bus.close()
+        elif step == "refill-pixels":
+            self.probe.NewIcon()
         else:
             raise ValueError("Unknown mock stage")
 
@@ -224,6 +315,13 @@ class Fixture(dbus.service.Object):
             raise ValueError("Unexpected gesture or menu click sequence")
         if self.first.reads != 2:
             raise ValueError("Expected one initial item read and one coalesced refresh")
+
+    @dbus.service.method(CONTROL, out_signature="")
+    def CheckRefreshLimit(self):
+        elapsed = time.monotonic() - self.flood_started
+        reads = self.first.reads + sum(item.reads for item in self.extra) - self.flood_initial_reads
+        if not 0 < reads <= 8 + int(elapsed / 0.125) + 1:
+            raise ValueError("Tray did not limit GetAll requests across the owner's paths")
 
 
 def main(executable):

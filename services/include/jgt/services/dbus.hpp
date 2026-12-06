@@ -25,6 +25,12 @@ struct BusOptions {
     std::optional<std::string> address;
 };
 
+namespace detail {
+// Shared by service clients and pipe-backed wire fixtures. The bus must be unstarted.
+int startWithoutFds(sd_bus* bus) noexcept;
+std::shared_ptr<sd_bus> openBus(const BusOptions& options);
+}
+
 struct BusStatus {
     bool ready = false;
     bool retrying = false;

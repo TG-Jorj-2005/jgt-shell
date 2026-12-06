@@ -24,7 +24,7 @@ struct TestMessage {
         (void)input.release();
         (void)output.release();
         // A pipe-backed sd-bus instance builds wire messages without a bus connection.
-        REQUIRE(sd_bus_start(bus.get()) >= 0);
+        REQUIRE(dbus::detail::startWithoutFds(bus.get()) >= 0);
         sd_bus_message* raw = nullptr;
         REQUIRE(sd_bus_message_new_signal(bus.get(), &raw, playerPath, properties, "PropertiesChanged") >= 0);
         message.reset(raw);

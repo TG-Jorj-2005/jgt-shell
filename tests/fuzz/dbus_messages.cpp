@@ -459,7 +459,7 @@ sd_bus* bus() {
         sd_bus* raw = nullptr;
         // A pipe-backed, started bus builds and seals wire messages without a peer.
         JGT_FUZZ_CHECK(pipe(fds) == 0 && sd_bus_new(&raw) >= 0 && sd_bus_set_fd(raw, fds[0], fds[1]) >= 0 &&
-                       sd_bus_start(raw) >= 0);
+                       dbus::detail::startWithoutFds(raw) >= 0);
         return raw;
     }();
     return instance;
@@ -513,8 +513,9 @@ void checkMenu(const TrayMenuNode& node, int depth, std::set<std::int32_t>& ids)
 }
 
 void checkPixmaps(const std::vector<TrayPixmap>& pixmaps) {
+    JGT_FUZZ_CHECK(pixmaps.size() <= tray::maxPixmapsPerArray);
     for (const auto& pixmap : pixmaps) {
-        JGT_FUZZ_CHECK(pixmap.width > 0 && pixmap.height > 0);
+        JGT_FUZZ_CHECK(pixmap.width > 0 && pixmap.width <= 256 && pixmap.height > 0 && pixmap.height <= 256);
         JGT_FUZZ_CHECK(pixmap.rgba.size() == static_cast<std::size_t>(pixmap.width) *
                                                  static_cast<std::size_t>(pixmap.height) * 4);
     }
@@ -614,16 +615,20 @@ void run(unsigned which, sd_bus_message* message, unsigned variant) {
             JGT_FUZZ_CHECK(value.actions.size() <= notifications::maxActions);
         }
         break;
-    case 6:
-        if (const auto item = tray::parseItem(message, 1)) {
+    case 6: {
+        const auto limit = variant % 2 == 0 ? tray::maxItemPixmapBytes : variant;
+        if (const auto item = tray::parseItem(message, 1, limit)) {
             JGT_FUZZ_CHECK(boundedText(item->title, 256));
             JGT_FUZZ_CHECK(boundedText(item->iconThemePath, 1024));
             checkPixmaps(item->pixmaps);
             if (item->tooltip) {
                 checkPixmaps(item->tooltip->pixmaps);
             }
+            const auto used = tray::pixmapBytes(*item);
+            JGT_FUZZ_CHECK(used <= limit && (!item->pixmapsDegraded || used == 0));
         }
         break;
+    }
     case 7:
         if (const auto menu = tray::parseMenu(message)) {
             std::set<std::int32_t> ids;

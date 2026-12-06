@@ -8,6 +8,7 @@
 #include <span>
 #include <systemd/sd-bus.h>
 
+#include <jgt/core/token_bucket.hpp>
 #include <jgt/services/tray.hpp>
 #include "../dbus/properties.hpp"
 
@@ -16,10 +17,37 @@ namespace jgt::services::tray {
 using dbus::detail::hasSignature;
 using dbus::detail::invalidData;
 inline constexpr std::size_t maxItems = 64;
+inline constexpr std::size_t maxItemsPerOwner = 8;
+inline constexpr std::size_t maxPixmapsPerArray = 4;
+inline constexpr std::size_t maxItemPixmapBytes = 2 * maxPixmapsPerArray * 256 * 256 * 4;
+inline constexpr std::size_t maxOwnerPixmapBytes = maxItemPixmapBytes;
+inline constexpr std::size_t maxTrayPixmapBytes = 16 * 1024 * 1024;
+inline constexpr int refreshBurst = 8;
+inline constexpr auto refreshRefill = std::chrono::milliseconds(125);
 inline constexpr int maxMenuDepth = 8;
 inline constexpr std::size_t maxMenuNodes = 500;
 inline constexpr unsigned maxPropertyValues = 8192;
 inline constexpr auto defaultItemPath = "/StatusNotifierItem";
+
+class OwnerRefreshRate {
+public:
+    explicit OwnerRefreshRate(core::MonoTime now) noexcept
+        : bucket_(refreshBurst, refreshRefill, now), lastUsed_(now) {}
+
+    bool tryConsume(core::MonoTime now) noexcept {
+        if (!bucket_.tryConsume(now)) return false;
+        lastUsed_ = now;
+        return true;
+    }
+
+    bool fullyRefilled(core::MonoTime now) const noexcept {
+        return now - lastUsed_ >= refreshBurst * refreshRefill;
+    }
+
+private:
+    core::TokenBucket bucket_;
+    core::MonoTime lastUsed_;
+};
 
 inline bool validText(std::string_view value) noexcept {
     while (!value.empty()) {
@@ -97,10 +125,20 @@ inline Result<ItemKey> itemKey(std::string_view argument, KeySource source = Key
     return key;
 }
 
-inline Result<TrayPixmap> pixmap(std::int32_t width, std::int32_t height,
-                                std::span<const std::uint8_t> argb) {
+struct PixmapBudget {
+    std::size_t remaining = maxItemPixmapBytes;
+    bool degraded = false;
+};
+
+inline Result<std::optional<TrayPixmap>> pixmap(std::int32_t width, std::int32_t height,
+                                              std::span<const std::uint8_t> argb, PixmapBudget& budget) {
     if (width <= 0 || width > 256 || height <= 0 || height > 256 ||
         argb.size() != static_cast<std::size_t>(width * height) * 4) return invalidData();
+    if (budget.degraded || argb.size() > budget.remaining) {
+        budget.degraded = true;
+        return std::nullopt;
+    }
+    budget.remaining -= argb.size();
     TrayPixmap image{width, height, std::vector<std::uint8_t>(argb.size())};
     for (std::size_t i = 0; i < argb.size(); i += 4) {
         image.rgba[i] = argb[i + 1];
@@ -108,33 +146,34 @@ inline Result<TrayPixmap> pixmap(std::int32_t width, std::int32_t height,
         image.rgba[i + 2] = argb[i + 3];
         image.rgba[i + 3] = argb[i];
     }
-    return image;
+    return std::optional{std::move(image)};
 }
 
-inline Result<std::vector<TrayPixmap>> pixmaps(sd_bus_message* msg) {
+inline Result<std::vector<TrayPixmap>> pixmaps(sd_bus_message* msg, PixmapBudget& budget) {
     std::vector<TrayPixmap> images;
+    std::size_t count = 0;
     if (sd_bus_message_enter_container(msg, 'a', "(iiay)") <= 0) return invalidData();
     int next;
     while ((next = sd_bus_message_enter_container(msg, 'r', "iiay")) > 0) {
         std::int32_t width{}, height{};
         const void* bytes{};
         std::size_t size{};
-        if (images.size() == 4 || sd_bus_message_read(msg, "ii", &width, &height) <= 0 ||
+        if (++count > maxPixmapsPerArray || sd_bus_message_read(msg, "ii", &width, &height) <= 0 ||
             sd_bus_message_read_array(msg, 'y', &bytes, &size) <= 0 ||
             sd_bus_message_exit_container(msg) < 0) return invalidData();
-        auto image = pixmap(width, height, {static_cast<const std::uint8_t*>(bytes), size});
+        auto image = pixmap(width, height, {static_cast<const std::uint8_t*>(bytes), size}, budget);
         if (!image) return invalidData();
-        images.push_back(std::move(*image));
+        if (*image) images.push_back(std::move(**image));
     }
     if (next < 0 || sd_bus_message_exit_container(msg) < 0) return invalidData();
     return images;
 }
 
-inline Result<TrayTooltip> tooltip(sd_bus_message* msg) {
+inline Result<TrayTooltip> tooltip(sd_bus_message* msg, PixmapBudget& budget) {
     if (sd_bus_message_enter_container(msg, 'r', "sa(iiay)ss") <= 0) return invalidData();
     auto name = readText(msg);
     if (!name) return invalidData();
-    auto images = pixmaps(msg);
+    auto images = pixmaps(msg, budget);
     if (!images) return invalidData();
     auto title = readDisplayText(msg);
     if (!title) return invalidData();
@@ -191,9 +230,11 @@ bool readFields(sd_bus_message* msg, const std::array<Field, N>& fields, unsigne
     return next == 0 && sd_bus_message_exit_container(msg) >= 0;
 }
 
-inline Result<TrayItem> parseItem(sd_bus_message* msg, std::uint64_t token) {
+inline Result<TrayItem> parseItem(sd_bus_message* msg, std::uint64_t token,
+                                 std::size_t pixelLimit = maxItemPixmapBytes) {
     TrayItem item;
     item.token = token;
+    PixmapBudget pixels{std::min(pixelLimit, maxItemPixmapBytes)};
     struct Field {
         std::string_view name;
         const char* signature;
@@ -214,11 +255,11 @@ inline Result<TrayItem> parseItem(sd_bus_message* msg, std::uint64_t token) {
             if (!value) return false;
             item.*field.text = *value;
         } else if (field.name == "IconPixmap") {
-            auto value = pixmaps(msg);
+            auto value = pixmaps(msg, pixels);
             if (!value) return false;
             item.pixmaps = std::move(*value);
         } else if (field.name == "ToolTip") {
-            auto value = tooltip(msg);
+            auto value = tooltip(msg, pixels);
             if (!value) return false;
             item.tooltip = std::move(*value);
         } else {
@@ -228,9 +269,23 @@ inline Result<TrayItem> parseItem(sd_bus_message* msg, std::uint64_t token) {
         }
         return true;
     })) return invalidData();
+    if (pixels.degraded) {
+        item.pixmapsDegraded = true;
+        item.pixmaps.clear();
+        if (item.tooltip) item.tooltip->pixmaps.clear();
+    }
     // "/" is the conventional sentinel for an absent menu.
     if (item.menuPath == "/") item.menuPath.clear();
     return item;
+}
+
+inline std::size_t pixmapBytes(const TrayItem& item) noexcept {
+    std::size_t total = 0;
+    for (const auto& image : item.pixmaps) total += image.rgba.size();
+    if (item.tooltip) {
+        for (const auto& image : item.tooltip->pixmaps) total += image.rgba.size();
+    }
+    return total;
 }
 
 inline bool readMenuNode(sd_bus_message* msg, TrayMenuNode& node, std::set<std::int32_t>& ids,

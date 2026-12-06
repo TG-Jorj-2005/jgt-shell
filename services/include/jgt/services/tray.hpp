@@ -55,13 +55,20 @@ struct TrayItem {
     std::optional<TrayTooltip> tooltip;
     bool itemIsMenu = false;
     std::string menuPath;
+    // Both pixmap arrays are omitted when the decoded-pixel budget is exhausted.
+    // Icon names and tooltip text remain available.
+    bool pixmapsDegraded = false;
 };
+
+enum class TrayRefreshState { Normal, RateLimited };
 
 struct TrayEntry {
     std::shared_ptr<const TrayItem> item;
     std::shared_ptr<const TrayMenu> menu;
     std::optional<ErrorCode> itemError;
     std::optional<ErrorCode> menuError;
+    // A rate-limited entry retains its last valid item until a read can run.
+    TrayRefreshState refreshState = TrayRefreshState::Normal;
 };
 
 struct TrayState {

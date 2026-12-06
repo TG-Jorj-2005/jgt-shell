@@ -26,7 +26,7 @@ struct TestMessage {
         (void)input.release();
         (void)output.release();
         // Local pipes let sd-bus construct messages without connecting to a bus daemon.
-        REQUIRE(sd_bus_start(bus.get()) >= 0);
+        REQUIRE(dbus::detail::startWithoutFds(bus.get()) >= 0);
         sd_bus_message* raw = nullptr;
         REQUIRE(sd_bus_message_new_signal(bus.get(), &raw, "/test", "org.jgt.Test", "Payload") >= 0);
         message.reset(raw);

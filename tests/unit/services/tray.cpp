@@ -1,10 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
+#include <jgt/os/unique_fd.hpp>
 #include <unistd.h>
 
 #include "tray/tray_values.hpp"
 
 using namespace jgt;
 using namespace jgt::services;
+using namespace std::chrono_literals;
 
 namespace {
 
@@ -17,7 +19,7 @@ struct WireMessage {
         REQUIRE(sd_bus_new(&raw) >= 0);
         bus.reset(raw);
         REQUIRE(sd_bus_set_fd(bus.get(), fds[0], fds[1]) >= 0);
-        REQUIRE(sd_bus_start(bus.get()) >= 0);
+        REQUIRE(dbus::detail::startWithoutFds(bus.get()) >= 0);
         sd_bus_message* msg{};
         REQUIRE(sd_bus_message_new(bus.get(), &msg, SD_BUS_MESSAGE_METHOD_RETURN) >= 0);
         message.reset(msg);
@@ -82,17 +84,20 @@ TEST_CASE("Tray registration keys distinguish watcher entries and method argumen
 }
 
 TEST_CASE("Tray pixmaps require exact sizes and convert network ARGB to RGBA", "[tray]") {
+    tray::PixmapBudget budget;
     const std::array<std::uint8_t, 8> bytes{0x55, 0x11, 0x22, 0x33, 0xff, 0x44, 0x66, 0x77};
-    auto image = tray::pixmap(2, 1, bytes);
+    auto decoded = tray::pixmap(2, 1, bytes, budget);
+    REQUIRE(decoded);
+    const auto& image = *decoded;
     REQUIRE(image);
     CHECK(image->width == 2);
     CHECK(image->height == 1);
     CHECK(image->rgba == std::vector<std::uint8_t>{0x11, 0x22, 0x33, 0x55, 0x44, 0x66, 0x77, 0xff});
-    CHECK_FALSE(tray::pixmap(1, 1, bytes));
-    CHECK_FALSE(tray::pixmap(2, 2, bytes));
-    CHECK_FALSE(tray::pixmap(257, 1, bytes));
-    CHECK_FALSE(tray::pixmap(-1, 1, bytes));
-    CHECK_FALSE(tray::pixmap(0, 0, {}));
+    CHECK_FALSE(tray::pixmap(1, 1, bytes, budget));
+    CHECK_FALSE(tray::pixmap(2, 2, bytes, budget));
+    CHECK_FALSE(tray::pixmap(257, 1, bytes, budget));
+    CHECK_FALSE(tray::pixmap(-1, 1, bytes, budget));
+    CHECK_FALSE(tray::pixmap(0, 0, {}, budget));
 
     WireMessage wire;
     auto* msg = wire.message.get();
@@ -104,7 +109,65 @@ TEST_CASE("Tray pixmaps require exact sizes and convert network ARGB to RGBA", "
         REQUIRE(sd_bus_message_close_container(msg) >= 0);
     }
     REQUIRE(sd_bus_message_close_container(msg) >= 0);
-    CHECK_FALSE(tray::pixmaps(wire.seal()));
+    tray::PixmapBudget depleted{0};
+    CHECK_FALSE(tray::pixmaps(wire.seal(), depleted));
+}
+
+TEST_CASE("Tray icon and tooltip share the decoded pixel allowance", "[tray]") {
+    WireMessage wire;
+    auto* msg = wire.message.get();
+    int tooltipWidth = 1;
+    std::size_t limit = 8;
+    SECTION("exact fit") {}
+    SECTION("a valid item falls back to names and text") { limit = 7; }
+    SECTION("a malformed pixmap stays invalid when the budget is exhausted") { tooltipWidth = 2; limit = 0; }
+    REQUIRE(sd_bus_message_open_container(msg, 'a', "{sv}") >= 0);
+    REQUIRE(sd_bus_message_append(msg, "{sv}{sv}{sv}", "IconName", "s", "main-icon",
+                                  "IconPixmap", "a(iiay)", 1, 1, 1, 4, 255, 1, 2, 3,
+                                  "ToolTip", "(sa(iiay)ss)", "tooltip-icon", 1, tooltipWidth, 1,
+                                  4, 255, 1, 2, 3, "title", "description") > 0);
+    REQUIRE(sd_bus_message_close_container(msg) >= 0);
+    const auto item = tray::parseItem(wire.seal(), 1, limit);
+    if (tooltipWidth == 2) {
+        REQUIRE_FALSE(item);
+        CHECK(item.error().code == ErrorCode::DBUS_003);
+        return;
+    }
+    REQUIRE(item);
+    REQUIRE(item->tooltip);
+    CHECK(item->iconName == "main-icon");
+    CHECK(item->tooltip->iconName == "tooltip-icon");
+    CHECK(item->tooltip->title == "title");
+    CHECK(item->pixmapsDegraded == (limit < 8));
+    CHECK(tray::pixmapBytes(*item) == (limit < 8 ? 0u : 8u));
+}
+
+TEST_CASE("Tray owners have independent refresh bursts and refill intervals", "[tray]") {
+    const core::MonoTime now{};
+    tray::OwnerRefreshRate first(now), second(now);
+    for (int i = 0; i < tray::refreshBurst; ++i) REQUIRE(first.tryConsume(now));
+    CHECK_FALSE(first.tryConsume(now));
+    CHECK(second.tryConsume(now));
+    CHECK_FALSE(first.tryConsume(now + tray::refreshRefill - 1ms));
+    CHECK(first.tryConsume(now + tray::refreshRefill));
+    CHECK_FALSE(first.tryConsume(now + tray::refreshRefill));
+    CHECK_FALSE(first.fullyRefilled(now + tray::refreshBurst * tray::refreshRefill));
+    CHECK(first.fullyRefilled(now + (tray::refreshBurst + 1) * tray::refreshRefill));
+}
+
+TEST_CASE("Tray rejects a synthetic Unix descriptor property", "[tray][dbus]") {
+    WireMessage wire;
+    int descriptors[2];
+    REQUIRE(pipe(descriptors) == 0);
+    const os::UniqueFd input(descriptors[0]), output(descriptors[1]);
+    auto* msg = wire.message.get();
+    // A locally constructed message can exercise the parser without transmitting the descriptor.
+    REQUIRE(sd_bus_message_open_container(msg, 'a', "{sv}") >= 0);
+    REQUIRE(sd_bus_message_append(msg, "{sv}", "UnknownFd", "h", input.get()) > 0);
+    REQUIRE(sd_bus_message_close_container(msg) >= 0);
+    const auto item = tray::parseItem(wire.seal(), 1);
+    REQUIRE_FALSE(item);
+    CHECK(item.error().code == ErrorCode::DBUS_003);
 }
 
 TEST_CASE("Tray item properties require their declared types and bounded text", "[tray]") {

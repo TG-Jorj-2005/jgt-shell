@@ -2,6 +2,7 @@
 #include "service_wire.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <poll.h>
 #include <random>
@@ -119,24 +120,43 @@ core::MonoTime busTime(std::uint64_t us) noexcept {
     return core::MonoTime(std::chrono::microseconds(us));
 }
 
-std::shared_ptr<sd_bus> openBus(const BusOptions& options) {
-    sd_bus* raw = nullptr;
-    if (!options.address) {
-        const int opened = options.kind == BusKind::Session
-            ? sd_bus_open_user(&raw) : sd_bus_open_system(&raw);
-        if (opened < 0) return {};
-        return {raw, sd_bus_close_unref};
+std::string defaultAddress(BusKind kind) {
+    const bool session = kind == BusKind::Session;
+    if (const char* address = secure_getenv(session ? "DBUS_SESSION_BUS_ADDRESS" : "DBUS_SYSTEM_BUS_ADDRESS")) {
+        return address;
     }
-    if (options.address->empty() || options.address->find('\0') != std::string::npos ||
-        sd_bus_new(&raw) < 0) return {};
-    std::shared_ptr<sd_bus> bus(raw, sd_bus_close_unref);
-    if (sd_bus_set_address(raw, options.address->c_str()) < 0 ||
-        sd_bus_set_bus_client(raw, 1) < 0 || sd_bus_negotiate_fds(raw, 0) < 0 ||
-        sd_bus_start(raw) < 0) return {};
-    return bus;
+    if (!session) return "unix:path=/run/dbus/system_bus_socket";
+    const auto* runtime = secure_getenv("XDG_RUNTIME_DIR");
+    if (!runtime || runtime[0] != '/') return {};
+    // Escape the directory as a single D-Bus address value, including any delimiters.
+    constexpr char hex[] = "0123456789abcdef";
+    std::string address = "unix:path=";
+    for (char c : std::string_view(runtime)) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (c == '/') address += c;
+        else address += {'%', hex[byte >> 4], hex[byte & 15]};
+    }
+    return address + "/bus";
 }
 
 } // namespace
+
+int detail::startWithoutFds(sd_bus* bus) noexcept {
+    const int result = sd_bus_negotiate_fds(bus, 0);
+    return result < 0 ? result : sd_bus_start(bus);
+}
+
+std::shared_ptr<sd_bus> detail::openBus(const BusOptions& options) {
+    const auto address = options.address ? *options.address : defaultAddress(options.kind);
+    sd_bus* raw = nullptr;
+    if (address.empty() || address.find('\0') != std::string::npos || sd_bus_new(&raw) < 0) return {};
+    std::shared_ptr<sd_bus> bus(raw, sd_bus_close_unref);
+    // Keep sd_bus_open_user's trust policy for the default session connection.
+    const bool trusted = !options.address && options.kind == BusKind::Session;
+    if (sd_bus_set_address(raw, address.c_str()) < 0 || sd_bus_set_bus_client(raw, 1) < 0 ||
+        sd_bus_set_trusted(raw, trusted) < 0 || startWithoutFds(raw) < 0) return {};
+    return bus;
+}
 
 struct BusConnection::Impl : std::enable_shared_from_this<Impl> {
     struct Operation : std::enable_shared_from_this<Operation> {
@@ -217,7 +237,7 @@ struct BusConnection::Impl : std::enable_shared_from_this<Impl> {
 
     void connect() noexcept {
         try {
-            bus = openBus(options);
+            bus = detail::openBus(options);
             if (bus && refresh(true)) return;
         } catch (const std::bad_alloc&) {
         }
