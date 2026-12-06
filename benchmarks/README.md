@@ -230,3 +230,47 @@ Coverage refers to the [Phase 3 subset of FEATURE_PARITY.md](../FEATURE_PARITY.m
 | Dock, Q30/Q31 subset | Compare three windows across two app IDs with two dock entries, then click the unfocused running app and verify focus. |
 | Solid wallpaper, Q85 subset | Check the solid fallback maps with a single 1×1 shm buffer. |
 | Calendar popup, Q19 subset | Open from the clock, check mapping and pointer grab, then dismiss on an outside click. |
+
+## Regression comparison (Task 3, T9)
+
+`regress.py` compares the JGT variant of a new matrix with a recorded baseline. The committed baseline [baselines/phase3-e12bdbe-product-mesa.json](baselines/phase3-e12bdbe-product-mesa.json) is the compact form of the Phase 3 gate run at `e12bdbe`, product-mesa: nested niri, Mesa i915, six runs.
+
+```sh
+benchmarks/run_all.sh --compositor headless-niri --egl-pair product-mesa build/bench/t3-product-mesa
+python3 benchmarks/gate.py build/bench/t3-product-mesa/summary.json
+python3 benchmarks/regress.py benchmarks/baselines/phase3-e12bdbe-product-mesa.json \
+    build/bench/t3-product-mesa/summary.json
+# Record a new baseline only by an explicit decision, with the reason in the phase report.
+python3 benchmarks/regress.py build/bench/<run>/summary.json --write-baseline benchmarks/baselines/<name>.json
+```
+
+**Comparability.** The script refuses to compare (exit 2) when any of these differ, or when either side has fewer than six successful runs:
+
+- the JGT variant, the pairs, warmup or idle duration;
+- the compositor policy (compositor, renderer, compositor and niri EGL vendors, DRM driver, software rendering);
+- the JGT EGL vendor decision or the GL renderer;
+- a build that is not Release, or a dirty build (allowed only with `--allow-dirty`, for exploratory runs).
+
+**Tolerances.** Every metric is lower-is-better. A metric regresses when the current median exceeds `baseline × (1 + relative) + absolute`. A metric that the baseline has and the current run lacks fails.
+
+| Metric | Relative | Absolute |
+|---|---:|---:|
+| `tree.pss_anon_kib`, `tree.private_excluding_clean_file_kib` | 5% | 1,024 KiB |
+| `tree.rss_kib`, `interaction.rss_peak_kib` | 5% | 2,048 KiB |
+| `idle.rss_growth_kib_per_min` | — | 64 KiB/min |
+| `cold_start.first_presentation_ms` | 15% | 10 ms |
+| `idle.cpu_pct` | — | 0.05 percentage points |
+| `idle.frames_in_settled_window` | — | 0 |
+| `idle.context_switches_per_s` | 50% | 0.5/s |
+| `interaction.cpu_ms_per_switch` | 25% | 0.5 ms |
+| `interaction.frames_per_switch` | — | 0.5 |
+| `interaction.ipc_reply_ms` | 25% | 5 ms |
+| `frames.frame_cpu_us.p95` | 25% | 200 µs |
+| `tree.threads` | — | 2 |
+| `tree.fds` | — | 8 |
+
+The memory tolerances leave room for the 1.6% spread of tree Pss_Anon medians across the Phase 3 gate revisions. The timing tolerances are wider: cold first presentation ranged from 106 to 120 ms within one gate run.
+
+An exceeded tolerance is a review trigger, not a waiver. The comparison fails until the phase report explains the change. New features can legitimately raise memory. The baseline changes only when the report records an explicit decision.
+
+CTest runs `benchmark_gate_selftest` and `benchmark_regress_selftest` (label `unit`). The matrix itself is not part of CTest. It needs the private nested compositor and an otherwise idle machine. One pair is twelve runs, each with 10 s of warmup, 60 s of idle and the switch workload.
