@@ -171,8 +171,10 @@ public:
     Result<LoadedConfig> load() const;
     // Read the active document and its revision from the same bytes. Missing means defaults.
     Result<ConfigDocument> document() const;
+    // Without a deadline the commit waits for the store lock; with one it gives up at the deadline.
     Result<Revision> commit(std::string_view edit, Revision baseRevision,
-                            BackupStyle backup = BackupStyle::Rotating) const;
+                            BackupStyle backup = BackupStyle::Rotating,
+                            std::optional<core::MonoTime> lockDeadline = {}) const;
     Result<void> markLastKnownGood(Revision appliedRevision) const;
     Result<void> restoreLastKnownGood() const;
 

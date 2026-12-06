@@ -616,7 +616,8 @@ Result<LoadedConfig> ConfigStore::read(bool preserve) const {
     return result;
 }
 
-Result<Revision> ConfigStore::commit(std::string_view edit, Revision base, BackupStyle backup) const {
+Result<Revision> ConfigStore::commit(std::string_view edit, Revision base, BackupStyle backup,
+                                     std::optional<core::MonoTime> lockDeadline) const {
     if (!validate(edit).valid()) {
         return fail(invalidCode, "Configuration edit failed validation");
     }
@@ -627,7 +628,8 @@ Result<Revision> ConfigStore::commit(std::string_view edit, Revision base, Backu
     if (!directory) {
         return std::unexpected(directory.error());
     }
-    auto lock = os::FileLock::acquireAt(directory->get(), true);
+    auto lock = lockDeadline ? os::FileLock::acquireAt(directory->get(), *lockDeadline)
+                             : os::FileLock::acquireAt(directory->get(), true);
     if (!lock) {
         return std::unexpected(lock.error());
     }

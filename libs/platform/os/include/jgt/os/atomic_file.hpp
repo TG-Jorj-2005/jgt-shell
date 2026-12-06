@@ -10,6 +10,7 @@
 #include <variant>
 
 #include <jgt/core/result.hpp>
+#include <jgt/core/time.hpp>
 #include <jgt/os/unique_fd.hpp>
 
 namespace jgt::os {
@@ -23,6 +24,9 @@ public:
     static Result<FileLock> acquire(const std::filesystem::path& directory, bool wait = true);
     // Use this overload when surrounding operations already pin the directory.
     static Result<FileLock> acquireAt(int directory, bool wait);
+    // Polls a contended lock until the monotonic deadline, then reports EWOULDBLOCK. Worker
+    // jobs use it so a held lock cannot outlast the job deadline and commit after a timeout.
+    static Result<FileLock> acquireAt(int directory, core::MonoTime deadline);
 
 private:
     explicit FileLock(UniqueFd fd) : fd_(std::move(fd)) {}

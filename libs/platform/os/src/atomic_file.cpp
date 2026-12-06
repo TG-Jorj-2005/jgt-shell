@@ -12,6 +12,7 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <sys/file.h>
 #include <sys/sendfile.h>
@@ -320,6 +321,17 @@ Result<FileLock> FileLock::acquire(const fs::path& directory, bool wait) {
         return std::unexpected(fd.error());
     }
     return acquireAt(fd->get(), wait);
+}
+
+Result<FileLock> FileLock::acquireAt(int directory, core::MonoTime deadline) {
+    for (;;) {
+        auto lock = acquireAt(directory, false);
+        if (lock || lock.error().systemError != EWOULDBLOCK || core::monoNow() >= deadline) {
+            return lock;
+        }
+        std::this_thread::sleep_for(std::min<core::MonoTime::duration>(std::chrono::milliseconds(10),
+                                                                       deadline - core::monoNow()));
+    }
 }
 
 Result<FileLock> FileLock::acquireAt(int directory, bool wait) {

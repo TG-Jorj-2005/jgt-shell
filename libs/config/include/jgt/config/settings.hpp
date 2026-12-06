@@ -34,7 +34,8 @@ public:
     std::shared_ptr<const ConfigSnapshot> current() const noexcept { return current_; }
     Result<SettingValue> get(std::string_view id, std::string_view monitor = {}) const;
     Result<void> set(std::string_view id, SettingValue value, std::string_view monitor = {});
-    Result<void> apply();
+    // A lock deadline bounds the wait for a contended store lock (see ConfigStore::commit).
+    Result<void> apply(std::optional<core::MonoTime> lockDeadline = {});
     void revert() noexcept;
 
 private:

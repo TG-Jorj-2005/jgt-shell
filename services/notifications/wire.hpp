@@ -34,8 +34,11 @@ inline bool skipHintValue(sd_bus_message* message, unsigned& budget, unsigned de
     }
     if (type == 'a' && signature[0] != '\0' && signature[1] == '\0' &&
         std::string_view("ybnqiuxtd").contains(signature[0])) {
-        const char types[]{'a', signature[0], '\0'};
-        return sd_bus_message_skip(message, types) > 0;
+        // sd_bus_message_skip walks array elements one by one; reading the fixed-size array
+        // returns a pointer into the message in one step, so a large array costs one unit.
+        const void* data{};
+        std::size_t size{};
+        return sd_bus_message_read_array(message, signature[0], &data, &size) >= 0;
     }
     if (sd_bus_message_enter_container(message, type, signature) <= 0) return false;
     int end;

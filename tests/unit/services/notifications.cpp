@@ -1,4 +1,5 @@
 #include <array>
+#include <chrono>
 #include <limits>
 #include <unistd.h>
 
@@ -82,6 +83,7 @@ TEST_CASE("Notification hint decoder rejects only malformed requests", "[unit][n
     REQUIRE(sd_bus_message_append(raw, "{sv}", "urgency", "y", 2) >= 0);
     bool valid = true;
     bool expectImage = false;
+    bool timed = false;
     SECTION("unknown bounded hint") {
         REQUIRE(sd_bus_message_append(raw, "{sv}", "vendor", "as", 1, "tag") >= 0);
     }
@@ -89,6 +91,17 @@ TEST_CASE("Notification hint decoder rejects only malformed requests", "[unit][n
         std::array<std::uint8_t, 512> bytes{};
         REQUIRE(sd_bus_message_open_container(raw, 'e', "sv") >= 0);
         REQUIRE(sd_bus_message_append(raw, "s", "vendor") >= 0);
+        REQUIRE(sd_bus_message_open_container(raw, 'v', "ay") >= 0);
+        REQUIRE(sd_bus_message_append_array(raw, 'y', bytes.data(), bytes.size()) >= 0);
+        REQUIRE(sd_bus_message_close_container(raw) >= 0);
+        REQUIRE(sd_bus_message_close_container(raw) >= 0);
+    }
+    SECTION("a fixed-size hint array is consumed in one step, not per element") {
+        // 16 MiB walked element by element takes far longer than the bound below, even unsanitized.
+        timed = true;
+        const std::vector<std::uint8_t> bytes(16 * 1024 * 1024, 0x5a);
+        REQUIRE(sd_bus_message_open_container(raw, 'e', "sv") >= 0);
+        REQUIRE(sd_bus_message_append(raw, "s", "vendor-blob") >= 0);
         REQUIRE(sd_bus_message_open_container(raw, 'v', "ay") >= 0);
         REQUIRE(sd_bus_message_append_array(raw, 'y', bytes.data(), bytes.size()) >= 0);
         REQUIRE(sd_bus_message_close_container(raw) >= 0);
@@ -124,7 +137,9 @@ TEST_CASE("Notification hint decoder rejects only malformed requests", "[unit][n
     REQUIRE(sd_bus_message_close_container(raw) >= 0);
     fixture.seal();
     Notification notification;
+    const auto started = std::chrono::steady_clock::now();
     auto parsed = readHints(raw, notification);
+    if (timed) CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(100));
     if (valid) {
         REQUIRE(parsed);
         CHECK(notification.resident);

@@ -217,7 +217,7 @@ void Shell::commitSettings() {
         core::deadlineAfter(seconds(5)), os::JobPriority::Interactive, 0,
         [model = std::move(model)](os::CancellationToken token) mutable -> Result<config::SettingsModel> {
             if (token.stopRequested()) return fail(ErrorCode::SETTINGS_001, "Settings commit expired");
-            if (auto saved = model.apply(); !saved) return std::unexpected(saved.error());
+            if (auto saved = model.apply(core::deadlineAfter(seconds(3))); !saved) return std::unexpected(saved.error());
             return std::move(model);
         }, finish);
     if (commit) settings_.job = std::move(*commit);

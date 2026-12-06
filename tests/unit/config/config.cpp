@@ -317,6 +317,27 @@ TEST_CASE("Config preserves invalid originals and restores last-known-good", "[u
     CHECK(os::readFileBounded(active, maxBytes) == topBar);
 }
 
+TEST_CASE("Config commit with a lock deadline leaves the store unchanged when the lock stays held",
+          "[unit][config]") {
+    Fixture fixture;
+    const auto paths = fixture.paths();
+    ConfigStore store(paths);
+    auto revision = store.commit(topBar, {});
+    REQUIRE(revision);
+    const auto active = paths.path(os::XdgDir::Config) / "config.json";
+    {
+        const auto held = os::FileLock::acquire(paths.path(os::XdgDir::Config));
+        REQUIRE(held);
+        const auto refused = store.commit(R"({"schemaVersion":1})", *revision, BackupStyle::Rotating,
+                                          core::deadlineAfter(std::chrono::milliseconds(40)));
+        REQUIRE_FALSE(refused);
+        CHECK(refused.error().systemError == EWOULDBLOCK);
+        CHECK(os::readFileBounded(active, maxBytes) == topBar);
+    }
+    CHECK(store.commit(R"({"schemaVersion":1})", *revision, BackupStyle::Rotating,
+                       core::deadlineAfter(std::chrono::milliseconds(40))));
+}
+
 TEST_CASE("Config recovery refuses a symlinked application state directory", "[unit][config]") {
     Fixture fixture;
     const auto paths = fixture.paths();

@@ -46,6 +46,29 @@ TEST_CASE("File lock excludes a second writer and releases on destruction", "[un
     CHECK(fs::is_regular_file(temp.path / ".lock"));
 }
 
+TEST_CASE("File lock with a deadline waits for a release and gives up at the deadline", "[unit]") {
+    TempDirectory temp;
+    const auto directory = openStorageDirectory(temp.path);
+    REQUIRE(directory);
+    {
+        const auto held = FileLock::acquire(temp.path);
+        REQUIRE(held);
+        const auto start = core::monoNow();
+        const auto refused = FileLock::acquireAt(directory->get(), core::deadlineAfter(std::chrono::milliseconds(60)));
+        REQUIRE_FALSE(refused);
+        CHECK(refused.error().systemError == EWOULDBLOCK);
+        CHECK(core::monoNow() - start >= std::chrono::milliseconds(60));
+    }
+    std::optional<FileLock> held = *FileLock::acquire(temp.path);
+    std::thread release([&held] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        held.reset();
+    });
+    const auto waited = FileLock::acquireAt(directory->get(), core::deadlineAfter(std::chrono::seconds(5)));
+    release.join();
+    CHECK(waited);
+}
+
 TEST_CASE("A base hash guards config creation and replacement", "[unit]") {
     TempDirectory temp;
     const auto path = temp.path / "config.json";

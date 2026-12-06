@@ -361,12 +361,15 @@ void Shell::persistStudioTheme() {
             // A one-key edit merges into the latest document, so a revision that changed between
             // open and commit (for example a Settings flush) is retried once from a fresh read.
             Result<void> saved;
+            // Give up on a contended store lock well before the 5 s job deadline, so a timed-out
+            // job never commits after the panel has reported the failure.
+            const auto lockDeadline = core::deadlineAfter(seconds(3));
             for (int attempt = 0; attempt < 2; ++attempt) {
                 auto model = config::SettingsModel::open(config::ConfigStore(paths));
                 if (!model) return std::unexpected(model.error());
                 if (auto staged = model->set("general.theme", id); !staged) return staged;
                 if (token.stopRequested()) return fail(ErrorCode::THEME_001, "Theme config write expired");
-                saved = model->apply();
+                saved = model->apply(lockDeadline);
                 if (saved || saved.error().code != ErrorCode::CONFIG_004) break;
             }
             return saved;

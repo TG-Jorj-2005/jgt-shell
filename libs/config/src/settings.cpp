@@ -242,7 +242,7 @@ Result<void> SettingsModel::set(std::string_view id, SettingValue value, std::st
     return fail(ErrorCode::SETTINGS_001, "Could not allocate the staged settings");
 }
 
-Result<void> SettingsModel::apply() try {
+Result<void> SettingsModel::apply(std::optional<core::MonoTime> lockDeadline) try {
     if (!pending_) {
         return {};
     }
@@ -254,7 +254,7 @@ Result<void> SettingsModel::apply() try {
     }
     // Allocate before committing. Publication after commit is a pointer swap.
     auto snapshot = std::make_shared<const ConfigSnapshot>(std::move(loaded.snapshot));
-    const auto revision = store_.commit(*pending_, document_.revision);
+    const auto revision = store_.commit(*pending_, document_.revision, BackupStyle::Rotating, lockDeadline);
     if (!revision) {
         return std::unexpected(revision.error());
     }
