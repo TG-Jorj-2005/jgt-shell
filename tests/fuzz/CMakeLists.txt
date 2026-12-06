@@ -49,13 +49,19 @@ foreach(target IN LISTS jgt_fuzz_targets)
     if(JGT_BUILD_FUZZERS)
         target_compile_options(${executable} PRIVATE -fsanitize=fuzzer)
         target_link_options(${executable} PRIVATE -fsanitize=fuzzer)
-        # A fixed seed and no shuffle keep the replay order stable, as the replay driver does.
-        add_test(NAME "fuzz_replay_${target}" COMMAND ${executable} -runs=0 -seed=1 -shuffle=0 "${corpus}")
+        # libFuzzer runs file arguments once each, in the order given, without fuzzing. A sorted
+        # list keeps the replay order independent of the checkout, as the replay driver does.
+        file(GLOB corpus_files CONFIGURE_DEPENDS "${corpus}/*")
+        list(SORT corpus_files)
+        if(NOT corpus_files)
+            message(FATAL_ERROR "No seeds in ${corpus}")
+        endif()
+        add_test(NAME "fuzz_replay_${target}" COMMAND ${executable} ${corpus_files})
     else()
         target_sources(${executable} PRIVATE replay_main.cpp)
         add_test(NAME "fuzz_replay_${target}" COMMAND ${executable} "${corpus}")
     endif()
     # A UBSan report must fail the replay, not only print.
     set_tests_properties("fuzz_replay_${target}" PROPERTIES LABELS "unit;fuzz" TIMEOUT 60
-        SKIP_RETURN_CODE 77 ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
+        SKIP_RETURN_CODE 78 ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
 endforeach()

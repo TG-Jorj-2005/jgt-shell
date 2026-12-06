@@ -178,6 +178,6 @@ python3 -I scripts/fuzz/make_seeds.py
 - **Regression seeds.** A reproducer becomes a regression seed only after review. Name it by the first 16 hex digits of its SHA-256, and add a unit test for the fixed fault.
 - **UBSan.** The `asan-ubsan` and `fuzz` test presets set `UBSAN_OPTIONS=halt_on_error=1`, so undefined behaviour fails the test instead of only printing a report.
 - **Instrumentation.** `JGT_BUILD_FUZZERS` requires `JGT_SANITIZERS`. `jgt_enable_sanitizers` adds `-fsanitize=fuzzer-no-link` to the targets it sanitizes, so the coverage callbacks always have a runtime. Unsanitized helpers, such as `jgt_process_test_child`, stay uninstrumented. The whole `fuzz` build links.
-- **Deterministic replay.** The replay driver sorts its inputs. In the `fuzz` preset, libFuzzer replays with `-runs=0 -seed=1 -shuffle=0`.
-- **Unavailable code.** A harness whose code under test cannot start exits with status 77, for example `svg_document` without an SVG backend. CTest then reports it as skipped instead of passed.
+- **Deterministic replay.** The replay driver sorts its inputs. In the `fuzz` preset, CTest passes libFuzzer a sorted list of the seed files, which it runs once each, in that order.
+- **Unavailable code.** A harness whose code under test cannot start exits with status 78, for example `svg_document` without an SVG backend. CTest then reports it as skipped instead of passed. Status 77 cannot be used for this: libFuzzer exits with 77 when it finds a bug, and 70 on a timeout.
 - **Theme import (OPEN).** Fuzzing of theme import and archive paths waits for the ThemeEngine import package (T5b).

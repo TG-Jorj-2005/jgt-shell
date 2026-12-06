@@ -80,9 +80,9 @@ A Codex review (read-only, task `184cc454`) returned HOLD with five findings. Ea
 
 1. **High: the whole `fuzz` build did not link.** Global `-fsanitize=fuzzer-no-link` instrumented `jgt_process_test_child`, which links no sanitizer runtime. VERIFIED: `undefined reference to __sanitizer_cov_8bit_counters_init`. The instrumentation now comes from `jgt_enable_sanitizers`, and `JGT_BUILD_FUZZERS` requires sanitizers. `cmake --build build/fuzz` builds every target.
 2. **Medium: the IPC harness checks were weak.** An allowed `echo` could return a `leaked` key and trip the sensitive-method check. The rejection counter was never read. The sensitive handler now counts its own calls, and the count must stay zero. Every error reply must also have a matching rejection report. A mutant server that skips `report()` in `reject()` fails the replay at once.
-3. **Medium: SVG replay could pass without a backend.** `svg_document` now exits with status 77 when `SvgRasterizer::createDefault()` fails, and CTest reports a skip.
-4. **Low: replay order and campaign length.** Fuzz-preset replay uses `-seed=1 -shuffle=0`. `run.sh` rejects `0` seconds.
-5. **Low: D-Bus paths never crossed the readers' 256-byte limit.** One path in eight is now a valid object path of 192–320 bytes.
+3. **Medium: SVG replay could pass without a backend.** `svg_document` now exits with status 78 when `SvgRasterizer::createDefault()` fails, and CTest reports a skip. The first fix used 77. The follow-up review found that libFuzzer exits with 77 when it finds a bug, so that code would have reported real fuzz-preset failures as skips.
+4. **Low: replay order and campaign length.** Fuzz-preset replay passes libFuzzer a sorted list of seed files. The first fix used `-seed=1 -shuffle=0`, which still kept the filesystem order for seeds of equal size. `run.sh` rejects `0` seconds.
+5. **Low: D-Bus paths never crossed the readers' 256-byte limit.** One path in eight is now a valid object path of 192–321 bytes.
 
 **After the fixes (MEASURED).**
 
@@ -94,6 +94,10 @@ A Codex review (read-only, task `184cc454`) returned HOLD with five findings. Ea
 | `dbus_messages` | 193,846 | 3,421 |
 | `ipc_frames` | 576,728 | 2,453 |
 | `svg_document` | 1,186,197 | 201 |
+
+**Follow-up review** (task `affc9b75`). It confirmed the instrumentation, IPC and D-Bus fixes. It returned HOLD on the skip code and the replay order, and both are fixed as described above.
+
+**Residual risk.** The IPC check compares totals. A report for a trailing partial frame can mask a missing report for an earlier denied request. The test handlers never return an error, so that server branch was verified only by inspection.
 
 The review confirmed the IPC server fix. A half-closed peer with queued replies stays registered only while its output drains, under the idle timer and the queue caps. `JGT-IPC-004` is reported once, and a closing peer with an empty queue is removed.
 
