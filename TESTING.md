@@ -38,6 +38,26 @@ Memory ([ADR-0013](docs/adr/0013-memory-metrics.md)): every performance run repo
 | EGL vendor pin | With `graphics.eglVendor = mesa`, spawned children have no `__EGL_VENDOR_LIBRARY_FILENAMES`; on the `nvidia` driver the setting is refused with JGT-GPU-006 ([ADR-0016](docs/adr/0016-gpu-selection.md)). |
 | D-Bus name owned | With notification and SNI watcher names already owned, JGT acquires neither, never queues and never replaces (JGT-DBUS-002). |
 
+#### Supervision fault hooks (Task 4)
+
+Debug and sanitizer presets build the shell with `JGT_FAULT_INJECTION=ON`; release builds compile the hooks out, and `shell_no_fault_hook` fails if a release-style binary still contains them. The hooks are read from `JGT_FAULT` only:
+
+| `JGT_FAULT` | Effect |
+|---|---|
+| `startup-abort` | `abort()` before the Wayland connection; in Safe Mode, a startup failure instead (exit 78 path). |
+| `crash-after-ready=MS` | `abort()` MS milliseconds after READY. |
+| `hang-main-loop=MS` | Blocks the main loop for MS milliseconds, 2 s after READY. |
+
+`supervision_e2e_*` (label `supervision`, private headless Sway, `RLIMIT_CORE=0`) checks:
+- `escalation`: abort → Recovery → Safe Mode → exit 78 with `mode: refused`; a refused state persists and opens no IPC socket;
+- `clean-reset`: one failure selects Recovery with built-in defaults, and a clean SIGTERM exit clears the counter;
+- `last-known-good`: Recovery loads the configuration backup and leaves it unchanged;
+- `safe-flags`: `--no-extensions` and `--no-effects` alone, and `--safe-mode` implying both;
+- `watchdog`: `WATCHDOG=1` at half of `WATCHDOG_USEC`, a gap during the hang, one JGT-CORE-002 history entry, and pings resuming;
+- `watchdog-disabled`: a foreign `WATCHDOG_PID` disables pings without failing startup.
+
+These tests emulate the supervisor through `NOTIFY_SOCKET`; they never start a systemd unit.
+
 ## Isolated environments
 
 - Give each run temporary config, state, data, cache and mode-0700 runtime directories. Set the XDG paths and fixture search paths explicitly. Clear inherited `WAYLAND_DISPLAY`, `NIRI_SOCKET`, D-Bus and PipeWire endpoints before provisioning private replacements. Apply deadlines and reap all children on exit.

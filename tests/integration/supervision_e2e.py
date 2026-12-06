@@ -1,0 +1,280 @@
+"""Supervision, recovery escalation, Safe Mode and watchdog over a private headless Sway (Task 4).
+
+Requires a shell built with JGT_FAULT_INJECTION=ON. Every run uses the private XDG directories
+created by headless-sway.sh; nothing here touches the user's session, systemd or real state.
+"""
+
+import argparse
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import resource
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+from shell_e2e import Skip, private_socket, runtime_paths, shell_status, wait_for, wait_status
+
+FAULT_EXIT = -signal.SIGABRT
+REFUSED_EXIT = 78
+
+
+def no_core():
+    # The injected aborts must not leave core files behind.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def base_env():
+    env = dict(os.environ, LIBGL_ALWAYS_SOFTWARE="1", GALLIUM_DRIVER="llvmpipe", LP_NUM_THREADS="2")
+    for name in ("NOTIFY_SOCKET", "WAYLAND_SOCKET", "__EGL_VENDOR_LIBRARY_FILENAMES", "JGT_FAULT",
+                 "WATCHDOG_USEC", "WATCHDOG_PID", "NIRI_SOCKET"):
+        env.pop(name, None)
+    return env
+
+
+def state_dir():
+    return Path(os.environ["XDG_STATE_HOME"]) / "jgt-shell"
+
+
+def startup():
+    return json.loads((state_dir() / "startup.json").read_text())
+
+
+def history():
+    path = state_dir() / "recovery.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def codes(entries):
+    return [entry["code"] for entry in entries]
+
+
+def run_once(shell, env, log, args=(), timeout=20):
+    with log.open("ab") as output:
+        result = subprocess.run([shell, *args], env=env, stdout=output, stderr=subprocess.STDOUT,
+                                timeout=timeout, preexec_fn=no_core)
+    return result.returncode
+
+
+class Shell:
+    """A running shell with its private NOTIFY_SOCKET."""
+
+    def __init__(self, stack, shell, env, log, runtime, args=()):
+        self.runtime = runtime
+        path = runtime / "notify.sock"
+        path.unlink(missing_ok=True)
+        self.notify = stack.enter_context(private_socket(socket.SOCK_DGRAM, path))
+        env = dict(env, NOTIFY_SOCKET=str(path))
+        self.output = stack.enter_context(log.open("ab"))
+        self.process = subprocess.Popen([shell, *args], env=env, stdout=self.output, stderr=subprocess.STDOUT,
+                                        preexec_fn=no_core)
+        stack.callback(self.stop)
+        self.messages = []
+
+    def stop(self):
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+
+    def receive(self, timeout):
+        self.notify.settimeout(timeout)
+        try:
+            data = self.notify.recv(4096)
+        except TimeoutError:
+            return None
+        self.messages.append((time.monotonic(), data.splitlines()))
+        return data.splitlines()
+
+    def wait_ready(self, timeout=15):
+        wait_for(lambda remaining: b"READY=1" in (self.receive(min(0.1, remaining)) or []),
+                 "READY=1 on NOTIFY_SOCKET", timeout, self.process)
+
+    def status(self, predicate=lambda item: item["ready"], description="shell ready", timeout=15):
+        return wait_status(self.runtime, self.process, predicate, description, timeout)
+
+    def terminate(self, timeout=10):
+        self.process.send_signal(signal.SIGTERM)
+        return self.process.wait(timeout=timeout)
+
+
+def escalation(shell, runtime, log):
+    """Two aborted starts select Recovery, then Safe Mode; a failing Safe Mode is refused with 78."""
+    env = dict(base_env(), JGT_FAULT="startup-abort")
+    assert run_once(shell, env, log) == FAULT_EXIT
+    first = startup()
+    assert first["consecutiveFailures"] == 0 and first["mode"] == "normal" and first["phase"] == "starting", first
+    assert (state_dir() / "crash-marker").exists(), "fatal signal handler left no crash marker"
+
+    assert run_once(shell, env, log) == FAULT_EXIT
+    second = startup()
+    assert second["consecutiveFailures"] == 1 and second["mode"] == "recovery", second
+    assert second["lastExit"]["kind"] == "crash" and second["lastExit"]["signal"] == signal.SIGABRT, second
+
+    assert run_once(shell, env, log) == REFUSED_EXIT
+    third = startup()
+    assert third["mode"] == "refused" and third["consecutiveFailures"] == 3, third
+    assert third["lastExit"] == {**third["lastExit"], "kind": "startup-failure", "status": REFUSED_EXIT}, third
+
+    # A refused state persists across starts, with or without the fault, until it is cleared offline.
+    before = (state_dir() / "startup.json").read_bytes()
+    assert run_once(shell, base_env(), log) == REFUSED_EXIT
+    assert (state_dir() / "startup.json").read_bytes() == before, "a refused start rewrote startup.json"
+    assert not (runtime / "jgt-shell/ipc.sock").exists(), "a refused start opened the shell IPC socket"
+
+    recorded = codes(history())
+    for expected in ("JGT-SUP-001", "JGT-SUP-005", "JGT-SUP-003", "JGT-SUP-004"):
+        assert expected in recorded, (expected, recorded)
+    assert recorded.index("JGT-SUP-003") < recorded.index("JGT-SUP-004"), recorded
+    assert "JGT-SUP-004" in log.read_text(errors="replace"), "refusal was not reported on stderr"
+
+
+def clean_reset(shell, runtime, log):
+    """One failed start selects Recovery with built-in defaults; a clean exit clears the counter."""
+    assert run_once(shell, dict(base_env(), JGT_FAULT="startup-abort"), log) == FAULT_EXIT
+    with ExitStack() as stack:
+        running = Shell(stack, shell, base_env(), log, runtime)
+        running.wait_ready()
+        status = running.status()
+        assert status["mode"] == "recovery" and not status["safe_mode"], status
+        assert status["health"]["supervisor"]["state"] == "Ready", status["health"]["supervisor"]
+        assert startup()["phase"] == "ready", startup()
+        assert running.terminate() == 0
+        assert any(b"STOPPING=1" in lines for _, lines in running.messages) or \
+            b"STOPPING=1" in (running.receive(1) or []), "no STOPPING=1 on NOTIFY_SOCKET"
+    cleared = startup()
+    assert cleared["consecutiveFailures"] == 0 and cleared["phase"] == "stopped", cleared
+    assert cleared["lastExit"]["kind"] == "clean" and cleared["lastExit"]["status"] == 0, cleared
+    selected = [entry for entry in history() if entry["code"] == "JGT-SUP-002"]
+    assert selected and selected[-1]["detail"] == "built-in-defaults", history()
+
+    with ExitStack() as stack:
+        running = Shell(stack, shell, base_env(), log, runtime)
+        running.wait_ready()
+        assert running.status()["mode"] == "normal"
+        assert running.terminate() == 0
+
+
+def last_known_good(shell, runtime, log):
+    """Recovery prefers the last-known-good configuration backup over the active file."""
+    config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
+    config.parent.mkdir(mode=0o700)
+    config.write_text('{"schemaVersion":1,"dock":{"enabled":true}}')
+    backups = state_dir() / "backups"
+    backups.mkdir(mode=0o700, parents=True)
+    state_dir().chmod(0o700)
+    backup = backups / "config.last-known-good.json"
+    backup.write_text('{"schemaVersion":1,"dock":{"enabled":false}}')
+    backup.chmod(0o600)
+
+    assert run_once(shell, dict(base_env(), JGT_FAULT="startup-abort"), log) == FAULT_EXIT
+    with ExitStack() as stack:
+        running = Shell(stack, shell, base_env(), log, runtime)
+        running.wait_ready()
+        status = running.status()
+        assert status["mode"] == "recovery", status
+        assert running.terminate() == 0
+    selected = [entry for entry in history() if entry["code"] == "JGT-SUP-002"]
+    assert selected and selected[-1]["detail"] == "config-backup", history()
+    assert backup.read_text() == '{"schemaVersion":1,"dock":{"enabled":false}}', "recovery changed the backup"
+
+
+def safe_flags(shell, runtime, log):
+    """--no-extensions and --no-effects apply alone; --safe-mode implies both and disables providers."""
+    with ExitStack() as stack:
+        running = Shell(stack, shell, base_env(), log, runtime, ("--no-extensions", "--no-effects"))
+        running.wait_ready()
+        status = running.status()
+        assert status["mode"] == "normal" and status["no_extensions"] and status["no_effects"], status
+        assert status["theme"]["reduced_motion"] is True, status["theme"]
+        providers = status["extension_providers"]
+        assert providers["applications"] and not any(value for key, value in providers.items()
+                                                     if key != "applications"), providers
+        assert isinstance(status["rss_bytes"], int) and status["rss_bytes"] > 0, status["rss_bytes"]
+        assert isinstance(status["revision"], str) and status["revision"], status["revision"]
+        assert running.terminate() == 0
+    with ExitStack() as stack:
+        running = Shell(stack, shell, base_env(), log, runtime, ("--safe-mode",))
+        running.wait_ready()
+        status = running.status()
+        assert status["mode"] == "safe" and status["safe_mode"], status
+        assert status["no_extensions"] and status["no_effects"], status
+        assert running.terminate() == 0
+    # An explicit Safe Mode request that exits cleanly is not a failure.
+    assert startup()["consecutiveFailures"] == 0 and startup()["phase"] == "stopped", startup()
+
+
+def watchdog(shell, runtime, log):
+    """WATCHDOG=1 flows at half the interval and stops while the main loop hangs; the stall is recorded."""
+    interval = 1.0
+    hang = 3.5
+    env = dict(base_env(), WATCHDOG_USEC=str(int(interval * 1_000_000)),
+               JGT_FAULT=f"hang-main-loop={int(hang * 1000)}")
+    with ExitStack() as stack:
+        running = Shell(stack, shell, env, log, runtime)
+        running.wait_ready()
+        ready = time.monotonic()
+        deadline = ready + 2 + hang + 3
+        while time.monotonic() < deadline:
+            running.receive(0.2)
+            assert running.process.poll() is None, f"shell exited with {running.process.returncode}"
+        beats = [when for when, lines in running.messages if b"WATCHDOG=1" in lines]
+        assert len(beats) >= 4, f"too few watchdog pings: {len(beats)}"
+        gaps = [later - earlier for earlier, later in zip(beats, beats[1:])]
+        # Before the hang the pings arrive every ~0.5 s; a real supervisor would kill the stalled shell.
+        assert max(gaps) >= hang - 0.5, f"watchdog kept pinging during the hang: {gaps}"
+        assert max(gaps) > interval, gaps
+        steady = [gap for gap, when in zip(gaps, beats[1:]) if when < ready + 1.9]
+        assert steady and max(steady) < interval, f"watchdog pings too slow before the hang: {steady}"
+        assert beats[-1] > ready + 2 + hang, "watchdog pings did not resume after the hang"
+        status = shell_status(runtime, 5)
+        assert status["health"]["supervisor"]["state"] == "Ready", status["health"]["supervisor"]
+        assert running.terminate() == 0
+    stalls = [entry for entry in history() if entry["code"] == "JGT-CORE-002"]
+    assert len(stalls) == 1 and stalls[0]["strategy"] == "watchdog", history()
+
+
+def watchdog_disabled(shell, runtime, log):
+    """A mismatched WATCHDOG_PID disables pings without failing startup."""
+    env = dict(base_env(), WATCHDOG_USEC="1000000", WATCHDOG_PID="1")
+    with ExitStack() as stack:
+        running = Shell(stack, shell, env, log, runtime)
+        running.wait_ready()
+        end = time.monotonic() + 2
+        while time.monotonic() < end:
+            running.receive(0.2)
+        assert not any(b"WATCHDOG=1" in lines for _, lines in running.messages), running.messages
+        assert running.terminate() == 0
+
+
+MODES = {"escalation": escalation, "clean-reset": clean_reset, "last-known-good": last_known_good,
+         "safe-flags": safe_flags, "watchdog": watchdog, "watchdog-disabled": watchdog_disabled}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("shell")
+    parser.add_argument("mode", choices=tuple(MODES))
+    args = parser.parse_args()
+    runtime, _ = runtime_paths()
+    log = runtime / "supervision-e2e.log"
+    try:
+        MODES[args.mode](args.shell, runtime, log)
+    except Skip as error:
+        print(f"SKIP: {error}", file=sys.stderr)
+        return 77
+    except BaseException:
+        if log.is_file():
+            print(f"--- {log.name} ---\n{log.read_text(errors='replace')[-20000:]}", file=sys.stderr)
+        for name in ("startup.json", "recovery.jsonl"):
+            path = state_dir() / name
+            if path.is_file():
+                print(f"--- {name} ---\n{path.read_text(errors='replace')}", file=sys.stderr)
+        raise
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

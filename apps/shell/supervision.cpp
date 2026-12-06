@@ -17,10 +17,22 @@ using namespace recovery;
 using core::RecoveryOutcome;
 using diagnostics::ModuleId;
 
-void log(diagnostics::Logger& logger, ErrorCode code) {
+diagnostics::RecoveryResult logResult(RecoveryOutcome outcome) noexcept {
+    switch (outcome) {
+    case RecoveryOutcome::NotAttempted: return diagnostics::RecoveryResult::NotAttempted;
+    case RecoveryOutcome::Succeeded: return diagnostics::RecoveryResult::Succeeded;
+    case RecoveryOutcome::Failed: return diagnostics::RecoveryResult::Failed;
+    case RecoveryOutcome::Deferred: return diagnostics::RecoveryResult::Deferred;
+    }
+    return diagnostics::RecoveryResult::NotAttempted;
+}
+
+void log(diagnostics::Logger& logger, ErrorCode code, std::uint32_t attempt = 0,
+         RecoveryOutcome outcome = RecoveryOutcome::NotAttempted) {
     const auto* info = errorInfo(code);
     logger.write({.level = diagnostics::levelFor(info->severity), .module = ModuleId::Supervisor, .code = code,
-                  .operation = diagnostics::Operation::Run, .fields = {}});
+                  .operation = diagnostics::Operation::Run, .fields = {}, .recoveryAttempt = attempt,
+                  .recoveryResult = logResult(outcome)});
 }
 
 } // namespace
@@ -78,11 +90,9 @@ void Supervision::initialize(const os::XdgPaths& paths, bool forceSafe) {
 }
 
 void Supervision::record(ErrorCode code, Strategy strategy, RecoveryOutcome outcome, Detail detail) {
-    log(logger_, code);
-    if (history_) {
-        history_->record(code, strategy, static_cast<std::uint32_t>(std::min<std::uint64_t>(
-            state_.consecutiveFailures, UINT32_MAX)), outcome, detail);
-    }
+    const auto attempt = static_cast<std::uint32_t>(std::min<std::uint64_t>(state_.consecutiveFailures, UINT32_MAX));
+    log(logger_, code, attempt, outcome);
+    if (history_) history_->record(code, strategy, attempt, outcome, detail);
 }
 
 void Supervision::reportStorageFailure() {

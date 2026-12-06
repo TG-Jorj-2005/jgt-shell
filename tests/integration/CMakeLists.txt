@@ -154,6 +154,16 @@ if(NOT JGT_SANITIZERS OR (JGT_SANITIZERS STREQUAL "address,undefined" AND JGT_EN
         target_link_libraries(jgt_no_viewporter PRIVATE PkgConfig::JGT_TEST_WAYLAND ${CMAKE_DL_LIBS})
         jgt_set_warnings(jgt_no_viewporter)
         add_shell_e2e(shell_e2e_ledger_pressure ledger-pressure 90 --preload $<TARGET_FILE:jgt_no_viewporter>)
+        if(JGT_FAULT_INJECTION)
+            # Task 4: supervision state machine, Safe Mode and watchdog through test-only fault hooks.
+            foreach(mode escalation clean-reset last-known-good safe-flags watchdog watchdog-disabled)
+                add_test(NAME "supervision_e2e_${mode}" COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+                    "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/supervision_e2e.py"
+                    $<TARGET_FILE:jgt-shell> "${mode}")
+                set_tests_properties("supervision_e2e_${mode}" PROPERTIES LABELS "integration;wayland;supervision"
+                    SKIP_RETURN_CODE 77 TIMEOUT 90)
+            endforeach()
+        endif()
     endif()
 endif()
 

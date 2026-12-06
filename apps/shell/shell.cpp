@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -38,6 +39,7 @@
 
 #include <linux/input-event-codes.h>
 
+#include <jgt/build_info.hpp>
 #include <jgt/config/config.hpp>
 #include <jgt/core/token_bucket.hpp>
 #include <jgt/desktop/monitor_key.hpp>
@@ -66,6 +68,27 @@ constexpr auto barKeyboardIdle = seconds(10);
 constexpr auto barKeyboardCooldown = seconds(30);
 constexpr int barFocusBurst = 8;
 constexpr auto barFocusRefill = seconds(2);
+
+// Resident set size from /proc/self/statm, or null when procfs is unavailable.
+ipc::Json residentBytes() {
+    const int fd = ::open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return nullptr;
+    std::array<char, 128> text{};
+    ssize_t size = -1;
+    do size = ::read(fd, text.data(), text.size() - 1); while (size < 0 && errno == EINTR);
+    ::close(fd);
+    if (size <= 0) return nullptr;
+    const std::string_view fields(text.data(), static_cast<std::size_t>(size));
+    const auto space = fields.find(' ');
+    if (space == fields.npos) return nullptr;
+    std::uint64_t pages = 0;
+    const auto* begin = fields.data() + space + 1;
+    const auto [end, error] = std::from_chars(begin, fields.data() + fields.size(), pages);
+    const long page = ::sysconf(_SC_PAGESIZE);
+    if (error != std::errc{} || end == begin || page <= 0 ||
+        pages > std::numeric_limits<std::uint64_t>::max() / static_cast<std::uint64_t>(page)) return nullptr;
+    return pages * static_cast<std::uint64_t>(page);
+}
 
 std::string_view edgeName(config::Edge edge) {
     switch (edge) {
@@ -563,6 +586,7 @@ private:
     ipc::Json vendorSelection() const;
     ipc::Json lastSwapDamage(const View&) const;
     ipc::Json memoryAttribution() const;
+    ipc::Json extensionProviders() const;
     void noteMemoryBurst();
     void scheduleMemoryTrim();
 #ifdef __GLIBC__
@@ -1027,6 +1051,8 @@ ipc::Json Shell::status() const {
         {"compositor_available", static_cast<bool>(snapshot_)}, {"safe_mode", options_.safeMode},
         {"mode", recovery::modeName(supervision_.mode())},
         {"no_extensions", options_.noExtensions}, {"no_effects", options_.noEffects},
+        {"revision", build::revision}, {"rss_bytes", residentBytes()},
+        {"extension_providers", extensionProviders()},
         {"health", serviceHealth(niriStatus.get())},
         {"theme", {{"id", themes_.active().id}, {"revision", themes_.snapshot()->revision},
                    {"switches", themeSwitches_}, {"text_scale", style_.accessibility().textScale},
@@ -1162,6 +1188,14 @@ void Shell::flushRecoveryHistory() {
         });
     if (job) historyWrite_ = std::move(*job);
     else supervision_.reportHistoryFailure();
+}
+
+ipc::Json Shell::extensionProviders() const {
+    // Policy state: providers are constructed lazily when the launcher first opens.
+    const bool enabled = !options_.noExtensions;
+    return {{"applications", true}, {"calculator", enabled}, {"emoji", enabled},
+            {"windows", enabled && compositor_ != nullptr},
+            {"clipboard_history", enabled && config_.clipboard.enabled}};
 }
 
 ipc::Json Shell::memoryAttribution() const {
