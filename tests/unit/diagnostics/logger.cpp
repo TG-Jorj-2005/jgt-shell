@@ -44,6 +44,9 @@ extern "C" int __wrap_sd_journal_send(const char* format, ...) {
                 journalSequence = va_arg(args, unsigned long long);
                 break;
             }
+            if (std::string_view(fieldFormat).ends_with("%.*s")) {
+                (void)va_arg(args, int); // explicit length of the following string view
+            }
             (void)va_arg(args, const char*);
             fieldFormat = va_arg(args, const char*);
         }
@@ -181,6 +184,10 @@ TEST_CASE("Journald is used only when stderr is the JOURNAL_STREAM", "[unit]") {
     stream.set(std::to_string(device) + ":" + std::to_string(inode) + "x");
     CHECK_FALSE(stderrIsJournal());
     stream.set("garbage");
+    CHECK_FALSE(stderrIsJournal());
+    stream.set(std::to_string(device) + ":99999999999999999999999");
+    CHECK_FALSE(stderrIsJournal());
+    stream.set(":" + std::to_string(inode));
     CHECK_FALSE(stderrIsJournal());
 }
 

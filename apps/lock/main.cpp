@@ -43,7 +43,8 @@ using Clock = std::chrono::steady_clock;
 
 int report(ErrorCode code) {
     const auto& info = *errorInfo(code);
-    std::fprintf(stderr, "%s %s\n", info.id.data(), info.title.data());
+    std::fprintf(stderr, "%.*s %.*s\n", static_cast<int>(info.id.size()), info.id.data(),
+                 static_cast<int>(info.title.size()), info.title.data());
     return static_cast<int>(code) - static_cast<int>(ErrorCode::LOCK_001) + 1;
 }
 
