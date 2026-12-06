@@ -181,3 +181,31 @@ python3 -I scripts/fuzz/make_seeds.py
 - **Deterministic replay.** The replay driver sorts its inputs. In the `fuzz` preset, CTest passes libFuzzer a sorted list of the seed files, which it runs once each, in that order.
 - **Unavailable code.** A harness whose code under test cannot start exits with status 78, for example `svg_document` without an SVG backend. CTest then reports it as skipped instead of passed. Status 77 cannot be used for this: libFuzzer exits with 77 when it finds a bug, and 70 on a timeout.
 - **Theme import (OPEN).** Fuzzing of theme import and archive paths waits for the ThemeEngine import package (T5b).
+
+## Resource soak (Task 3, T9)
+
+[tests/integration/shell_soak.py](tests/integration/shell_soak.py) runs the shell in private headless Sway against a private fake niri socket and the shell's own IPC socket. It uses only the private runtime directory, never the live session. Each cycle:
+
+- closes the fake niri and waits until the shell reports niri unavailable while it keeps its surfaces;
+- starts a new fake niri with new app ids, alternating between one and two windows, and waits for the matching desktop state;
+- runs eleven IPC cases, each on a new connection: a valid request, a malformed frame, invalid JSON, an unknown method, a second `hello`, an oversized header, a zero-length frame, a stream that ends inside a header or a body after complete requests, a request without `hello`, and a connection with no data. Every case checks the complete reply stream, not only the absence of a crash.
+
+Every ten cycles, and once after the last cycle, the test fills all sixteen IPC connection slots, checks that a seventeenth connection is refused with `JGT-IPC-005`, and checks that the released slots can be used again.
+
+After two warm-up cycles, the test records a baseline. When the run ends, it checks:
+
+- the file descriptor and thread counts are within one of the baseline;
+- resident memory grew by less than 2 MiB (unsanitized run only);
+- each (module, code) diagnostic was logged no more than the logger's limit: a burst of 8, plus one per second;
+- the desktop state is still healthy;
+- `SIGTERM` gives exit status 0. In the sanitized run, LeakSanitizer turns a leak into a nonzero exit status.
+
+```sh
+ctest --preset debug -R '^shell_soak$' --output-on-failure            # 40 cycles, about 6 s
+cmake --preset asan-ubsan -DJGT_ENABLE_ASAN_UBSAN_E2E=ON && cmake --build --preset asan-ubsan
+ctest --preset asan-ubsan -R '^shell_soak_asan_ubsan$' --output-on-failure
+# Longer probe, from tests/integration inside the private compositor wrapper
+./headless-sway.sh python3 -E -B shell_soak.py <jgt-shell> --mesa-vendor <50_mesa.json> --cycles 1000
+```
+
+Labels: `integration`, `wayland` and `slow`. The evidence for the long probes is in [docs/reports/evidence/task-03/t9b/soak.md](docs/reports/evidence/task-03/t9b/soak.md).

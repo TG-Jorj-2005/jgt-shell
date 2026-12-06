@@ -109,9 +109,20 @@ if(NOT JGT_SANITIZERS OR (JGT_SANITIZERS STREQUAL "address,undefined" AND JGT_EN
             SKIP_RETURN_CODE 77 TIMEOUT "${timeout}")
     endfunction()
 
+    # Resource soak (Task 3, T9): niri reconnect churn and hostile IPC peers.
+    function(add_shell_soak name timeout)
+        add_test(NAME "${name}" COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+            "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/shell_soak.py"
+            $<TARGET_FILE:jgt-shell> --mesa-vendor "${mesa_vendor}" ${ARGN})
+        set_tests_properties("${name}" PROPERTIES LABELS "integration;wayland;slow"
+            SKIP_RETURN_CODE 77 TIMEOUT "${timeout}")
+    endfunction()
+
     if(JGT_SANITIZERS)
         add_shell_e2e(shell_e2e_asan_ubsan lifecycle 360 --sanitized)
+        add_shell_soak(shell_soak_asan_ubsan 300 --sanitized --cycles 40)
     else()
+        add_shell_soak(shell_soak 120)
         add_shell_e2e(shell_e2e_lifecycle lifecycle 180)
         add_shell_e2e(shell_e2e_fractional fractional 60)
         add_shell_e2e(shell_e2e_corrupt_config corrupt-config 60)
