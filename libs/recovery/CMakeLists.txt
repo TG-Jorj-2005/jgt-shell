@@ -1,0 +1,5 @@
+add_library(jgt_recovery STATIC src/recovery.cpp src/crash_marker.cpp)
+target_include_directories(jgt_recovery PUBLIC include)
+target_link_libraries(jgt_recovery PUBLIC jgt_platform_os PRIVATE nlohmann_json::nlohmann_json)
+jgt_set_warnings(jgt_recovery)
+jgt_enable_sanitizers(jgt_recovery)

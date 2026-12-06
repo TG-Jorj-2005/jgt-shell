@@ -175,6 +175,16 @@ void DesktopServices::update(bool centerVisible, bool audioWidget, bool mediaWid
     }
 }
 
+std::array<core::HealthReport, static_cast<std::size_t>(DesktopServices::Topic::Count)>
+DesktopServices::health() const {
+    const auto report = [](const auto* service) {
+        const auto snapshot = service ? service->health().snapshot().value : nullptr;
+        return snapshot ? *snapshot : core::HealthReport{.state = core::LifecycleState::Unavailable,
+            .reason = {}, .cause = core::HealthCause::Dependency};
+    };
+    return {report(power_), report(audio_), report(network_), report(bluetooth_), report(media_)};
+}
+
 desktop::ControlSnapshots DesktopServices::snapshots() const {
     if (!running_) return {};
     return {power_->state().snapshot().value.get(), audio_->state().snapshot().value.get(),

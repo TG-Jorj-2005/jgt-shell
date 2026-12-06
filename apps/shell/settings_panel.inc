@@ -236,6 +236,7 @@ void Shell::syncSettingsAccessibility() {
 }
 
 void Shell::setLiveAccessibility(config::ConfigSnapshot::Accessibility next) {
+    next.reducedMotion |= options_.noEffects;
     const bool rebuild = next.textScale != liveAccessibility_.textScale ||
         next.highContrast != liveAccessibility_.highContrast;
     const bool motion = next.reducedMotion != liveAccessibility_.reducedMotion;

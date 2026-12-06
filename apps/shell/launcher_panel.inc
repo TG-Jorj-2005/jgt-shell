@@ -53,6 +53,7 @@ void Shell::initLauncherProviders() {
     launcher_.process.emplace(config_.launcher.terminal);
     launcher_.clipboardWriter.emplace(display_->clipboard());
     launcher_.applications.emplace(*launcher_.process);
+    if (options_.noExtensions) return;
     launcher_.calculator.emplace(*launcher_.clipboardWriter);
     const auto* language = std::getenv("LC_ALL");
     if (!language || !*language) language = std::getenv("LC_MESSAGES");
@@ -75,7 +76,7 @@ ipc::Json Shell::launcherStatus() const {
     return {{"mode", launcher_.mode ? Json(launcherModeName(*launcher_.mode)) : Json(nullptr)},
         {"index", launcherIndexName(launcher_.index)}, {"applications", launcher_.applicationsCount},
         {"results", launcher_.rows.size()}, {"clipboard_entries", launcher_.history.entries().size()},
-        {"capture_enabled", config_.clipboard.enabled && !options_.safeMode},
+        {"capture_enabled", config_.clipboard.enabled && !options_.noExtensions},
         {"persistence_ready", launcher_.storageReady}};
 }
 
@@ -86,7 +87,7 @@ std::string_view Shell::launcherMessage() const {
         if (launcher_.index == LauncherState::Index::Failed) return "Application index unavailable. Press F5 to retry.";
     }
     if (!launcher_.rows.empty()) return {};
-    if (launcher_.mode == LauncherMode::Clipboard && (!config_.clipboard.enabled || options_.safeMode))
+    if (launcher_.mode == LauncherMode::Clipboard && (!config_.clipboard.enabled || options_.noExtensions))
         return "Clipboard history is disabled";
     if (launcher_.mode == LauncherMode::Clipboard && launcher_.input.query().empty())
         return "Clipboard history is empty";
@@ -95,6 +96,8 @@ std::string_view Shell::launcherMessage() const {
 
 Result<ipc::Json> Shell::launcherAction(LauncherMode mode, const ipc::Json& params) {
     if (!params.is_object() || !params.empty()) return fail(ErrorCode::IPC_004, "Picker toggle takes no parameters");
+    if (options_.noExtensions && mode != LauncherMode::Universal)
+        return fail(ErrorCode::LAUNCHUI_003, "Optional launcher providers are disabled");
     const bool sameMode = launcher_.mode == mode;
     for (auto& output : outputs_) {
         if (!output.launcher.surface) continue;
@@ -151,7 +154,7 @@ void Shell::syncLauncher(Output& output) {
         closeLauncher(output);
         return;
     }
-    if (launcher_.mode == LauncherMode::Universal && compositor_ &&
+    if (launcher_.mode == LauncherMode::Universal && launcher_.windows && compositor_ &&
         launcher_.windowsRevision != compositor_->state().snapshot().number)
         queryLauncher();
     if (std::exchange(launcher_.dirty, false)) {
@@ -239,9 +242,11 @@ void Shell::queryLauncher() {
     }
 
     using extensions::LauncherProvider;
-    std::array<LauncherProvider*, 4> providers{&*launcher_.applications, &*launcher_.calculator,
-        launcher_.windows ? &*launcher_.windows : nullptr, &*launcher_.emoji};
-    if (compositor_) launcher_.windowsRevision = compositor_->state().snapshot().number;
+    auto* emoji = launcher_.emoji ? &*launcher_.emoji : nullptr;
+    std::array<LauncherProvider*, 4> providers{&*launcher_.applications,
+        launcher_.calculator ? &*launcher_.calculator : nullptr,
+        launcher_.windows ? &*launcher_.windows : nullptr, emoji};
+    if (launcher_.windows && compositor_) launcher_.windowsRevision = compositor_->state().snapshot().number;
     const auto query = launcher_.query;
     launcher_.cancellation = std::stop_source{};
     const auto deadline = core::deadlineAfter(milliseconds(80));
@@ -254,7 +259,7 @@ void Shell::queryLauncher() {
     launcher_.queryTimer = std::move(*timer);
     for (std::size_t i = 0; i < providers.size(); ++i) {
         auto* provider = providers[i];
-        if (!provider || (launcher_.mode == LauncherMode::Emoji && provider != &*launcher_.emoji)) continue;
+        if (!provider || (launcher_.mode == LauncherMode::Emoji && provider != emoji)) continue;
         const auto providerDeadline = std::min(deadline, core::deadlineAfter(milliseconds(20)));
         auto request = provider->query({query, std::string(launcher_.input.query()), launcherProviderLimit,
                 launcherProviderBytes, providerDeadline}, launcher_.cancellation.get_token(),
@@ -318,7 +323,7 @@ void Shell::activateLauncher() {
 }
 
 void Shell::initClipboardCapture() {
-    if (!config_.clipboard.enabled || options_.safeMode) return;
+    if (!config_.clipboard.enabled || options_.noExtensions) return;
     const clipboard::HistoryOptions options{.enabled = true, .images = config_.clipboard.images,
         .persist = config_.clipboard.persist};
     launcher_.history = clipboard::ClipboardHistory(options);

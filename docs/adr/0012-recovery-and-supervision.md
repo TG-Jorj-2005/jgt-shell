@@ -13,7 +13,7 @@ Evidence: `environment-snapshot.txt`, `peer-codex-qml-audit.md`, `DECISIONS.md` 
 
 - Send `READY=1` only after Wayland globals are bound, the bar and wallpaper surfaces have committed their first frame, and the IPC socket listens.
 - A startup failure is an abnormal exit before READY or within 30 s after it. Keep the counter in `$XDG_STATE_HOME/jgt-shell/startup.json` (atomic write). Reset it after 120 s of healthy running.
-- Failures 1–2 restart normally. After two consecutive startup failures, the next start is Safe Mode and is logged as such. If Safe Mode fails too, stop and leave a recovery note.
+- After one startup failure, start with validated last-known-good config and theme where available and built-in defaults for missing backups. After two consecutive startup failures, enter and log Safe Mode. A Safe Mode failure records a recovery note and latches exit status 78 until the user clears it.
 - Recovery works from a terminal or TTY without systemd: `jgtctl doctor`, `jgtctl recovery restore --last-known-good` (the source-00 §13 name), `jgtctl recovery safe-mode --clear`.
 - Use startup and orderly-shutdown state to classify abnormal exits, including cases with no crash-handler marker.
 - Safe Mode loads the built-in default configuration and theme, the Lite profile and a solid-colour wallpaper, with no extensions and no optional providers (tray watcher, notification server, visualizer).
@@ -21,9 +21,9 @@ Evidence: `environment-snapshot.txt`, `peer-codex-qml-audit.md`, `DECISIONS.md` 
 - Ship an optional systemd user unit ordered after and part of `graphical-session.target`.
 - Set `Restart=on-failure`, `RestartSec=2`, `StartLimitBurst=3` and `StartLimitIntervalSec=60`: source-00 §15's initial policy; the first start counts, so start, one restart and the Safe Mode start fit. A fourth start is blocked until `systemctl --user reset-failed`. Phase 8 fault test: a crash more than 30 s after READY followed by two startup failures within 60 s. If systemd's limit then blocks the Safe Mode start, raise the limit (for example 5 in 120 s) with that evidence. JGT's own counter, not systemd, decides on Safe Mode. The QML shell is never replaced automatically.
 - Enable `WatchdogSec=30` where configured. Create its heartbeat only with a valid `WATCHDOG_USEC` for this process and notify from the healthy main loop.
-- On SIGSEGV or SIGABRT, write only an async-signal-safe marker and re-raise. Use systemd-coredump where configured.
+- On SIGSEGV, SIGBUS, SIGILL, SIGFPE or SIGABRT, write an async-signal-safe marker and re-raise. ASan and TSan builds leave fatal-signal handling to the sanitizer. Use systemd-coredump where configured.
 - Attempt one context recreation after GPU loss. If recovery fails or the context fails again, exit with `JGT-GPU-003` in diagnostics.
-- OPEN. Define recovery-state behaviour when `$XDG_STATE_HOME` is unavailable or read-only.
+- When the state directory is unavailable or read-only, run without automatic startup escalation and honor an explicit `--safe-mode`. Supervisor health is Degraded with cause Dependency. Log `JGT-SUP-007` once per process.
 
 ## Alternatives considered
 

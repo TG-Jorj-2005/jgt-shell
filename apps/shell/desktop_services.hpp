@@ -18,6 +18,7 @@ public:
     void update(bool centerVisible, bool audioWidget, bool mediaWidget);
     void dispatch(const desktop::ControlAction&);
     desktop::ControlSnapshots snapshots() const;
+    std::array<core::HealthReport, static_cast<std::size_t>(Topic::Count)> health() const;
     void shutdown() noexcept;
     std::size_t activeConsumers() const noexcept;
 

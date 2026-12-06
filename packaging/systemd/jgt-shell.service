@@ -1,0 +1,15 @@
+[Unit]
+Description=JGT Shell
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitBurst=3
+StartLimitIntervalSec=60
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=jgt-shell
+Restart=on-failure
+RestartSec=2
+RestartPreventExitStatus=78
+WatchdogSec=30

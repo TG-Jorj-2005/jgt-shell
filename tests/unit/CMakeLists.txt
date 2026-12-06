@@ -13,6 +13,7 @@ add_executable(jgt_unit_tests
     core/subscription_hub.cpp
     core/token_bucket.cpp
     diagnostics/logger.cpp
+    recovery/recovery.cpp
     extensions/widgets.cpp
     launcher/applications.cpp
     launcher/calculator.cpp
@@ -42,7 +43,7 @@ add_executable(jgt_unit_tests
     shell/egl_vendor.cpp
 )
 target_link_libraries(jgt_unit_tests PRIVATE
-    jgt_core jgt_diagnostics jgt_platform_os jgt_config jgt_theme jgt_ipc jgt_platform_wayland
+    jgt_core jgt_diagnostics jgt_recovery jgt_platform_os jgt_config jgt_theme jgt_ipc jgt_platform_wayland
     jgt_render_gles jgt_engine jgt_desktop jgt_extensions jgt_services
     jgt_services_clipboard jgt_services_launcher
     Catch2::Catch2WithMain Fontconfig::Fontconfig
@@ -125,3 +126,10 @@ target_sources(jgt_unit_tests PRIVATE services/media.cpp)
 target_sources(jgt_unit_tests PRIVATE services/network_bluetooth.cpp)
 
 target_sources(jgt_unit_tests PRIVATE desktop/t6c.cpp desktop/launcher.cpp desktop/style.cpp desktop/list_panel.cpp)
+
+if(NOT JGT_FAULT_INJECTION)
+    add_test(NAME shell_no_fault_hook
+        COMMAND "${CMAKE_COMMAND}" "-DSHELL=$<TARGET_FILE:jgt-shell>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/recovery/no_fault_hook.cmake")
+    set_tests_properties(shell_no_fault_hook PROPERTIES LABELS unit TIMEOUT 20)
+endif()

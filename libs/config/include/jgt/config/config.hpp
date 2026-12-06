@@ -169,6 +169,7 @@ public:
     // Inspect is read-only. Load also preserves invalid originals.
     Result<LoadedConfig> inspect() const;
     Result<LoadedConfig> load() const;
+    LoadedConfig loadLastKnownGood() const;
     // Read the active document and its revision from the same bytes. Missing means defaults.
     Result<ConfigDocument> document() const;
     // A deadline bounds acquisition of both the store and rotating backup locks.

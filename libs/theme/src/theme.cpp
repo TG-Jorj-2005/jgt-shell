@@ -704,18 +704,22 @@ bool Diff::changed(TokenGroup group) const noexcept {
     return false;
 }
 
-ThemeEngine::ThemeEngine(std::filesystem::path userDirectory, std::filesystem::path stateDirectory)
+ThemeEngine::ThemeEngine(std::filesystem::path userDirectory, std::filesystem::path stateDirectory, StartupPolicy policy)
     : directory_(std::move(userDirectory)), stateDirectory_(std::move(stateDirectory)) {
     std::optional<Theme> selection;
     if (!stateDirectory_.empty()) {
-        stateBase_ = os::readFileBounded(stateDirectory_ / activeFile, maxStateBytes);
-        auto active = decodeState(stateBase_);
-        if (active) {
-            startup_.source = StartupSource::Active;
-            stateIsValid_ = true;
-            selection = std::move(*active);
-        } else {
-            startup_.activeError = active.error();
+        if (policy == StartupPolicy::ActiveThenBackup) {
+            stateBase_ = os::readFileBounded(stateDirectory_ / activeFile, maxStateBytes);
+            auto active = decodeState(stateBase_);
+            if (active) {
+                startup_.source = StartupSource::Active;
+                stateIsValid_ = true;
+                selection = std::move(*active);
+            } else {
+                startup_.activeError = active.error();
+            }
+        }
+        if (!selection) {
             auto recovery = decodeState(os::readFileBounded(stateDirectory_ / recoveryFile, maxStateBytes));
             if (recovery) {
                 startup_.source = StartupSource::LastKnownGood;
@@ -724,6 +728,7 @@ ThemeEngine::ThemeEngine(std::filesystem::path userDirectory, std::filesystem::p
                 startup_.lastKnownGoodError = recovery.error();
             }
         }
+        if (policy == StartupPolicy::ReadOnlyBackup) stateDirectory_.clear();
     }
     snapshot_ = std::make_shared<const ThemeSnapshot>(
         ThemeSnapshot{1, selection ? std::move(*selection) : resolve(defaultId)});

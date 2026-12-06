@@ -35,7 +35,8 @@
       "name": "mode-debug",
       "hidden": true,
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "JGT_FAULT_INJECTION": "ON"
       }
     },
     {
@@ -66,7 +67,8 @@
       "name": "mode-release",
       "hidden": true,
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
+        "CMAKE_BUILD_TYPE": "Release",
+        "JGT_FAULT_INJECTION": "OFF"
       }
     },
     {
@@ -129,6 +131,7 @@
       "hidden": true,
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
+        "JGT_FAULT_INJECTION": "ON",
         "JGT_SANITIZERS": "address,undefined"
       }
     },
@@ -178,6 +181,7 @@
       "hidden": true,
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
+        "JGT_FAULT_INJECTION": "ON",
         "JGT_SANITIZERS": "thread"
       }
     },

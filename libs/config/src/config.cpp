@@ -556,6 +556,18 @@ fs::path ConfigStore::activePath() const {
 Result<LoadedConfig> ConfigStore::inspect() const { return read(false); }
 Result<LoadedConfig> ConfigStore::load() const { return read(true); }
 
+LoadedConfig ConfigStore::loadLastKnownGood() const {
+    if (paths_.path(os::XdgDir::State).empty()) return {};
+    if (const auto fallback = readLastKnownGood(paths_.path(os::XdgDir::State)); fallback) {
+        auto validated = validate(*fallback);
+        if (validated.valid()) {
+            validated.source = Source::LastKnownGood;
+            return validated;
+        }
+    }
+    return {};
+}
+
 Result<ConfigDocument> ConfigStore::document() const {
     if (paths_.path(os::XdgDir::Config).empty()) {
         return fail(ErrorCode::CONFIG_002, "Config directory is unavailable");
@@ -603,16 +615,9 @@ Result<LoadedConfig> ConfigStore::read(bool preserve) const {
             result.issues.push_back({"", ErrorCode::CONFIG_002});
         }
     }
-    result.snapshot = {};
-    if (!paths_.path(os::XdgDir::State).empty()) {
-        if (const auto fallback = readLastKnownGood(paths_.path(os::XdgDir::State)); fallback) {
-            auto validated = validate(*fallback);
-            if (validated.valid()) {
-                result.snapshot = std::move(validated.snapshot);
-                result.source = Source::LastKnownGood;
-            }
-        }
-    }
+    auto fallback = loadLastKnownGood();
+    result.snapshot = std::move(fallback.snapshot);
+    result.source = fallback.source;
     return result;
 }
 

@@ -58,6 +58,8 @@ struct Diff {
     bool changed(TokenGroup group) const noexcept;
 };
 
+enum class StartupPolicy { ActiveThenBackup, ReadOnlyBackup };
+
 enum class StartupSource { Active, LastKnownGood, BuiltinDefault };
 
 struct StartupDiagnostic {
@@ -95,7 +97,8 @@ public:
     // Both directories are injected. A nonempty state directory must already exist for writes.
     // Dispatch, preview and publication belong to the owning thread.
     explicit ThemeEngine(std::filesystem::path userDirectory = {},
-                         std::filesystem::path stateDirectory = {});
+                         std::filesystem::path stateDirectory = {},
+                         StartupPolicy policy = StartupPolicy::ActiveThenBackup);
     Theme resolve(std::string_view name) const;
     // Built-ins and valid user themes in ID order, capped at 256 entries.
     std::vector<ThemeInfo> catalogue() const;

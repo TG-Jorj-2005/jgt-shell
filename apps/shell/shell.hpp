@@ -12,6 +12,8 @@ struct Options {
     std::optional<std::filesystem::path> config;
     std::optional<std::uint64_t> frameLimit;
     bool safeMode = false;
+    bool noExtensions = false;
+    bool noEffects = false;
     bool stats = false;
 };
 

@@ -12,7 +12,7 @@
 namespace {
 
 void usage(std::ostream& out) {
-    out << "Usage: jgt-shell [--config PATH] [--safe-mode] [--exit-after-frames N]"
+    out << "Usage: jgt-shell [--config PATH] [--safe-mode] [--no-extensions] [--no-effects] [--exit-after-frames N]"
            " [--stats-on-exit] [--help] [--version]\n";
 }
 
@@ -36,6 +36,10 @@ int main(int argc, char** argv) try {
             options.config = argv[++i];
         } else if (arg == "--safe-mode") {
             options.safeMode = true;
+        } else if (arg == "--no-extensions") {
+            options.noExtensions = true;
+        } else if (arg == "--no-effects") {
+            options.noEffects = true;
         } else if (arg == "--stats-on-exit") {
             options.stats = true;
         } else if (arg == "--exit-after-frames" && i + 1 < argc) {
@@ -56,7 +60,7 @@ int main(int argc, char** argv) try {
     int status = 0;
     if (const auto result = jgt::shell::run(options); !result) {
         std::cerr << jgt::errorInfo(result.error().code)->id << ' ' << result.error().message << '\n';
-        status = 1;
+        status = result.error().code == jgt::ErrorCode::SUP_004 ? 78 : 1;
     }
     if (jgt::os::WorkerPool::detachedThreads() != 0) {
         // A detached native call may still be running: skip static destructors it could race.

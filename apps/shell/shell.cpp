@@ -1,4 +1,5 @@
 #include "shell.hpp"
+#include "supervision.hpp"
 #include "app_launcher.hpp"
 #include "desktop_services.hpp"
 #include "egl_vendor.hpp"
@@ -36,7 +37,6 @@
 #endif
 
 #include <linux/input-event-codes.h>
-#include <systemd/sd-daemon.h>
 
 #include <jgt/config/config.hpp>
 #include <jgt/core/token_bucket.hpp>
@@ -498,8 +498,9 @@ class Shell {
 public:
     Shell(const Options& options, const os::XdgPaths& paths, config::ConfigSnapshot config,
           config::Revision revision, theme::ThemeEngine& themes, diagnostics::Logger& logger, os::EventLoop& loop,
-          std::unique_ptr<wayland::Display> display)
-        : options_(options), paths_(paths), config_(std::move(config)), configRevision_(revision), themes_(themes),
+          std::unique_ptr<wayland::Display> display, Supervision& supervision,
+          core::HealthReport configHealth, core::HealthReport themeHealth)
+        : options_(options), supervision_(supervision), configHealth_(configHealth), themeHealth_(themeHealth), paths_(paths), config_(std::move(config)), configRevision_(revision), themes_(themes),
           liveAccessibility_(config_.accessibility), style_(themes.snapshot(), accessibility(liveAccessibility_)),
           logger_(logger), loop_(loop), display_(std::move(display)),
           desktopServices_(loop_, [this] { schedule(); }, [this](ErrorCode code) { log(ModuleId::Desktop, code); }),
@@ -557,6 +558,8 @@ private:
     ipc::Json status() const;
     ipc::Json graphicsStack() const;
     ipc::Json graphicsHealth() const;
+    ipc::Json serviceHealth(const platform::CompositorStatus*) const;
+    void flushRecoveryHistory();
     ipc::Json vendorSelection() const;
     ipc::Json lastSwapDamage(const View&) const;
     ipc::Json memoryAttribution() const;
@@ -649,6 +652,8 @@ private:
     core::ResourcePolicy surfacePolicy_;
 
     const Options& options_;
+    Supervision& supervision_;
+    core::HealthReport configHealth_, themeHealth_;
     const os::XdgPaths& paths_;
     const config::ConfigSnapshot config_;
     config::Revision configRevision_;
@@ -695,7 +700,7 @@ private:
     // read before it belongs to the previous session on the same surface (the compositor sends
     // that leave after we drop to None, possibly after a new bar.focus) and must not end this one.
     bool barKeyboardEntered_ = false;
-    os::RequestHandle configPromotion_;
+    os::RequestHandle configPromotion_, historyWrite_;
     std::optional<Error> failure_;
     diagnostics::HealthReport graphics_;
     std::optional<EglVendorSelection> vendorSelection_;
@@ -1020,6 +1025,9 @@ ipc::Json Shell::status() const {
         {"ready", ready_}, {"outputs", outputs_.size()}, {"output_details", std::move(details)},
         {"startup", stats_.startupJson()}, {"bar_focus_cooldown_ms", cooldown.count()},
         {"compositor_available", static_cast<bool>(snapshot_)}, {"safe_mode", options_.safeMode},
+        {"mode", recovery::modeName(supervision_.mode())},
+        {"no_extensions", options_.noExtensions}, {"no_effects", options_.noEffects},
+        {"health", serviceHealth(niriStatus.get())},
         {"theme", {{"id", themes_.active().id}, {"revision", themes_.snapshot()->revision},
                    {"switches", themeSwitches_}, {"text_scale", style_.accessibility().textScale},
                    {"high_contrast", style_.accessibility().highContrast},
@@ -1069,6 +1077,19 @@ ipc::Json Shell::graphicsStack() const {
             {"gl_version", redacted(info.glVersion)}, {"software", info.software}};
 }
 
+ipc::Json healthJson(HealthState state, core::HealthCause cause, std::optional<ErrorCode> reason,
+                     std::uint32_t attempt, std::string_view recoveryResult) {
+    using ipc::Json;
+    return {{"state", healthName(state)}, {"cause", diagnostics::healthCauseName(cause)},
+        {"code", reason ? Json(errorInfo(*reason)->id) : Json(nullptr)},
+        {"recovery", {{"attempt", attempt}, {"result", recoveryResult}}}};
+}
+
+ipc::Json healthJson(const core::HealthReport& report) {
+    return healthJson(diagnostics::toHealthState(report.state), report.cause, report.reason,
+                      report.recoveryAttempt, recovery::recoveryName(report.recovery));
+}
+
 ipc::Json Shell::graphicsHealth() const {
     const auto recovery = [this] {
         switch (graphics_.recoveryResult) {
@@ -1079,11 +1100,68 @@ ipc::Json Shell::graphicsHealth() const {
         }
         return "not-attempted";
     };
-    using ipc::Json;
-    return {{"state", healthName(graphics_.state)},
-        {"cause", diagnostics::healthCauseName(graphics_.cause)},
-        {"code", graphics_.reason ? Json(errorInfo(*graphics_.reason)->id) : Json(nullptr)},
-        {"recovery", {{"attempt", graphics_.recoveryAttempt}, {"result", recovery()}}}};
+    return healthJson(graphics_.state, graphics_.cause, graphics_.reason, graphics_.recoveryAttempt, recovery());
+}
+
+ipc::Json Shell::serviceHealth(const platform::CompositorStatus* compositor) const {
+    using enum core::LifecycleState;
+    const auto [power, audio, network, bluetooth, media] = desktopServices_.health();
+    auto profiles = power;
+    if (const auto snapshot = desktopServices_.snapshots().power;
+        snapshot && power.state == Ready && snapshot->profilesAvailability != core::Availability::Available) {
+        profiles.state = Unavailable;
+        profiles.cause = core::HealthCause::OptionalUnavailable;
+    }
+    const auto optional = core::HealthCause::OptionalUnavailable;
+    const core::HealthReport disabled{.state = Disabled, .reason = {}, .cause = optional};
+    auto notifications = disabled;
+    if (notifications_.service) {
+        if (const auto report = notifications_.service->health().snapshot().value) notifications = *report;
+    }
+    auto niri = disabled;
+    if (compositor) {
+        switch (compositor->link) {
+        case CompositorLink::Connecting: niri.state = Starting; break;
+        case CompositorLink::Ready: niri.state = Ready; break;
+        case CompositorLink::Degraded: niri.state = Degraded; break;
+        case CompositorLink::Recovering: niri.state = Recovering; break;
+        case CompositorLink::Unavailable: niri.state = Unavailable; break;
+        case CompositorLink::Disabled: niri.state = Disabled; break;
+        }
+        niri.reason = compositor->lastError;
+        niri.cause = niri.reason ? core::HealthCause::Dependency :
+            niri.state == Disabled ? optional : core::HealthCause::None;
+        niri.recoveryAttempt = compositor->consecutiveFailures;
+        if (compositor->retriesSuspended) niri.recovery = core::RecoveryOutcome::Deferred;
+    }
+    const auto caps = display_->capabilities().snapshot().value;
+    const core::HealthReport wayland{.state = caps && caps->compositor && caps->layerShell && caps->shm ?
+        Ready : Starting, .reason = {}};
+    return {{"power", healthJson(power)}, {"profiles", healthJson(profiles)}, {"network", healthJson(network)},
+        {"bluetooth", healthJson(bluetooth)}, {"media", healthJson(media)}, {"notifications", healthJson(notifications)},
+        {"tray", healthJson(disabled)}, {"audio", healthJson(audio)}, {"niri", healthJson(niri)},
+        {"wayland", healthJson(wayland)}, {"graphics", graphicsHealth()}, {"config", healthJson(configHealth_)},
+        {"theme", healthJson(themeHealth_)}, {"supervisor", healthJson(supervision_.health())}};
+}
+
+void Shell::flushRecoveryHistory() {
+    const auto history = supervision_.history();
+    if (!history || historyWrite_ || !history->pending()) return;
+    if (auto workers = ensureWorkers(); !workers) {
+        supervision_.reportHistoryFailure();
+        return;
+    }
+    auto job = workers_->submit<void>({{0, 14}, 1}, core::deadlineAfter(seconds(5)),
+        os::JobPriority::Background, 0, [history](os::CancellationToken token) -> Result<void> {
+            if (token.stopRequested()) return fail(ErrorCode::SUP_007, "Recovery history write cancelled");
+            return history->flush();
+        }, [this](Result<void> saved) {
+            historyWrite_ = {};
+            if (!saved) supervision_.reportHistoryFailure();
+            else flushRecoveryHistory();
+        });
+    if (job) historyWrite_ = std::move(*job);
+    else supervision_.reportHistoryFailure();
 }
 
 ipc::Json Shell::memoryAttribution() const {
@@ -1137,6 +1215,8 @@ ipc::Json Shell::memoryAttribution() const {
 }
 
 Result<void> Shell::run() {
+    supervision_.onHistory([this] { flushRecoveryHistory(); });
+    flushRecoveryHistory();
     const auto graphics = lite_ ? core::GraphicsProfile::Lite
         : config_.profile == config::Profile::Ultra ? core::GraphicsProfile::Ultra
         : config_.profile == config::Profile::Balanced ? core::GraphicsProfile::Balanced : core::GraphicsProfile::Auto;
@@ -1206,6 +1286,8 @@ Result<void> Shell::run() {
 }
 
 void Shell::shutdown() {
+    supervision_.onHistory({});
+    historyWrite_.cancel();
     ipc_.reset();
     cancelLauncherQuery();
     launcher_.selection.cancel();
@@ -2493,11 +2575,7 @@ void Shell::ready() {
             }
         }
     }
-    if (std::getenv("NOTIFY_SOCKET")) {
-        if (sd_notify(0, "READY=1") < 0) {
-            log(ModuleId::Core, ErrorCode::CORE_003);
-        }
-    }
+    supervision_.ready();
 }
 
 bool Shell::configHealthy() const {
@@ -2640,6 +2718,7 @@ void Shell::pump() {
     stats_.updateStartup();
     scheduleMemoryTrim();
     scheduleConfigPromotion();
+    supervision_.healthy(configHealthy());
     if (options_.frameLimit && stats_.framesRendered >= *options_.frameLimit && !frameExit_) {
         auto timer = loop_.after(milliseconds(1), [this] { loop_.stop(); });
         if (!timer) {
@@ -2658,71 +2737,108 @@ void Shell::pump() {
 
 } // namespace
 
-Result<void> run(const Options& options) {
+Result<void> run(const Options& requested) {
     const auto paths = os::XdgPaths::fromEnvironment();
-    if (!paths) {
-        return std::unexpected(paths.error());
-    }
-    // Structured journald records replace stderr only when stderr already is the journal.
+    if (!paths) return std::unexpected(paths.error());
+
     const bool journal = diagnostics::stderrIsJournal();
-    // Safe Mode keeps its diagnostics: the log fallback is not theme or config state.
     diagnostics::Logger logger({.stderrSink = !journal, .journalSink = journal, .stateFileFallback = true});
-    config::ConfigSnapshot config;
-    config::Revision revision;
-    std::filesystem::path themeState;
-    if (!options.safeMode) {
-        auto loaded = options.config ? config::validateFile(*options.config) : config::ConfigStore(*paths).load();
-        if (!loaded) {
-            return std::unexpected(loaded.error());
+    Supervision supervision(*paths, logger, requested.safeMode);
+    if (supervision.mode() == recovery::Mode::Refused) return supervision.finish({});
+
+    auto options = requested;
+    options.safeMode = supervision.mode() == recovery::Mode::Safe;
+    options.noExtensions |= options.safeMode;
+    options.noEffects |= options.safeMode;
+    const bool recovering = supervision.mode() == recovery::Mode::Recovery;
+
+    const auto start = [&]() -> Result<void> {
+#ifdef JGT_FAULT_INJECTION
+        if (supervision.abortStartup()) {
+            if (options.safeMode) return fail(ErrorCode::SUP_004, "Injected Safe Mode startup failure");
+            std::abort();
         }
-        if (options.config && !loaded->valid()) {
-            return fail(ErrorCode::CONFIG_001, "Explicit shell config failed validation");
-        }
-        config = std::move(loaded->snapshot);
-        if (!options.config && loaded->source == config::Source::Active) {
-            revision = loaded->revision;
-        }
-        constexpr std::array levels{diagnostics::Level::Trace, diagnostics::Level::Debug,
-            diagnostics::Level::Info, diagnostics::Level::Warn, diagnostics::Level::Error};
-        for (const auto& [name, level] : config.diagnostics.verbosity) {
-            if (const auto module = diagnostics::moduleId(name)) {
-                logger.setVerbosity(*module, levels[static_cast<std::size_t>(level)]);
+#endif
+        config::ConfigSnapshot config;
+        config::Revision revision;
+        bool configBackup = false;
+        core::HealthReport configHealth{.state = core::LifecycleState::Ready, .reason = {}};
+        core::HealthReport themeHealth = configHealth;
+        std::filesystem::path themeState;
+        if (!options.safeMode) {
+            const config::ConfigStore store(*paths);
+            auto loaded = recovering ? Result<config::LoadedConfig>(store.loadLastKnownGood()) :
+                options.config ? config::validateFile(*options.config) : store.load();
+            if (!loaded) return std::unexpected(loaded.error());
+            if (!recovering && options.config && !loaded->valid()) {
+                return fail(ErrorCode::CONFIG_001, "Explicit shell config failed validation");
+            }
+            config = std::move(loaded->snapshot);
+            configBackup = loaded->source == config::Source::LastKnownGood;
+            if (!recovering && !options.config && loaded->source == config::Source::Active) {
+                revision = loaded->revision;
+            }
+            constexpr std::array levels{diagnostics::Level::Trace, diagnostics::Level::Debug,
+                diagnostics::Level::Info, diagnostics::Level::Warn, diagnostics::Level::Error};
+            for (const auto& [name, level] : config.diagnostics.verbosity) {
+                if (const auto module = diagnostics::moduleId(name)) {
+                    logger.setVerbosity(*module, levels[static_cast<std::size_t>(level)]);
+                }
+            }
+            for (const auto& issue : loaded->issues) {
+                logger.write({.level = issue.warning ? diagnostics::Level::Warn : diagnostics::Level::Error,
+                              .module = ModuleId::Config, .code = issue.code,
+                              .operation = diagnostics::Operation::Read, .fields = {}});
+                if (!issue.warning && !configHealth.reason) {
+                    configHealth.state = core::LifecycleState::Degraded;
+                    configHealth.reason = issue.code;
+                    configHealth.cause = core::HealthCause::Failure;
+                }
+            }
+            // Recovery selects an existing theme backup without creating or changing theme state.
+            if (recovering) {
+                themeState = paths->path(os::XdgDir::State) / "theme";
+            } else if (paths->ensureDir(os::XdgDir::State)) {
+                const auto directory = paths->path(os::XdgDir::State) / "theme";
+                if (::mkdir(directory.c_str(), 0700) == 0 || errno == EEXIST) themeState = directory;
+            }
+            if (themeState.empty()) {
+                logger.write({.level = diagnostics::Level::Warn, .module = ModuleId::Theme, .code = ErrorCode::THEME_001,
+                              .operation = diagnostics::Operation::Write, .fields = {}});
+                themeHealth = {.state = core::LifecycleState::Degraded, .reason = ErrorCode::THEME_001,
+                               .cause = core::HealthCause::Dependency};
             }
         }
-        for (const auto& issue : loaded->issues) {
-            logger.write({.level = issue.warning ? diagnostics::Level::Warn : diagnostics::Level::Error,
-                          .module = ModuleId::Config, .code = issue.code,
+        if (options.safeMode) config.profile = config::Profile::Lite;
+        if (options.noEffects) config.accessibility.reducedMotion = true;
+        auto themes = options.safeMode ? theme::ThemeEngine{} : theme::ThemeEngine(userThemeDirectory(*paths),
+            themeState, recovering ? theme::StartupPolicy::ReadOnlyBackup : theme::StartupPolicy::ActiveThenBackup);
+        if (recovering) {
+            const bool themeBackup = themes.startupDiagnostic().source == theme::StartupSource::LastKnownGood;
+            supervision.recoverySelected(configBackup, themeBackup);
+        } else if (auto themed = themes.switchTheme(config.theme); !themed) {
+            revision.reset();
+            themeHealth = {.state = core::LifecycleState::Degraded, .reason = themed.error().code,
+                           .cause = core::HealthCause::Failure};
+            logger.write({.level = diagnostics::Level::Info, .module = ModuleId::Theme, .code = themed.error().code,
                           .operation = diagnostics::Operation::Read, .fields = {}});
         }
-        // The engine runs without persistence if its private selection directory is unavailable.
-        if (paths->ensureDir(os::XdgDir::State)) {
-            const auto directory = paths->path(os::XdgDir::State) / "theme";
-            // The engine opens it without following links and refuses group- or world-writable modes.
-            if (::mkdir(directory.c_str(), 0700) == 0 || errno == EEXIST) {
-                themeState = directory;
-            }
-        }
-        if (themeState.empty()) {
-            logger.write({.level = diagnostics::Level::Warn, .module = ModuleId::Theme, .code = ErrorCode::THEME_001,
-                          .operation = diagnostics::Operation::Write, .fields = {}});
-        }
+        auto loop = os::EventLoop::create();
+        if (!loop) return std::unexpected(loop.error());
+        supervision.attach(**loop);
+        auto display = wayland::Display::connect(**loop, logger, *paths);
+        if (!display) return std::unexpected(display.error());
+        Shell shell(options, *paths, std::move(config), revision, themes, logger, **loop, std::move(*display),
+                    supervision, configHealth, themeHealth);
+        auto result = shell.run();
+        supervision.stopping();
+        return result;
+    };
+    try {
+        return supervision.finish(start());
+    } catch (const std::exception&) {
+        return supervision.finish(fail(ErrorCode::CORE_001, "Shell initialization failed"));
     }
-    auto themes = options.safeMode ? theme::ThemeEngine{} : theme::ThemeEngine(userThemeDirectory(*paths), themeState);
-    if (auto themed = themes.switchTheme(config.theme); !themed) {
-        revision.reset();
-        logger.write({.level = diagnostics::Level::Info, .module = ModuleId::Theme, .code = themed.error().code,
-                      .operation = diagnostics::Operation::Read, .fields = {}});
-    }
-    auto loop = os::EventLoop::create();
-    if (!loop) {
-        return std::unexpected(loop.error());
-    }
-    auto display = wayland::Display::connect(**loop, logger, *paths);
-    if (!display) {
-        return std::unexpected(display.error());
-    }
-    Shell shell(options, *paths, std::move(config), revision, themes, logger, **loop, std::move(*display));
-    return shell.run();
 }
 
 } // namespace jgt::shell
