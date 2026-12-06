@@ -18,17 +18,65 @@ using nlohmann::json;
 constexpr std::size_t maxFileBytes = maxHistoryFileBytes;
 constexpr std::string_view pngSignature = "\x89PNG\r\n\x1a\n";
 
-std::string encode(std::string_view bytes) {
-    constexpr char hex[] = "0123456789abcdef";
-    std::string result;
-    result.reserve(bytes.size() * 2);
-    for (const char ch : bytes) {
-        const auto value = static_cast<unsigned char>(ch);
-        result += hex[value >> 4];
-        result += hex[value & 15];
+// Write the history document directly into one exactly sized string: no JSON tree, and no
+// buffer growth, so a save holds the snapshot and twice its payload bytes (hex) at most.
+std::string serialize(const std::list<HistoryEntry>& entries) {
+    constexpr std::string_view head = R"({"schemaVersion":1,"entries":[)";
+    constexpr std::string_view tail = "]}";
+    constexpr std::string_view text = R"({"kind":"text","pinned":)";
+    constexpr std::string_view png = R"({"kind":"png","pinned":)";
+    constexpr std::string_view bytesKey = R"(,"bytes":")";
+    std::size_t size = head.size() + tail.size();
+    for (const auto& entry : entries) {
+        size += (entry.kind == HistoryKind::Text ? text.size() : png.size()) + 5 + bytesKey.size() +
+            2 * entry.bytes.size() + 2 + 1;
     }
+    std::string result;
+    result.reserve(size);
+    constexpr char hex[] = "0123456789abcdef";
+    result += head;
+    bool first = true;
+    for (const auto& entry : entries) {
+        if (!std::exchange(first, false)) result += ',';
+        result += entry.kind == HistoryKind::Text ? text : png;
+        result += entry.pinned ? "true" : "false";
+        result += bytesKey;
+        for (const char ch : entry.bytes) {
+            const auto value = static_cast<unsigned char>(ch);
+            result += hex[value >> 4];
+            result += hex[value & 15];
+        }
+        result += "\"}";
+    }
+    result += tail;
     return result;
 }
+
+} // namespace
+
+// The JSON lexer keeps two growing buffers for the current string token. Refuse a document
+// with a string longer than any valid entry before parsing, so parser scratch stays bounded.
+bool detail::stringsWithin(std::string_view text, std::size_t limit) noexcept {
+    bool inString = false;
+    bool escaped = false;
+    std::size_t length = 0;
+    for (const char ch : text) {
+        if (!inString) {
+            if (ch == '"') {
+                inString = true;
+                length = 0;
+            }
+            continue;
+        }
+        if (++length > limit) return false;
+        if (escaped) escaped = false;
+        else if (ch == '\\') escaped = true;
+        else if (ch == '"') inString = false;
+    }
+    return true;
+}
+
+namespace {
 
 int digit(char ch) noexcept {
     if (ch >= '0' && ch <= '9') {
@@ -142,6 +190,9 @@ Result<void> ClipboardHistory::load(const std::filesystem::path& stateDirectory,
         return storageError("Invalid clipboard history was preserved");
     };
 
+    if (!detail::stringsWithin(*raw, maxHistoryTokenBytes)) {
+        return invalidFile();
+    }
     auto document = core::detail::BoundedJson::parse(*raw, 4, 3 + 4 * maxHistoryEntries);
     if (!document || !document->is_object() || document->size() != 2 ||
         !document->contains("schemaVersion") || !(*document)["schemaVersion"].is_number_integer() ||
@@ -193,12 +244,7 @@ Result<void> ClipboardHistory::saveSnapshot(const ClipboardHistory& snapshot) tr
     if (loadedFile_.empty()) {
         return storageError("Load clipboard history before saving");
     }
-    json entries = json::array();
-    for (const auto& entry : snapshot.entries_) {
-        entries.push_back({{"kind", entry.kind == HistoryKind::Text ? "text" : "png"},
-                           {"pinned", entry.pinned}, {"bytes", encode(entry.bytes)}});
-    }
-    const auto raw = json{{"schemaVersion", 1}, {"entries", std::move(entries)}}.dump();
+    const auto raw = serialize(snapshot.entries_);
     auto digest = os::hashContent(raw);
     if (!digest) {
         return std::unexpected(digest.error());

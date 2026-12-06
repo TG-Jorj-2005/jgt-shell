@@ -429,6 +429,7 @@ struct LauncherState {
     std::shared_ptr<clipboard::ClipboardHistory> storage;
     core::Subscription selection, hintRead, payloadRead;
     os::RequestHandle load, save;
+    core::TimerHandle saveNext;
     std::uint64_t loadGeneration = 0, saveGeneration = 0;
     bool saving = false;
     bool saveDirty = false;
@@ -1212,6 +1213,7 @@ void Shell::shutdown() {
     launcher_.scan.cancel();
     launcher_.load.cancel();
     launcher_.save.cancel();
+    launcher_.saveNext.cancel();
     launcher_.windows.reset();
     for (auto& watch : themeWatches_) watch.cancel();
     cancelStudioPreview();

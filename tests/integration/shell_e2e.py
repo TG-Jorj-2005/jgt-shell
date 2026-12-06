@@ -1116,6 +1116,7 @@ def launcher_pickers(args, env, pointer, keyboard, record, recorder, log, expect
 
 CLIPBOARD_SEEDED = "seeded clipboard entry"
 CLIPBOARD_FRESH = "fresh clipboard entry"
+CLIPBOARD_SECOND = "second clipboard entry"
 
 
 def clipboard_state():
@@ -1129,17 +1130,20 @@ def clipboard_history(env, log, expect, timeout):
            "persisted clipboard history restored")
     subprocess.run(["wl-copy", "--", CLIPBOARD_FRESH], env=env, check=True, timeout=timeout)
     expect(lambda item: item["launcher"]["clipboard_entries"] == 2, "a new copy recorded")
+    # A second copy while the first save may still run is saved by the deferred follow-up save.
+    subprocess.run(["wl-copy", "--", CLIPBOARD_SECOND], env=env, check=True, timeout=timeout)
+    expect(lambda item: item["launcher"]["clipboard_entries"] == 3, "a second copy recorded")
 
     def saved(_):
         entries = json.loads(state.read_text())["entries"]
-        return len(entries) == 2 and entries
+        return len(entries) == 3 and entries
 
-    entries = wait_for(saved, "history saved with the new entry", timeout)
+    entries = wait_for(saved, "history saved with both new entries", timeout)
     texts = sorted(bytes.fromhex(entry["bytes"]).decode() for entry in entries)
-    assert texts == sorted((CLIPBOARD_FRESH, CLIPBOARD_SEEDED)), texts
+    assert texts == sorted((CLIPBOARD_FRESH, CLIPBOARD_SECOND, CLIPBOARD_SEEDED)), texts
     assert stat.S_IMODE(state.stat().st_mode) == 0o600
     status = shell_status(Path(env["XDG_RUNTIME_DIR"]), timeout)
-    for private in (CLIPBOARD_FRESH, CLIPBOARD_SEEDED):
+    for private in (CLIPBOARD_FRESH, CLIPBOARD_SECOND, CLIPBOARD_SEEDED):
         assert private not in json.dumps(status) and private not in log.read_text(), private
 
 

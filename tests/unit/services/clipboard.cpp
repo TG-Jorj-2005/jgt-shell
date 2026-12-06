@@ -191,3 +191,49 @@ TEST_CASE("Clipboard restore reads only the probed size through the probed descr
         CHECK(probed.error().systemError == EFBIG);
     }
 }
+
+TEST_CASE("Clipboard history saves a sized document that round-trips every entry", "[unit][clipboard]") {
+    jgt::test::TempDirectory temp;
+    const HistoryOptions options{.enabled = true, .images = true, .persist = true};
+    ClipboardHistory first(options);
+    REQUIRE(first.load(temp.path));
+    const std::string quoted("say \"hi\" \\ \0 end", 17);
+    const std::string png = std::string("\x89PNG\r\n\x1a\n", 8) + std::string(64, '\xff');
+    REQUIRE(first.record(selection(), 1, std::nullopt, "plain").value());
+    REQUIRE(first.record(selection(), 1, std::nullopt, quoted).value());
+    REQUIRE(first.record(selection({"image/png"}), 1, std::nullopt, png).value());
+    REQUIRE(first.pin(first.entries().back().id, true));
+    REQUIRE(first.save());
+
+    const auto saved = jgt::os::readFileBounded(temp.path / "clipboard.json", 8192).value();
+    CHECK(saved.starts_with(R"({"schemaVersion":1,"entries":[{"kind":"png","pinned":false,"bytes":"89504e47)"));
+    CHECK(saved.ends_with("\"}]}"));
+    ClipboardHistory restored(options);
+    REQUIRE(restored.load(temp.path));
+    REQUIRE(restored.entries().size() == first.entries().size());
+    for (auto a = first.entries().begin(), b = restored.entries().begin(); a != first.entries().end(); ++a, ++b) {
+        CHECK(a->kind == b->kind);
+        CHECK(a->bytes == b->bytes);
+        CHECK(a->pinned == b->pinned);
+    }
+}
+
+TEST_CASE("Clipboard history bounds JSON strings before parsing", "[unit][clipboard]") {
+    using jgt::clipboard::detail::stringsWithin;
+    CHECK(stringsWithin(R"({"k":"abc"})", 4));
+    CHECK_FALSE(stringsWithin(R"({"k":"abcd"})", 4));
+    CHECK(stringsWithin(R"({"k":"a\"b"})", 5));       // a \ " b and the closing quote
+    CHECK_FALSE(stringsWithin(R"({"k":"a\"bc"})", 5));
+    CHECK_FALSE(stringsWithin(R"({"k":"unterminated)", 4));
+    CHECK(stringsWithin("12345 true null", 1));
+
+    jgt::test::TempDirectory temp;
+    const auto path = temp.path / "clipboard.json";
+    const auto document = R"({"schemaVersion":1,"entries":[{"kind":"png","pinned":false,"bytes":")" +
+        std::string(maxHistoryTokenBytes + 1, '0') + R"("}]})";
+    REQUIRE(jgt::os::atomicWrite(path, document));
+    ClipboardHistory history({.enabled = true, .images = true, .persist = true});
+    REQUIRE_FALSE(history.load(temp.path));
+    CHECK(history.entries().empty());
+    CHECK(std::filesystem::file_size(path) == document.size());
+}

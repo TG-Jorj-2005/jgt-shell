@@ -20,6 +20,8 @@ inline constexpr std::size_t maxHistoryImage = 4 * 1024 * 1024;
 inline constexpr std::size_t maxHistoryBytes = 64 * 1024 * 1024;
 // Hex encoding doubles each payload; the rest is the JSON envelope.
 inline constexpr std::size_t maxHistoryFileBytes = 2 * maxHistoryBytes + 8192;
+// The longest JSON string a valid history holds: an image's hex encoding.
+inline constexpr std::size_t maxHistoryTokenBytes = 2 * maxHistoryImage + 1;
 
 struct HistoryOptions {
     bool enabled = false;
@@ -91,5 +93,11 @@ private:
     std::filesystem::path loadedFile_;
     std::optional<std::array<unsigned char, 32>> savedHash_;
 };
+
+namespace detail {
+// True when every JSON string in text is at most limit bytes long, counting escapes as written
+// and the closing quote. An unterminated string is measured to the end of the text.
+bool stringsWithin(std::string_view text, std::size_t limit) noexcept;
+} // namespace detail
 
 } // namespace jgt::clipboard

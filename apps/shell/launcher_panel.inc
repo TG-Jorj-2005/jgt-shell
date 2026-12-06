@@ -348,10 +348,12 @@ void Shell::initClipboardCapture() {
 }
 
 bool Shell::restoreClipboardHistory(clipboard::HistoryFile file) {
-    // Restore holds the file text, its parsed JSON tree and the decoded entries at once, then
-    // copies the entries out of the storage object: three times the file size is an estimate
-    // of that peak (maxHistoryFileBytes bounds the product). The read never passes file.size.
-    const auto peak = 64 * 1024 + 3 * std::min(file.size, clipboard::maxHistoryFileBytes);
+    // Restore holds the file text (1x), its JSON tree (1x) and the decoded entries (0.5x), then
+    // copies the entries out of the storage object. The lexer's two token buffers can each grow
+    // to twice the longest string, which load() bounds before parsing. The read never passes
+    // file.size, and maxHistoryFileBytes bounds the products. The multipliers are estimates.
+    const auto size = std::min(file.size, clipboard::maxHistoryFileBytes);
+    const auto peak = 64 * 1024 + 3 * size + 4 * std::min(size, clipboard::maxHistoryTokenBytes);
     auto loaded = workers_->submit<clipboard::ClipboardHistory>({{0, 8}, ++launcher_.loadGeneration},
         core::deadlineAfter(seconds(5)), os::JobPriority::Background, peak,
         [paths = paths_, storage = launcher_.storage, file = std::move(file)](os::CancellationToken token) mutable
@@ -429,21 +431,26 @@ void Shell::readClipboardPayload(clipboard::CapturePlan plan, std::optional<std:
 
 void Shell::saveClipboardHistory() {
     if (!launcher_.saveDirty || launcher_.saving || !launcher_.storageReady) return;
-    // The snapshot copy is reserved before it is made and held until the job ends. The worker
-    // then holds hex payloads in the JSON tree (2x) and the serialized text (2x); the revision
-    // check streams the previous file, so its size does not count. The multipliers are estimates.
+    // The snapshot copy is reserved before it is made. The worker writes the document into one
+    // exactly sized string (hex doubles the payload) and streams the revision check of the
+    // previous file. The job frees the snapshot and its reservation before it returns, so the
+    // completion's next save never overlaps the previous one.
     const auto bytes = launcher_.history.bytes();
-    auto reservation = decodeLedger_->reserve(bytes + sizeof(clipboard::ClipboardHistory));
+    auto reservation = decodeLedger_->reserve(bytes + 64 * 1024);
     if (!reservation) {
         log(ModuleId::Desktop, ErrorCode::CLIPBOARD_001);
         return;
     }
-    const auto peak = 4 * bytes + 128 * 1024;
+    const auto peak = 2 * bytes + 128 * 1024;
     auto save = workers_->submit<void>({{0, 9}, ++launcher_.saveGeneration}, core::deadlineAfter(seconds(5)),
         os::JobPriority::Background, peak,
-        [storage = launcher_.storage, snapshot = launcher_.history, copy = std::move(*reservation)](os::CancellationToken token) {
-            if (token.stopRequested()) return Result<void>(fail(ErrorCode::LAUNCHUI_003, "Clipboard save cancelled"));
-            return storage->saveSnapshot(snapshot);
+        [storage = launcher_.storage, snapshot = std::optional(launcher_.history),
+            copy = std::move(*reservation)](os::CancellationToken token) mutable {
+            Result<void> saved = token.stopRequested() ?
+                Result<void>(fail(ErrorCode::LAUNCHUI_003, "Clipboard save cancelled")) : storage->saveSnapshot(*snapshot);
+            snapshot.reset();
+            copy.reset();
+            return saved;
         }, [this](Result<void> result) {
             launcher_.saving = false;
             if (!result) {
@@ -451,7 +458,12 @@ void Shell::saveClipboardHistory() {
                 log(ModuleId::Desktop, ErrorCode::CLIPBOARD_001);
                 return;
             }
-            saveClipboardHistory();
+            if (!launcher_.saveDirty) return;
+            // The finished job and its admission are released after this completion returns:
+            // start the next save on a later loop iteration so the two never overlap.
+            auto next = loop_.at(core::monoNow(), [this] { saveClipboardHistory(); });
+            if (next) launcher_.saveNext = std::move(*next);
+            else log(ModuleId::Desktop, ErrorCode::CLIPBOARD_001);
         });
     if (save) {
         launcher_.save = std::move(*save);
