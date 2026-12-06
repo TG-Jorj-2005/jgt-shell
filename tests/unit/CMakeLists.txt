@@ -146,3 +146,15 @@ add_test(NAME shell_no_fault_hook
     COMMAND "${CMAKE_COMMAND}" "-DFILES=${jgt_no_fault_files}" ${jgt_no_fault_control}
         -P "${CMAKE_CURRENT_SOURCE_DIR}/recovery/no_fault_hook.cmake")
 set_tests_properties(shell_no_fault_hook PROPERTIES LABELS unit TIMEOUT 20)
+
+add_executable(jgt_lock_unit_tests lock/password.cpp "${PROJECT_SOURCE_DIR}/apps/lock/password.cpp")
+target_include_directories(jgt_lock_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/apps/lock")
+target_link_libraries(jgt_lock_unit_tests PRIVATE Catch2::Catch2WithMain)
+jgt_set_warnings(jgt_lock_unit_tests)
+jgt_enable_sanitizers(jgt_lock_unit_tests)
+catch_discover_tests(jgt_lock_unit_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABELS unit TIMEOUT 20)
+
+add_test(NAME lock_production_auth_only COMMAND "${CMAKE_COMMAND}"
+    "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/lock-production"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/lock/production-auth.cmake")
+set_tests_properties(lock_production_auth_only PROPERTIES LABELS unit TIMEOUT 120)

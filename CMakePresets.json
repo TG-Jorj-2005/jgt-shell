@@ -41,6 +41,9 @@
     },
     {
       "name": "debug",
+      "cacheVariables": {
+        "JGT_LOCK_TEST_AUTH": "ON"
+      },
       "inherits": [
         "mode-debug",
         "toolchain-gcc",
@@ -57,6 +60,9 @@
     },
     {
       "name": "debug-clang",
+      "cacheVariables": {
+        "JGT_LOCK_TEST_AUTH": "ON"
+      },
       "inherits": [
         "mode-debug",
         "toolchain-clang",
@@ -68,7 +74,8 @@
       "hidden": true,
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "JGT_FAULT_INJECTION": "OFF"
+        "JGT_FAULT_INJECTION": "OFF",
+        "JGT_LOCK_TEST_AUTH": "OFF"
       }
     },
     {
@@ -137,6 +144,9 @@
     },
     {
       "name": "asan-ubsan",
+      "cacheVariables": {
+        "JGT_LOCK_TEST_AUTH": "ON"
+      },
       "inherits": [
         "mode-asan-ubsan",
         "toolchain-clang",
@@ -187,6 +197,9 @@
     },
     {
       "name": "tsan",
+      "cacheVariables": {
+        "JGT_LOCK_TEST_AUTH": "ON"
+      },
       "inherits": [
         "mode-tsan",
         "toolchain-clang",

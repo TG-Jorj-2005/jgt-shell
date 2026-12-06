@@ -1,0 +1,23 @@
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(LOCK_WAYLAND REQUIRED IMPORTED_TARGET wayland-client xkbcommon)
+pkg_check_modules(LOCK_PAM REQUIRED IMPORTED_TARGET pam)
+pkg_check_modules(LOCK_CAIRO REQUIRED IMPORTED_TARGET cairo)
+pkg_get_variable(LOCK_PROTOCOL_DIR wayland-protocols pkgdatadir)
+if(NOT LOCK_PROTOCOL_DIR)
+    set(LOCK_PROTOCOL_DIR /usr/share/wayland-protocols)
+endif()
+
+option(JGT_LOCK_TEST_AUTH "Compile the private locker test authenticator" OFF)
+if(JGT_LOCK_TEST_AUTH AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    message(FATAL_ERROR "JGT_LOCK_TEST_AUTH requires a single-config Debug build")
+endif()
+
+add_executable(jgt-lock main.cpp auth.cpp password.cpp)
+target_link_libraries(jgt-lock PRIVATE jgt_core PkgConfig::LOCK_WAYLAND PkgConfig::LOCK_PAM PkgConfig::LOCK_CAIRO)
+if(JGT_LOCK_TEST_AUTH)
+    target_compile_definitions(jgt-lock PRIVATE JGT_LOCK_TEST_AUTH)
+endif()
+jgt_wayland_protocol(jgt-lock
+    "${LOCK_PROTOCOL_DIR}/staging/ext-session-lock/ext-session-lock-v1.xml" ext-session-lock)
+jgt_set_warnings(jgt-lock)
+jgt_enable_sanitizers(jgt-lock)

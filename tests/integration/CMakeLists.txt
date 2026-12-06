@@ -188,3 +188,14 @@ else()
     add_test(NAME clipboard_smoke COMMAND sh -c "echo 'SKIP: wl-copy or wl-paste unavailable'; exit 77")
 endif()
 set_tests_properties(clipboard_smoke PROPERTIES LABELS "integration;wayland" SKIP_RETURN_CODE 77 TIMEOUT 15)
+
+if(JGT_LOCK_TEST_AUTH)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    foreach(mode IN ITEMS flow crash editing missing-pam)
+        add_test(NAME "lock_e2e_${mode}" COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+            "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/lock_e2e.py"
+            $<TARGET_FILE:jgt-lock> "${mode}")
+        set_tests_properties("lock_e2e_${mode}" PROPERTIES LABELS "integration;wayland"
+            ENVIRONMENT "JGT_HEADLESS_SWAY_RENDERER=pixman" SKIP_RETURN_CODE 77 TIMEOUT 65)
+    endforeach()
+endif()
