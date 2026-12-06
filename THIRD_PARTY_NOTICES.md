@@ -25,3 +25,9 @@ JGT Shell links system libraries dynamically (see `DEPENDENCIES.md`). Files copi
   - Solarized (`altercation/solarized`): Copyright (c) 2011 Ethan Schoonover.
 - Apache-2.0: Tokyo Night (`folke/tokyonight.nvim`). The full licence is at `third_party/theme-palettes/licences/tokyonight-nvim-Apache-2.0.txt`. Upstream has no `NOTICE` file. The JGT file is modified (reformatted) and states so in its `notice` field.
 - Use: data input for the built-in themes under `themes/builtin/`. No upstream code is copied or linked.
+
+## third_party/unicode-emoji/
+
+- Content: a filtered derivative of Unicode Character Database 18.0.0 emoji properties and CLDR 49 English and Romanian annotations.
+- Licence: Unicode License v3. The UCD and CLDR notices accompany the embedded table.
+- Regeneration: [pinned source files and hashes](third_party/unicode-emoji/README.md).

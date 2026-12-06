@@ -1,0 +1,8 @@
+<ldml>
+  <annotations>
+    <annotation cp="👋🏽" type="tts">waving hand: medium skin tone</annotation>
+    <annotation cp="👨🏽" type="tts">man: medium skin tone</annotation>
+    <annotation cp="👨‍💻" type="tts">man technologist</annotation>
+    <annotation cp="🇷🇴" type="tts">flag: Romania</annotation>
+  </annotations>
+</ldml>

@@ -738,6 +738,19 @@
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
     },
     {
+      "id": "JGT-LAUNCHER-009",
+      "area": "LAUNCHER",
+      "number": 9,
+      "severity": "info",
+      "subsystem": "Launcher",
+      "title": "Window target is unavailable",
+      "impact": "The selected result cannot receive focus.",
+      "causes": "The window closed or the compositor snapshot became stale.",
+      "action": "Refresh the launcher results and select an available window.",
+      "recovery": "Reject the action before contacting the compositor.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
       "id": "JGT-CLIPBOARD-001",
       "area": "CLIPBOARD",
       "number": 1,

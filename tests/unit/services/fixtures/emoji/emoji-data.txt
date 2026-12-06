@@ -1,0 +1,5 @@
+1F44B ; Emoji_Presentation
+1F600 ; Emoji_Presentation
+1F44B ; Extended_Pictographic
+1F468 ; Extended_Pictographic
+1F4BB ; Extended_Pictographic

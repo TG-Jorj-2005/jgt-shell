@@ -1,0 +1,9 @@
+<ldml>
+  <annotations>
+    <annotation cp="👋" type="tts">waving hand</annotation>
+    <annotation cp="👋">wave | hello</annotation>
+    <annotation cp="{" type="tts">left curly bracket</annotation>
+    <annotation cp="1⃣" type="tts">keycap: 1</annotation>
+    <annotation cp="😀" type="tts">grinning face</annotation>
+  </annotations>
+</ldml>

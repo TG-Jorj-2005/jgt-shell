@@ -17,6 +17,8 @@ add_executable(jgt_unit_tests
     launcher/applications.cpp
     launcher/calculator.cpp
     launcher/desktop_entry.cpp
+    launcher/emoji.cpp
+    launcher/windows.cpp
     os/atomic_file.cpp
     os/event_loop.cpp
     os/memory_pressure.cpp
@@ -64,6 +66,9 @@ foreach(check IN ITEMS deterministic frozen_bytes provenance invariants)
             "BuiltinTests.test_${check}")
     set_tests_properties("theme_builtin_${check}" PROPERTIES LABELS unit TIMEOUT 20)
 endforeach()
+add_test(NAME launcher_emoji_table
+    COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/launcher/emoji_table.py")
+set_tests_properties(launcher_emoji_table PROPERTIES LABELS unit TIMEOUT 20)
 
 # The allocation test replaces the global operator new to count heap allocations per frame.
 # Sanitizer runtimes own operator new (TSan links its own definition), so the count is only

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <jgt/core/result.hpp>
+#include <jgt/core/observable.hpp>
 #include <jgt/core/subscription.hpp>
 #include <jgt/core/time.hpp>
 
@@ -38,6 +39,7 @@ struct LauncherResult {
 struct LauncherResults {
     QueryId query;
     std::vector<LauncherResult> entries;
+    core::Availability availability = core::Availability::Available;
 };
 
 struct ActionContext {
