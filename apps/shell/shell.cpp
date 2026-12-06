@@ -7,6 +7,7 @@
 
 #include <jgt/clipboard/history.hpp>
 #include <jgt/desktop/launcher_view.hpp>
+#include <jgt/desktop/list_panel.hpp>
 #include <jgt/desktop/volume_osd.hpp>
 #include <jgt/launcher/emoji.hpp>
 #include <jgt/launcher/windows.hpp>
@@ -23,6 +24,7 @@
 #include <iostream>
 #include <limits>
 #include <list>
+#include <map>
 #include <set>
 #include <type_traits>
 
@@ -42,6 +44,7 @@
 #include <jgt/gles/renderer.hpp>
 #include <jgt/ipc/ipc.hpp>
 #include <jgt/niri/niri.hpp>
+#include <jgt/os/atomic_file.hpp>
 
 namespace jgt::shell {
 namespace {
@@ -249,13 +252,14 @@ struct Output {
 
     // T6c per-output surfaces and state.
     DockTrigger dockTrigger;
-    View toast, notificationCenter, gallery, launcher;
+    View toast, notificationCenter, gallery, launcher, studio, settings;
     std::vector<services::NotificationTarget> toastTargets;
     bool closeNotificationCenter = false;
     WallpaperGalleryState wallpaperGallery;
 
     auto renderViews() {
-        return std::array{&bar, &dock, &popup, &controlCenter, &volumeOsd, &toast, &notificationCenter, &gallery, &launcher};
+        return std::array{&bar, &dock, &popup, &controlCenter, &volumeOsd, &toast, &notificationCenter, &gallery, &launcher,
+                          &studio, &settings};
     }
 
     desktop::Bar* barNode() const {
@@ -428,13 +432,55 @@ struct LauncherState {
     bool storageReady = false;
 };
 
+struct StudioState {
+    desktop::ListInput input;
+    std::vector<theme::ThemeInfo> catalogue;
+    std::string committed;
+    std::optional<ErrorCode> error;
+    os::RequestHandle scan, commit;
+    std::uint64_t scanGeneration = 0;
+    std::uint64_t commitGeneration = 0;
+    std::uint64_t commits = 0;
+    bool open = false;
+    bool close = false;
+    bool dirty = false;
+    bool loading = false;
+    bool previewing = false;
+    bool saving = false;
+};
+
+struct SettingsState {
+    struct Entry {
+        const config::SettingSpec* spec;
+        config::SettingValue value;
+    };
+
+    desktop::ListInput input;
+    std::vector<Entry> entries;
+    std::optional<config::SettingsModel> model;
+    std::optional<config::ConfigSnapshot::Accessibility> savedAccessibility;
+    std::set<std::size_t> staged;
+    std::map<std::size_t, config::SettingValue> queued;
+    std::optional<ErrorCode> error;
+    core::MonoTime commitDue{};
+    core::TimerHandle timer;
+    os::RequestHandle job;
+    std::uint64_t generation = 0;
+    std::uint64_t commits = 0;
+    bool open = false;
+    bool close = false;
+    bool dirty = false;
+    bool loading = false;
+    bool committing = false;
+};
+
 class Shell {
 public:
     Shell(const Options& options, const os::XdgPaths& paths, config::ConfigSnapshot config,
           config::Revision revision, theme::ThemeEngine& themes, diagnostics::Logger& logger, os::EventLoop& loop,
           std::unique_ptr<wayland::Display> display)
         : options_(options), paths_(paths), config_(std::move(config)), configRevision_(revision), themes_(themes),
-          style_(themes.snapshot(), accessibility(config_)),
+          liveAccessibility_(config_.accessibility), style_(themes.snapshot(), accessibility(liveAccessibility_)),
           logger_(logger), loop_(loop), display_(std::move(display)),
           desktopServices_(loop_, [this] { schedule(); }, [this](ErrorCode code) { log(ModuleId::Desktop, code); }),
           lite_(options.safeMode || config_.profile == config::Profile::Lite) {}
@@ -545,7 +591,38 @@ private:
     void readClipboardPayload(clipboard::CapturePlan, std::optional<std::string>);
     void saveClipboardHistory();
 
+    Result<ipc::Json> pickerAction(desktop::LauncherMode, const ipc::Json&);
+    void closePanelPeers(Output&);
+    Result<ipc::Json> toggleStudio();
+    Result<ipc::Json> importStudioTheme(const ipc::Json&);
+    Result<ipc::Json> exportStudioTheme(const ipc::Json&);
+    void closeStudio(Output&);
+    void syncStudio(Output&);
+    void handleStudioInput(Output&, const wayland::InputEvent&);
+    void loadStudioCatalogue();
+    void selectStudioTheme();
+    void cancelStudioPreview();
+    void persistStudioTheme();
+    std::unique_ptr<Node> studioScene() const;
+    ipc::Json studioStatus() const;
+
+    Result<ipc::Json> toggleSettings();
+    void closeSettings(Output&);
+    void syncSettings(Output&);
+    void handleSettingsInput(Output&, const wayland::InputEvent&);
+    void loadSettings();
+    void stageSetting(std::size_t, config::SettingValue);
+    void replaySettings();
+    void scheduleSettingsCommit();
+    void commitSettings();
+    void syncSettingsAccessibility();
+    void setLiveAccessibility(config::ConfigSnapshot::Accessibility);
+    std::unique_ptr<Node> settingsScene() const;
+    ipc::Json settingsStatus() const;
+
     LauncherState launcher_;
+    StudioState studio_;
+    SettingsState settings_;
     NotificationsState notifications_;
     core::ResourcePolicy surfacePolicy_;
 
@@ -553,18 +630,20 @@ private:
     const os::XdgPaths& paths_;
     const config::ConfigSnapshot config_;
     config::Revision configRevision_;
-    static desktop::Accessibility accessibility(const config::ConfigSnapshot& config) noexcept {
-        return {config.accessibility.textScale, config.accessibility.highContrast};
+    static desktop::Accessibility accessibility(const config::ConfigSnapshot::Accessibility& config) noexcept {
+        return {config.textScale, config.highContrast};
     }
     Result<void> watchTheme();
     Result<void> buildBarScene(Output&);
     void applyTheme();
+    void restyle(bool rebuild);
 
     // The engine outlives the shell; the shell owns presentation of its snapshots.
     theme::ThemeEngine& themes_;
     std::array<core::Subscription, static_cast<std::size_t>(theme::TokenGroup::Count)> themeWatches_;
     unsigned themeGroups_ = 0;
     std::uint64_t themeSwitches_ = 0;
+    config::ConfigSnapshot::Accessibility liveAccessibility_;
     desktop::Style style_;
     diagnostics::Logger& logger_;
     os::EventLoop& loop_;
@@ -657,6 +736,33 @@ Result<void> Shell::observe(wayland::Surface& surface, core::Subscription& desti
     return {};
 }
 
+namespace {
+
+bool studioThemeId(std::string_view id) {
+    // ThemeEngine's 80-byte limit is stricter than the IPC field limit.
+    if (id.size() > 80 || !(id.starts_with("builtin:") || id.starts_with("user:"))) return false;
+    const auto name = id.substr(id.find(':') + 1);
+    bool needAlnum = true;
+    for (const char ch : name) {
+        const bool alnum = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+        if (!alnum && (needAlnum || (ch != '-' && ch != '.'))) return false;
+        needAlnum = !alnum;
+    }
+    return !needAlnum;
+}
+
+bool studioFileActionAllowed(std::string_view method, const ipc::Json& params) {
+    if (params.size() != 1) return false;
+    const bool importing = method == "studio.import";
+    const auto value = params.find(importing ? "path" : "id");
+    if (value == params.end() || !value->is_string()) return false;
+    const auto& text = value->get_ref<const std::string&>();
+    return importing ? text.starts_with('/') && text.size() <= 4096 && !text.contains('\0')
+                     : studioThemeId(text);
+}
+
+} // namespace
+
 Result<void> Shell::startIpc() {
     using ipc::Json;
     auto server = ipc::Server::start(loop_, paths_, {
@@ -683,17 +789,25 @@ Result<void> Shell::startIpc() {
         {"wallpaper.next", {ipc::MethodClass::Action, [this](const Json& p) { return desktopAction("wallpaper.next", p); }}},
         {"wallpaper.set", {ipc::MethodClass::Action, [this](const Json& p) { return desktopAction("wallpaper.set", p); }}},
         {"wallpaper.gallery", {ipc::MethodClass::Action, [this](const Json& p) { return desktopAction("wallpaper.gallery", p); }}},
-        {"launcher.toggle", {ipc::MethodClass::Action, [this](const Json& p) { return launcherAction(desktop::LauncherMode::Universal, p); }}},
-        {"clipboard.toggle", {ipc::MethodClass::Action, [this](const Json& p) { return launcherAction(desktop::LauncherMode::Clipboard, p); }}},
-        {"emoji.toggle", {ipc::MethodClass::Action, [this](const Json& p) { return launcherAction(desktop::LauncherMode::Emoji, p); }}},
+        {"launcher.toggle", {ipc::MethodClass::Action, [this](const Json& p) { return pickerAction(desktop::LauncherMode::Universal, p); }}},
+        {"clipboard.toggle", {ipc::MethodClass::Action, [this](const Json& p) { return pickerAction(desktop::LauncherMode::Clipboard, p); }}},
+        {"emoji.toggle", {ipc::MethodClass::Action, [this](const Json& p) { return pickerAction(desktop::LauncherMode::Emoji, p); }}},
+        {"studio.toggle", {ipc::MethodClass::Action, [this](const Json&) { return toggleStudio(); }}},
+        {"studio.import", {ipc::MethodClass::Action, [this](const Json& p) { return importStudioTheme(p); }}},
+        {"studio.export", {ipc::MethodClass::Action, [this](const Json& p) { return exportStudioTheme(p); }}},
+        {"settings.toggle", {ipc::MethodClass::Action, [this](const Json&) { return toggleSettings(); }}},
         {"bar.focus", {ipc::MethodClass::Action, [this](const Json& params) { return focusBar(params); }}},
     }, [](std::string_view method, ipc::MethodClass classification, const Json& params) {
         if (classification != ipc::MethodClass::Action || !params.is_object()) {
             return false;
         }
         if (method == "quit" || method == "controlCenter.toggle" || method == "launcher.toggle" ||
-            method == "clipboard.toggle" || method == "emoji.toggle") {
+            method == "clipboard.toggle" || method == "emoji.toggle" ||
+            method == "studio.toggle" || method == "settings.toggle") {
             return params.empty();
+        }
+        if (method == "studio.import" || method == "studio.export") {
+            return studioFileActionAllowed(method, params);
         }
         if (method != "bar.focus") {
             return desktopActionAllowed(method, params);
@@ -821,7 +935,8 @@ ipc::Json Shell::status() const {
         awaitingWallpaperRelease += background && output.background.buffer->busy();
         const auto surfaces = static_cast<int>(background) + output.bar.mapped() +
             output.dock.mapped() + output.popup.mapped() + output.controlCenter.mapped() + output.volumeOsd.mapped() +
-            output.toast.mapped() + output.notificationCenter.mapped() + output.gallery.mapped() + output.launcher.mapped();
+            output.toast.mapped() + output.notificationCenter.mapped() + output.gallery.mapped() + output.launcher.mapped() +
+            output.studio.mapped() + output.settings.mapped();
         const auto* wallpaper = output.background.buffer.get();
         auto& detail = details.emplace_back(Json{{"name", output.identity.name}, {"surfaces", surfaces},
             {"monitor_key_kind", monitorKeyKindName(output.monitorKeyKind)},
@@ -836,6 +951,8 @@ ipc::Json Shell::status() const {
             {"wallpaper_size", wallpaper ? Json{wallpaper->size().width, wallpaper->size().height} : Json(nullptr)},
             {"control_center_open", output.controlCenter.mapped()},
             {"launcher_open", output.launcher.mapped()}, {"launcher_keyboard", output.launcher.keyboardEntered},
+            {"studio_open", output.studio.mapped()}, {"studio_keyboard", output.studio.keyboardEntered},
+            {"settings_open", output.settings.mapped()}, {"settings_keyboard", output.settings.keyboardEntered},
             {"control_center_keyboard", output.controlCenter.keyboardEntered},
             {"osd_visible", output.volumeOsd.mapped()},
             {"media_visible", output.bar.mapped() && bar && bar->mediaVisible()},
@@ -871,13 +988,14 @@ ipc::Json Shell::status() const {
         {"media_play_pause", media.playPause},
         {"media_playing", media.playback == services::PlaybackStatus::Playing},
         {"osd_keyboard_enters", osdKeyboardEnters_}}},
-        {"launcher", launcherStatus()},
+        {"launcher", launcherStatus()}, {"studio", studioStatus()}, {"settings", settingsStatus()},
         {"ready", ready_}, {"outputs", outputs_.size()}, {"output_details", std::move(details)},
         {"startup", stats_.startupJson()}, {"bar_focus_cooldown_ms", cooldown.count()},
         {"compositor_available", static_cast<bool>(snapshot_)}, {"safe_mode", options_.safeMode},
         {"theme", {{"id", themes_.active().id}, {"revision", themes_.snapshot()->revision},
                    {"switches", themeSwitches_}, {"text_scale", style_.accessibility().textScale},
-                   {"high_contrast", style_.accessibility().highContrast}}},
+                   {"high_contrast", style_.accessibility().highContrast},
+                   {"reduced_motion", liveAccessibility_.reducedMotion}}},
         {"lite", lite_}, {"render", stats_.json()}, {"graphics_stack", graphicsStack()},
         {"graphics_health", graphicsHealth()}, {"egl_selection", vendorSelection()},
         {"wallpaper_buffer_released", stats_.wallpaperBufferReleased},
@@ -1069,6 +1187,11 @@ void Shell::shutdown() {
     launcher_.save.cancel();
     launcher_.windows.reset();
     for (auto& watch : themeWatches_) watch.cancel();
+    cancelStudioPreview();
+    studio_.scan.cancel();
+    studio_.commit.cancel();
+    settings_.timer.cancel();
+    settings_.job.cancel();
     osdTimer_.cancel();
     desktopServices_.shutdown();
     notifications_.timer.cancel();
@@ -1174,7 +1297,7 @@ Result<void> Shell::buildBarScene(Output& output) {
     }
     (*barNode)->setTime(WallClock::now());
     output.bar.scene = std::make_unique<SceneRoot>(std::move(*barNode));
-    style_.apply(*output.bar.scene, config_.accessibility.reducedMotion);
+    style_.apply(*output.bar.scene, liveAccessibility_.reducedMotion);
     return {};
 }
 
@@ -1209,7 +1332,7 @@ Result<void> Shell::createDockView(Output& output) {
     auto sink = [this, &output](desktop::Intent message) { intent(output, std::move(message)); };
     output.dock.scene = std::make_unique<SceneRoot>(
         std::make_unique<desktop::Dock>(shaper_, style_, sink, vertical));
-    style_.apply(*output.dock.scene, config_.accessibility.reducedMotion);
+    style_.apply(*output.dock.scene, liveAccessibility_.reducedMotion);
     static_cast<desktop::Dock&>(output.dock.scene->node()).update(
         output.dockModel.update(output.layout.dock.showRunning ? snapshot_.get() : nullptr,
                                 output.layout.dock.pinnedApps));
@@ -1241,6 +1364,8 @@ void Shell::removeOutput(Output& output) {
     releaseGalleryTextures(output);
     detach(output.gallery);
     closeLauncher(output);
+    closeStudio(output);
+    closeSettings(output);
     detach(output.dock);
     detach(output.bar);
 }
@@ -1530,6 +1655,10 @@ void Shell::handleInputs(std::span<const wayland::InputEvent> events) {
                 dispatchNotificationCenter(output.notificationCenter, event);
             } else if (output.launcher.surface && output.launcher.surface->id() == event.surface) {
                 handleLauncherInput(output, event);
+            } else if (output.studio.surface && output.studio.surface->id() == event.surface) {
+                handleStudioInput(output, event);
+            } else if (output.settings.surface && output.settings.surface->id() == event.surface) {
+                handleSettingsInput(output, event);
             } else if (output.gallery.surface && output.gallery.surface->id() == event.surface) {
                 dispatch(output.gallery, event, nullptr);
             } else if (output.popup.surface && !output.closePopup && output.popup.surface->id() == event.surface) {
@@ -1603,7 +1732,7 @@ void Shell::togglePopup(Output& output) {
     }, desktop::localDate(WallClock::now()));
     output.popup.surface = std::move(*popup);
     output.popup.scene = std::make_unique<SceneRoot>(std::move(node));
-    style_.apply(*output.popup.scene, config_.accessibility.reducedMotion);
+    style_.apply(*output.popup.scene, liveAccessibility_.reducedMotion);
     output.popup.scene->focus(output.popup.scene->node().id());
     if (auto watched = observe(*output.popup.surface, output.popup.changes); !watched) {
         log(ModuleId::Wayland, watched.error().code);
@@ -1669,7 +1798,7 @@ Result<bool> Shell::toggleControlCenter(Output* output) {
         desktopServices_.dispatch(action);
     });
     view.scene = std::make_unique<SceneRoot>(std::move(node));
-    style_.apply(*view.scene, config_.accessibility.reducedMotion);
+    style_.apply(*view.scene, liveAccessibility_.reducedMotion);
     if (auto observed = observe(*view.surface, view.changes); !observed) return std::unexpected(observed.error());
     leaveBarKeyboard();
     output->controlCenter = std::move(view);
@@ -1723,7 +1852,7 @@ void Shell::showVolumeOsd(Output& output, const desktop::SinkLevel& level) {
         View view;
         view.surface = std::move(*created);
         view.scene = std::make_unique<SceneRoot>(std::make_unique<desktop::VolumeOsd>(shaper_, style_));
-        style_.apply(*view.scene, config_.accessibility.reducedMotion);
+        style_.apply(*view.scene, liveAccessibility_.reducedMotion);
         if (auto observed = observe(*view.surface, view.changes); !observed) {
             return log(ModuleId::Desktop, observed.error().code);
         }
@@ -2444,6 +2573,8 @@ void Shell::pump() {
         }
         syncGallery(output);
         syncLauncher(output);
+        syncStudio(output);
+        syncSettings(output);
         if (keyboardBar_ == &output && output.bar.surface->current().closed) {
             leaveBarKeyboard();
         }
@@ -2465,7 +2596,8 @@ void Shell::pump() {
             return;
         }
         for (auto* view : {&output.dock, &output.popup, &output.controlCenter, &output.volumeOsd,
-                           &output.toast, &output.notificationCenter, &output.gallery, &output.launcher}) {
+                           &output.toast, &output.notificationCenter, &output.gallery, &output.launcher,
+                           &output.studio, &output.settings}) {
             if (auto result = render(*view); !result) {
                 handleRenderFailure(*view, result.error());
                 return;
@@ -2488,6 +2620,8 @@ void Shell::pump() {
 
 #include "desktop_panels.inc"
 #include "launcher_panel.inc"
+#include "studio_panel.inc"
+#include "settings_panel.inc"
 #include "theme_runtime.inc"
 
 } // namespace
@@ -2541,7 +2675,7 @@ Result<void> run(const Options& options) {
         logger.write({.level = diagnostics::Level::Warn, .module = ModuleId::Theme, .code = ErrorCode::THEME_001,
                       .operation = diagnostics::Operation::Write, .fields = {}});
     }
-    theme::ThemeEngine themes(paths->path(os::XdgDir::Data) / "themes", themeState);
+    theme::ThemeEngine themes(userThemeDirectory(*paths), themeState);
     if (auto themed = themes.switchTheme(config.theme); !themed) {
         revision.reset();
         logger.write({.level = diagnostics::Level::Info, .module = ModuleId::Theme, .code = themed.error().code,

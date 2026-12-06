@@ -177,12 +177,14 @@ class VirtualKeyboard:
         # XKB keycodes are evdev keycodes plus eight.
         keymap = b"""xkb_keymap {
             xkb_keycodes { minimum = 8; maximum = 255; <ESC> = 9; <BKSP> = 22; <TAB> = 23; <AD03> = 26;
-                           <AD04> = 27; <RTRN> = 36; <AB03> = 54; };
+                           <AD04> = 27; <RTRN> = 36; <AB03> = 54;
+                           <UP> = 111; <LEFT> = 113; <RGHT> = 114; <DOWN> = 116; };
             xkb_types { type "ONE_LEVEL" { modifiers = None; map[None] = Level1; }; };
             xkb_compatibility {};
             xkb_symbols { key <ESC> { [ Escape ] }; key <BKSP> { [ BackSpace ] }; key <TAB> { [ Tab ] };
                           key <AD03> { [ e ] }; key <AD04> { [ r ] }; key <RTRN> { [ Return ] };
-                          key <AB03> { [ c ] }; };
+                          key <AB03> { [ c ] }; key <UP> { [ Up ] }; key <LEFT> { [ Left ] };
+                          key <RGHT> { [ Right ] }; key <DOWN> { [ Down ] }; };
         };\0"""
         with os.fdopen(os.memfd_create("jgt-e2e-keymap", os.MFD_CLOEXEC), "wb") as file:
             file.write(keymap)
@@ -1110,6 +1112,105 @@ def launcher_pickers(args, env, pointer, keyboard, record, recorder, log, expect
         assert private not in json.dumps(status) and private not in log.read_text(), private
 
 
+def studio_settings(args, env, pointer, keyboard, log, expect, timeout):
+    runtime = Path(env["XDG_RUNTIME_DIR"])
+    data = Path(env["XDG_DATA_HOME"]) / "jgt-shell"
+    config_path = Path(env["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
+
+    def toggle(panel):
+        return json.loads(subprocess.check_output([args.jgtctl, panel, "toggle"], env=env, text=True,
+                                                  timeout=timeout))
+
+    def config():
+        return json.loads(config_path.read_text())
+
+    def focus(panel):
+        pointer.click(1000, 60, 1280, 720)
+        expect(lambda item: outputs(item)[OUTPUT][f"{panel}_keyboard"], f"{panel} keyboard focus")
+
+    def select_setting(setting):
+        status = expect(lambda item: item["settings"]["entries"] > 0, "Settings model loaded")
+        for _ in range(status["settings"]["entries"]):
+            selected = status["settings"]["selected"]
+            if selected == setting:
+                return
+            keyboard.tap(15)  # Tab
+            status = expect(lambda item: item["settings"]["selected"] != selected, "Settings selection moved")
+        raise AssertionError(f"Setting missing from panel: {setting}")
+
+    start = expect(lambda item: item["ready"], "shell ready")["theme"]
+    assert toggle("studio") == {"open": True}
+    studio = expect(lambda item: outputs(item)[OUTPUT]["studio_open"] and item["studio"]["themes"] > 1,
+                    "Studio open with the theme catalogue")["studio"]
+    assert studio["selected"] == start["id"], studio
+    focus("studio")
+    keyboard.tap(108)  # Down
+    preview = expect(lambda item: item["theme"]["id"] != start["id"] and
+                     item["theme"]["switches"] > start["switches"] and item["studio"]["previewing"],
+                     "Studio previews the next theme")["theme"]["id"]
+    keyboard.tap(LAUNCHER_KEYS["c"])
+    expect(lambda item: item["theme"]["id"] == start["id"] and not item["studio"]["previewing"],
+           "cancel restores the committed theme")
+
+    keyboard.tap(108)
+    expect(lambda item: item["theme"]["id"] == preview and item["studio"]["previewing"], "preview before apply")
+    keyboard.tap(28)  # Return
+    wait_for(lambda _: config().get("general", {}).get("theme") == preview, "theme saved in config", timeout)
+    expect(lambda item: item["studio"]["commits"] == 1 and not item["studio"]["previewing"],
+           "Studio commit completed")
+    keyboard.tap(LAUNCHER_KEYS["r"])
+    wait_for(lambda _: config()["general"]["theme"] == start["id"], "rolled back config theme", timeout)
+    expect(lambda item: item["theme"]["id"] == start["id"] and item["studio"]["commits"] == 2,
+           "Studio rollback completed")
+
+    import_path = runtime / "private-studio-import.json"
+    import_path.write_text(json.dumps({"schemaVersion": 1, "name": "E2E Import", "id": "user:e2e-import",
+                                      "inherits": "builtin:jgt-dark", "geometry": {"iconSize": 20}}))
+    assert shell_request(runtime, timeout, "studio.import", {"path": str(import_path)}) == {"id": "user:e2e-import"}
+    assert (data / "themes/e2e-import.json").is_file()
+    expect(lambda item: item["studio"]["themes"] == studio["themes"] + 1, "Studio catalogue refresh after import")
+    shell_request(runtime, timeout, "studio.import", {"path": import_path.name}, expected_error="JGT-IPC-002")
+    shell_request(runtime, timeout, "studio.export", {"id": "user:../escape"}, expected_error="JGT-IPC-002")
+    assert shell_request(runtime, timeout, "studio.export", {"id": "builtin:nord"}) == {"ok": True}
+    export = data / "exports/nord.json"
+    assert stat.S_IMODE(export.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(export.stat().st_mode) == 0o600
+    assert json.loads(export.read_text())["id"] == "builtin:nord"
+
+    keyboard.tap(108)
+    expect(lambda item: item["studio"]["previewing"], "preview before close")
+    keyboard.tap(1)  # Escape
+    expect(lambda item: not outputs(item)[OUTPUT]["studio_open"] and not item["studio"]["previewing"] and
+           item["theme"]["id"] == start["id"], "closing Studio cancels the preview")
+
+    assert toggle("settings") == {"open": True}
+    expect(lambda item: outputs(item)[OUTPUT]["settings_open"], "Settings open")
+    focus("settings")
+    select_setting("accessibility.reduceMotion")
+    keyboard.tap(28)
+    expect(lambda item: item["theme"]["reduced_motion"], "live reduced motion")
+    wait_for(lambda _: config().get("accessibility", {}).get("reduceMotion") is True,
+             "reduced motion saved in config", timeout)
+    expect(lambda item: item["settings"]["commits"] == 1, "Settings debounce commit completed")
+
+    # Change the durable revision behind the open model. Closing must flush the attempted
+    # edit, report the conflict, and restore the durable accessibility state with no panel.
+    edited = config()
+    edited["accessibility"]["highContrast"] = True
+    replacement = config_path.with_suffix(".external")
+    replacement.write_text(json.dumps(edited))
+    replacement.chmod(0o600)
+    replacement.replace(config_path)
+    keyboard.tap(28)
+    keyboard.tap(1)
+    status = expect(lambda item: not item["settings"]["open"] and
+                    item["settings"]["error"] == "JGT-CONFIG-004" and
+                    item["theme"]["reduced_motion"] and item["theme"]["high_contrast"],
+                    "closed Settings recovers its live state after a stale commit")
+    for private in (str(runtime), str(data), str(config_path), "E2E Import"):
+        assert private not in json.dumps(status) and private not in log.read_text(), private
+
+
 def run(args, runtime, wayland, log):
     with private_socket(socket.SOCK_STREAM, runtime / "bind-probe"):
         pass
@@ -1142,7 +1243,7 @@ def run(args, runtime, wayland, log):
             return
 
         if args.mode in ("lifecycle", "fractional", "ledger-pressure", "wallpaper-reconfigure",
-                         "notifications_dock_wallpaper", "launcher_pickers"):
+                         "notifications_dock_wallpaper", "launcher_pickers", "studio_settings"):
             sway = Sway(wait_for(lambda _: sway_socket(runtime), "private Sway IPC socket", timeout))
             assert set(sway.outputs()) == {OUTPUT}, "expected one initial headless output"
             if args.mode == "lifecycle" and not sway.has_capability(1):
@@ -1183,8 +1284,9 @@ def run(args, runtime, wayland, log):
                                        wayland, timeout)
             wait_for(lambda _: sway.has_capability(1) and sway.has_capability(2),
                      "private pointer and keyboard", timeout)
-        if args.mode == "launcher_pickers":
-            record, recorder, env["XDG_DATA_DIRS"] = launcher_fixture(runtime)
+        if args.mode in ("launcher_pickers", "studio_settings"):
+            if args.mode == "launcher_pickers":
+                record, recorder, env["XDG_DATA_DIRS"] = launcher_fixture(runtime)
             pointer = OutputPointer(stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)),
                                     wayland, OUTPUT, timeout)
             keyboard = VirtualKeyboard(stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)),
@@ -1262,6 +1364,10 @@ def run(args, runtime, wayland, log):
             launcher_env = dict(env)
             launcher_env.pop("__EGL_VENDOR_LIBRARY_FILENAMES", None)
             launcher_pickers(args, launcher_env, pointer, keyboard, record, recorder, log, expect, timeout)
+        elif args.mode == "studio_settings":
+            panel_env = dict(env)
+            panel_env.pop("__EGL_VENDOR_LIBRARY_FILENAMES", None)
+            studio_settings(args, panel_env, pointer, keyboard, log, expect, timeout)
         elif args.mode == "notifications_dock_wallpaper":
             notifications_dock_wallpaper(runtime, fake, pointer, sway.outputs()[OUTPUT], expect, timeout, client, mock)
         elif args.mode == "corrupt-config":
@@ -1297,7 +1403,7 @@ def main():
     parser.add_argument("mode", choices=("lifecycle", "fractional", "corrupt-config", "gpu-failure", "unicode",
                                          "ledger-pressure", "wallpaper-reconfigure", "monitor-layout-privacy",
                                          "control_center_and_osd", "notifications_dock_wallpaper",
-                                         "launcher_pickers"))
+                                         "launcher_pickers", "studio_settings"))
     parser.add_argument("--mesa-vendor", required=True)
     parser.add_argument("--jgtctl")
     parser.add_argument("--sanitized", action="store_true")
@@ -1307,7 +1413,8 @@ def main():
     log = runtime / "shell-e2e.log"
     try:
         if (args.mode in ("lifecycle", "fractional", "ledger-pressure", "wallpaper-reconfigure",
-                           "control_center_and_osd", "notifications_dock_wallpaper", "launcher_pickers")
+                           "control_center_and_osd", "notifications_dock_wallpaper", "launcher_pickers",
+                           "studio_settings")
                 and not shutil.which("swaymsg")):
             raise Skip("swaymsg unavailable")
         run(args, runtime, wayland, log)
@@ -1448,7 +1555,7 @@ if __name__ == "__main__":
             config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
             config.parent.mkdir(mode=0o700, exist_ok=True)
             config.write_text('{"schemaVersion":1,"profiles":{"graphics":{"mode":"lite"}},"dock":{"autoHide":false}}')
-        elif len(sys.argv) > 2 and sys.argv[2] in ("unicode", "control_center_and_osd"):
+        elif len(sys.argv) > 2 and sys.argv[2] in ("unicode", "control_center_and_osd", "studio_settings"):
             # rendered_outputs() counts a mapped dock; the schema default hides it.
             config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
             config.parent.mkdir(mode=0o700, exist_ok=True)

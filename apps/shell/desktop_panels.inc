@@ -43,7 +43,7 @@ Output* Shell::actionOutput(std::optional<std::string_view> requested) {
 
 void Shell::replacePanelScene(View& view, std::unique_ptr<Node> node) {
     view.scene = std::make_unique<SceneRoot>(std::move(node));
-    style_.apply(*view.scene, config_.accessibility.reducedMotion);
+    style_.apply(*view.scene, liveAccessibility_.reducedMotion);
     view.scene->focus(view.scene->node().id());
 }
 

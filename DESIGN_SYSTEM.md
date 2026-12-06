@@ -1,6 +1,6 @@
 # JGT Shell Design System
 
-**Status** ThemeEngine implements token and style validation, the built-in catalogue, transactional switching and preview, and state recovery. The design also specifies planned control and Studio behavior. [ADR-0018](docs/adr/0018-theming.md), [CONFIG_SCHEMA.md](docs/schemas/CONFIG_SCHEMA.md)
+**Status** ThemeEngine implements token and style validation, transactional switching and preview, and state recovery. The shell includes the Studio theme catalogue and the Settings panel for live accessibility controls. The separate-process Studio editor is planned. [ADR-0018](docs/adr/0018-theming.md), [CONFIG_SCHEMA.md](docs/schemas/CONFIG_SCHEMA.md)
 
 JGT Engine controls consume semantic tokens from ThemeEngine. A theme is declarative, versioned data that can be applied at runtime. Colour values belong in palette data. Control implementations refer to roles such as `text`, `focus`, and `surface`.
 
@@ -320,11 +320,11 @@ The curated variants use JGT Dark's non-colour defaults, including 0.75 disabled
 
 Apply WCAG 2.x relative luminance to effective sRGB colours. Use at least **4.5:1 for text** and **3:1 for required UI boundaries, icons, and focus indicators** against adjacent colours. WCAG AA permits 3:1 for qualifying large text. JGT's design target retains 4.5:1 for text. Decorative borders may be subtler where another cue provides the required distinction.
 
-For translucent surfaces the backdrop is unknown, because windows can sit behind the compositor blur. Evaluate the foreground over the composited surface against both a pure black and a pure white backdrop, and use the worse result. If either fails, the engine raises the surface's backing alpha, or switches to an opaque fill, until both pass, and reports `JGT-THEME-002` with the ratio, state and threshold in Studio. A wallpaper sample is never accepted as proof. Repeat the check for interaction states and style changes. This check is a design guard; accessibility conformance still needs component-level tests.
+For translucent surfaces the backdrop is unknown, because windows can sit behind the compositor blur. Evaluate the foreground over the composited surface against both a pure black and a pure white backdrop, and use the worse result. If either fails, the engine raises the surface's backing alpha, or switches to an opaque fill, until both pass, and reports `JGT-THEME-002`. The in-shell Studio summarizes affected roles. Detailed ratio, state and threshold displays are planned for the separate-process editor. A wallpaper sample is never accepted as proof. Repeat the check for interaction states and style changes. This check is a design guard; accessibility conformance still needs component-level tests.
 
 Provide keyboard-first operation, predictable focus order, Escape to dismiss or cancel, legible focus rings, scalable text with reflow, reduced motion, and a high-contrast option. Convey selection, state, and warnings with cues beyond colour. Test keyboard operation, mixed scales, localisation expansion and right-to-left text. Use gettext with English and Romanian initially. AT-SPI support remains open pending implementation and testing.
 
-`accessibility.textScale` (0.75 to 2.0, default 1) multiplies every typography role size in `desktop::Style`; geometry tokens are unchanged, so labels ellipsize instead of overflowing. `accessibility.highContrast` draws `textMuted` and `border` in the `text` colour and `textDisabled` in the `textMuted` colour. It also makes panels opaque, sets border width to at least 2 and focus-ring width to at least 3 logical pixels, and keeps accent and status colours. `accessibility.reduceMotion` disables scene animations. All three are read at startup; Settings edits apply after a restart until live configuration reload exists.
+`accessibility.textScale` (0.75 to 2.0, default 1) multiplies every typography role size in `desktop::Style`; geometry tokens are unchanged, so labels ellipsize instead of overflowing. `accessibility.highContrast` draws `textMuted` and `border` in the `text` colour and `textDisabled` in the `textMuted` colour. It also makes panels opaque, sets border width to at least 2 and focus-ring width to at least 3 logical pixels, and keeps accent and status colours. `accessibility.reduceMotion` disables scene animations. The shell reads all three at startup and applies their Settings edits live. Other settings exposed in the panel take effect after restart.
 
 ## Import, export, and local integration
 
@@ -336,8 +336,14 @@ The installed gallery, editing, validation, previews, import and export work off
 
 ## JGT Studio
 
+The in-shell Studio panel (`jgtctl studio toggle`) lists validated built-in and installed themes with family, variant and appearance. Moving selection previews a theme and shows the contrast warning count and affected roles. Enter applies the preview, C cancels it, R rolls back the last applied theme, and Escape closes the panel and cancels any preview. Apply and rollback also save `general.theme`. A stale config revision surfaces `JGT-CONFIG-004` while the engine retains its applied theme.
+
+Same-UID IPC provides `studio.import` for validated JSON at an explicit absolute path and installs it under a new user ID. `studio.export` writes validated JSON to the private XDG exports directory. Both operations are local.
+
+### Planned separate-process editor
+
 - Open Studio on demand as a separate process. The gallery shows built-in and user themes, variants, provenance, style combinations, and contrast state. Offer create, duplicate, and edit, with built-ins duplicated into the user namespace for editing.
-- Provide accessible colour pickers with hex entry, local typography controls, spacing and radius, border, transparency, blur, shadows, and animation controls. Show effective values when capabilities or profiles clamp a request. Provide representative previews of bar, dock, launcher, focus, and status states.
+- Implement colour-token editing with accessible colour pickers and hex entry, local typography controls, spacing and radius, border, transparency, blur, shadows, and animation controls. Show effective values when capabilities or profiles clamp a request. Provide representative previews of bar, dock, launcher, focus, and status states.
 - Maintain undo and redo for the editing session. Offer reset per field, section, and theme. Support import and export (import is a dry run until confirmed) and show contrast warnings with affected roles and the failing backdrop.
 - Live shell preview uses the same-UID `jgt.ipc.v1` socket and length-prefixed JSON. Stage larger candidates in the bounded private theme store and pass an opaque ID and revision over IPC so the 64 KiB request cap holds. The shell owns a single temporary preview transaction with a monotonic timeout and a rollback snapshot. Tag updates with a transaction ID and generation. Discard stale updates and revert on cancellation, Studio disconnect, or expiry. Keep the committed theme as the startup selection after a shell crash.
 - Require explicit confirmation to commit a live preview and a further acknowledgment for an allowed contrast warning. Invalid candidates never become effective. Cancel, failed commit, and expiry restore the prior choices. Closing Studio removes temporary state. Studio retains a local editor and validation when the shell is unavailable.

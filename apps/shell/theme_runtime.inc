@@ -1,4 +1,4 @@
-// Live theme switching. Included from shell.cpp after the panel definitions (it uses launcher_ state).
+// Live theme switching and accessibility styling.
 
 Result<void> Shell::watchTheme() {
     for (std::size_t group = 0; group < themeWatches_.size(); ++group) {
@@ -16,15 +16,19 @@ void Shell::applyTheme() {
     using enum theme::TokenGroup;
     const auto groups = std::exchange(themeGroups_, 0U);
     if (groups == 0) return;
-    // Copies of the old Style in live nodes keep their own theme until they are rebuilt.
-    style_ = desktop::Style(themes_.snapshot(), accessibility(config_));
     ++themeSwitches_;
     constexpr auto bit = [](theme::TokenGroup group) { return 1U << static_cast<unsigned>(group); };
-    if ((groups & ~(bit(Motion) | bit(Effects))) == 0) {
+    restyle((groups & ~(bit(Motion) | bit(Effects))) != 0);
+}
+
+void Shell::restyle(bool rebuild) {
+    // Copies of the old Style in live nodes keep their own theme until they are rebuilt.
+    style_ = desktop::Style(themes_.snapshot(), accessibility(liveAccessibility_));
+    if (!rebuild) {
         // Motion and effects change no resolved widget style; refresh timelines and resolvers only.
         for (auto& output : outputs_) {
             for (auto* view : output.renderViews()) {
-                if (view->scene) style_.apply(*view->scene, config_.accessibility.reducedMotion);
+                if (view->scene) style_.apply(*view->scene, liveAccessibility_.reducedMotion);
             }
         }
         schedule();
@@ -47,6 +51,8 @@ void Shell::applyTheme() {
         output.wallpaperGallery.close = true;
         // The launcher keeps its query and results; syncLauncher redraws it with the new style.
         if (output.launcher.surface) launcher_.dirty = true;
+        if (output.studio.surface) studio_.dirty = true;
+        if (output.settings.surface) settings_.dirty = true;
     }
     desktopChanged_ = true;
     schedule();
