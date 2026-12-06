@@ -18,8 +18,11 @@ if(JGT_BUILD_FUZZERS)
     if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         message(FATAL_ERROR "JGT_BUILD_FUZZERS requires Clang")
     endif()
-    # Coverage instrumentation for every JGT target; only the harnesses link the fuzzer driver.
-    add_compile_options(-fsanitize=fuzzer-no-link)
+    # jgt_enable_sanitizers adds the libFuzzer coverage instrumentation. Every target that gets it
+    # links a sanitizer runtime, which provides the coverage callbacks.
+    if(NOT JGT_SANITIZERS)
+        message(FATAL_ERROR "JGT_BUILD_FUZZERS requires JGT_SANITIZERS")
+    endif()
 endif()
 
 find_package(Git QUIET)

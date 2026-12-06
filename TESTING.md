@@ -156,14 +156,14 @@ Every untrusted-input parser has a libFuzzer harness in [tests/fuzz](tests/fuzz)
 | `dbus_messages` | Property maps, PropertiesChanged, BlueZ managed objects, MPRIS, Notify, SNI, dbusmenu, NetworkManager path lists | Keys and types match the schema; text bounds and UTF-8; pixmap sizes match dimensions; menu depth, node count and unique ids |
 | `image_decoder` | PNG, JPEG and WebP | Output is the requested size, premultiplied, with no colour channel above alpha |
 | `svg_document` | SVG through the allowlist sanitizer and librsvg | Same as images |
-| `ipc_frames` | The real IPC server on a private socket | Every reply is one bounded frame with an id and exactly one of result or error; a half-closed peer is closed within 5 s; a sensitive method is never allowed |
+| `ipc_frames` | The real IPC server on a private socket | Every reply is one bounded frame with an id and exactly one of result or error; every error reply was reported to the rejection callback; a half-closed peer is closed within 5 s; a sensitive handler never runs |
 
 `dbus_messages` is structure-aware: sd-bus has no public parser for raw wire bytes, so the input drives a generator that builds and seals a real message for the reader's expected signature. In half of the `{sv}` entries, the key comes from the reader's own schema with the signature it expects. One input in eight uses a random signature instead. `ipc_frames` runs the server on an event-loop thread in a private `/tmp/jgt-fuzz-ipc-*` runtime directory and removes it at exit. A run that crashes can leave this directory behind.
 
 ```sh
 # Corpus replay. Every preset runs it as label `fuzz`, through a replay driver, without libFuzzer.
 ctest --preset debug -L fuzz --output-on-failure
-# libFuzzer build (Clang, ASan and UBSan, coverage instrumentation on every JGT target)
+# libFuzzer build (Clang, ASan and UBSan, coverage instrumentation on every sanitized JGT target)
 cmake --preset fuzz && cmake --build --preset fuzz && ctest --preset fuzz
 # Bounded campaign: seconds per target (default 60), all or named targets, run in parallel
 scripts/fuzz/run.sh 300
@@ -177,4 +177,7 @@ python3 -I scripts/fuzz/make_seeds.py
 - **Inputs.** Campaigns only read [tests/fuzz/corpus](tests/fuzz/corpus). New inputs go to `build/fuzz/campaign/<target>`, reproducers to `build/fuzz/artifacts/<target>`.
 - **Regression seeds.** A reproducer becomes a regression seed only after review. Name it by the first 16 hex digits of its SHA-256, and add a unit test for the fixed fault.
 - **UBSan.** The `asan-ubsan` and `fuzz` test presets set `UBSAN_OPTIONS=halt_on_error=1`, so undefined behaviour fails the test instead of only printing a report.
+- **Instrumentation.** `JGT_BUILD_FUZZERS` requires `JGT_SANITIZERS`. `jgt_enable_sanitizers` adds `-fsanitize=fuzzer-no-link` to the targets it sanitizes, so the coverage callbacks always have a runtime. Unsanitized helpers, such as `jgt_process_test_child`, stay uninstrumented. The whole `fuzz` build links.
+- **Deterministic replay.** The replay driver sorts its inputs. In the `fuzz` preset, libFuzzer replays with `-runs=0 -seed=1 -shuffle=0`.
+- **Unavailable code.** A harness whose code under test cannot start exits with status 77, for example `svg_document` without an SVG backend. CTest then reports it as skipped instead of passed.
 - **Theme import (OPEN).** Fuzzing of theme import and archive paths waits for the ThemeEngine import package (T5b).

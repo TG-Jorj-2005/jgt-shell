@@ -74,6 +74,29 @@ Command: `scripts/fuzz/coverage.sh`. It uses Clang source-based coverage and rep
    - Half of the `{sv}` entries now come from the reader's schema. Mirrors of the UPower and power-profiles schemas, a `GetDevices` path-list reader and consistent notification `image-data` and SNI pixmaps were also added.
    - `properties.cpp` line coverage rose from 50% to 83%. Edge coverage rose from 2,535 to 3,394.
 
+## Independent review (2026-12-06)
+
+A Codex review (read-only, task `184cc454`) returned HOLD with five findings. Each is fixed:
+
+1. **High: the whole `fuzz` build did not link.** Global `-fsanitize=fuzzer-no-link` instrumented `jgt_process_test_child`, which links no sanitizer runtime. VERIFIED: `undefined reference to __sanitizer_cov_8bit_counters_init`. The instrumentation now comes from `jgt_enable_sanitizers`, and `JGT_BUILD_FUZZERS` requires sanitizers. `cmake --build build/fuzz` builds every target.
+2. **Medium: the IPC harness checks were weak.** An allowed `echo` could return a `leaked` key and trip the sensitive-method check. The rejection counter was never read. The sensitive handler now counts its own calls, and the count must stay zero. Every error reply must also have a matching rejection report. A mutant server that skips `report()` in `reject()` fails the replay at once.
+3. **Medium: SVG replay could pass without a backend.** `svg_document` now exits with status 77 when `SvgRasterizer::createDefault()` fails, and CTest reports a skip.
+4. **Low: replay order and campaign length.** Fuzz-preset replay uses `-seed=1 -shuffle=0`. `run.sh` rejects `0` seconds.
+5. **Low: D-Bus paths never crossed the readers' 256-byte limit.** One path in eight is now a valid object path of 192–320 bytes.
+
+**After the fixes (MEASURED).**
+
+- `ctest --preset fuzz`: 12/12.
+- A 60 s campaign of `dbus_messages`, `ipc_frames` and `svg_document` found nothing:
+
+| Harness | Executions | Edge coverage |
+|---|---:|---:|
+| `dbus_messages` | 193,846 | 3,421 |
+| `ipc_frames` | 576,728 | 2,453 |
+| `svg_document` | 1,186,197 | 201 |
+
+The review confirmed the IPC server fix. A half-closed peer with queued replies stays registered only while its output drains, under the idle timer and the queue caps. `JGT-IPC-004` is reported once, and a closing peer with an empty queue is removed.
+
 ## Not covered (OPEN)
 
 - **Theme import and archive paths.** Waits for the ThemeEngine import in T5b.

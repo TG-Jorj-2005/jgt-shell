@@ -10,6 +10,7 @@
 // input. Each reader runs on the sealed message, and every accepted result is checked against
 // the bounds the service promises its consumers.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -275,6 +276,15 @@ std::string text(Source& source, const Context& context, Role role) {
 
 std::string path(Source& source) {
     std::string value;
+    // Valid object paths on both sides of the readers' 256-byte limit.
+    if (source.chance(8)) {
+        const std::size_t length = 192U + source.byte() % 129U;
+        while (value.size() < length) {
+            value += '/';
+            value.append(1U + std::min<std::size_t>(source.byte() % 48U, length - value.size()), 'p');
+        }
+        return value;
+    }
     const auto depth = source.byte() % 5;
     for (unsigned i = 0; i < depth; ++i) {
         value += '/';

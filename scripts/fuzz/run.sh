@@ -17,7 +17,7 @@ shift || true
 all=(bounded_json niri_protocol config_text desktop_entry calculator notification_text pipewire_dump proc_files dbus_messages image_decoder svg_document ipc_frames)
 targets=("$@")
 [ ${#targets[@]} -gt 0 ] || targets=("${all[@]}")
-case $seconds in ''|*[!0-9]*) echo "seconds must be a positive integer" >&2; exit 2 ;; esac
+case $seconds in ''|*[!0-9]*|0*) echo "seconds must be a positive integer" >&2; exit 2 ;; esac
 
 # Never inherit a pinned EGL vendor from the desktop session.
 unset __EGL_VENDOR_LIBRARY_FILENAMES

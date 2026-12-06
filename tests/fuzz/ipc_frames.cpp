@@ -1,8 +1,10 @@
 // The control socket accepts length-prefixed JSON frames from any process of the same user.
 // The harness runs the real server on its own event-loop thread, in a private runtime
 // directory, and sends each input as a raw byte stream on a fresh connection. It then checks
-// that the server closes the connection after a half-close, and that every reply is one
-// well-formed frame holding a JSON object with an id and exactly one of result or error.
+// that the server closes the connection after a half-close, that every reply is one
+// well-formed frame holding a JSON object with an id and exactly one of result or error, that
+// every error reply was also reported to the rejection callback, and that the policy never lets
+// a sensitive method run.
 
 #include <algorithm>
 #include <atomic>
@@ -52,8 +54,9 @@ public:
             {"echo", {jgt::ipc::MethodClass::Action, [](const Json& params) -> jgt::Result<Json> {
                  return params;
              }}},
-            {"secret", {jgt::ipc::MethodClass::Sensitive, [](const Json&) -> jgt::Result<Json> {
-                 return Json{{"leaked", true}};
+            {"secret", {jgt::ipc::MethodClass::Sensitive, [this](const Json&) -> jgt::Result<Json> {
+                 sensitiveCalls_.fetch_add(1);
+                 return Json{{"ran", true}};
              }}},
         };
         auto policy = [](std::string_view, jgt::ipc::MethodClass classification, const Json& params) {
@@ -86,12 +89,16 @@ public:
         return fd;
     }
 
+    unsigned rejections() const noexcept { return rejections_.load(); }
+    unsigned sensitiveCalls() const noexcept { return sensitiveCalls_.load(); }
+
 private:
     std::filesystem::path directory_;
     std::string socket_;
     std::unique_ptr<jgt::core::EventLoop> loop_;
     std::unique_ptr<jgt::ipc::Server> server_;
     std::atomic<unsigned> rejections_{0};
+    std::atomic<unsigned> sensitiveCalls_{0};
     std::thread thread_;
 };
 
@@ -108,8 +115,6 @@ std::vector<Json> checkReplies(std::string_view bytes) {
         const auto reply = jgt::core::detail::BoundedJson::parse(bytes.substr(0, size), 64);
         JGT_FUZZ_CHECK(reply && reply->is_object() && reply->size() == 2 && reply->contains("id"));
         JGT_FUZZ_CHECK(reply->contains("result") != reply->contains("error"));
-        // A sensitive method is never allowed by this policy.
-        JGT_FUZZ_CHECK(!reply->contains("result") || !(*reply)["result"].contains("leaked"));
         bytes.remove_prefix(size);
         replies.push_back(std::move(*reply));
     }
@@ -122,6 +127,7 @@ constexpr std::string_view helloRequest = R"({"id":1,"method":"hello","params":{
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     static Harness harness;
+    const auto rejectionsBefore = harness.rejections();
     const auto fd = harness.connect();
     for (std::size_t sent = 0; sent < size;) {
         const auto count = ::send(fd.get(), data + sent, size - sent, MSG_NOSIGNAL);
@@ -157,6 +163,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         JGT_FUZZ_CHECK(replies.size() <= 64 * (jgt::ipc::maxResponse + 4));
     }
     const auto parsed = checkReplies(replies);
+    // The server reports each error before it queues the reply, and before it closes the
+    // connection, so every error reply seen here has already been reported.
+    const auto errors = std::ranges::count_if(parsed, [](const Json& reply) { return reply.contains("error"); });
+    JGT_FUZZ_CHECK(harness.rejections() - rejectionsBefore >= static_cast<unsigned>(errors));
+    // The policy allows only Action methods, so a sensitive handler never runs.
+    JGT_FUZZ_CHECK(harness.sensitiveCalls() == 0);
     // An input that opens with a valid handshake must get the handshake result first. This also
     // proves that the harness reaches the server rather than failing before dispatch.
     const auto input = jgt::fuzz::text(data, size);

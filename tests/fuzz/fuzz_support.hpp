@@ -19,6 +19,14 @@
 
 namespace jgt::fuzz {
 
+// Ends the run with CTest's skip status when the code under test is not built or cannot start,
+// so a replay never passes without exercising it.
+[[noreturn]] inline void unavailable(const char* what) noexcept {
+    std::fprintf(stderr, "SKIP: %s\n", what);
+    std::fflush(stderr);
+    std::_Exit(77);
+}
+
 inline std::string_view text(const std::uint8_t* data, std::size_t size) noexcept {
     return {reinterpret_cast<const char*>(data), size};
 }

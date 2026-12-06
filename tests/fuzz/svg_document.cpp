@@ -10,7 +10,10 @@
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     static const auto rasterizer = jgt::engine::SvgRasterizer::createDefault();
-    if (!rasterizer || size < 1) {
+    if (!rasterizer) {
+        jgt::fuzz::unavailable("no SVG backend is available");
+    }
+    if (size < 1) {
         return 0;
     }
     const jgt::engine::PhysicalSize target{8 + data[0] % 32, 8 + data[0] / 8 % 32};

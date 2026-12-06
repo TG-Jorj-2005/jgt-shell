@@ -49,12 +49,13 @@ foreach(target IN LISTS jgt_fuzz_targets)
     if(JGT_BUILD_FUZZERS)
         target_compile_options(${executable} PRIVATE -fsanitize=fuzzer)
         target_link_options(${executable} PRIVATE -fsanitize=fuzzer)
-        add_test(NAME "fuzz_replay_${target}" COMMAND ${executable} -runs=0 "${corpus}")
+        # A fixed seed and no shuffle keep the replay order stable, as the replay driver does.
+        add_test(NAME "fuzz_replay_${target}" COMMAND ${executable} -runs=0 -seed=1 -shuffle=0 "${corpus}")
     else()
         target_sources(${executable} PRIVATE replay_main.cpp)
         add_test(NAME "fuzz_replay_${target}" COMMAND ${executable} "${corpus}")
     endif()
     # A UBSan report must fail the replay, not only print.
     set_tests_properties("fuzz_replay_${target}" PROPERTIES LABELS "unit;fuzz" TIMEOUT 60
-        ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
+        SKIP_RETURN_CODE 77 ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
 endforeach()
