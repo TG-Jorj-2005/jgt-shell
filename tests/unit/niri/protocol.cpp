@@ -50,7 +50,7 @@ TEST_CASE("niri event model applies baselines and focus changes", "[unit]") {
     CHECK_FALSE(model.complete());
 
     REQUIRE(model.apply(R"({"WindowsChanged":{"windows":[
-        {"id":7,"workspace_id":8,"title":"private","app_id":"app","is_focused":true,"is_urgent":false,
+        {"id":7,"workspace_id":8,"title":"private","app_id":"app","is_focused":true,"is_urgent":false,"is_fullscreen":true,
          "pid":123,"is_floating":false,"layout":{},"focus_timestamp":null}]}})").value());
     REQUIRE(model.apply(R"({"KeyboardLayoutsChanged":{"keyboard_layouts":{"names":["US","RO"],"current_idx":0}}})").value());
     REQUIRE(model.complete());
@@ -80,7 +80,9 @@ TEST_CASE("niri event model applies baselines and focus changes", "[unit]") {
     CHECK(snapshot.windows[0].id == WindowId{7, 19});
     CHECK(snapshot.windows[0].workspace == WorkspaceId{8, 19});
     CHECK_FALSE(snapshot.windows[0].focused);
+    CHECK(snapshot.windows[0].fullscreen);
     CHECK(snapshot.windows[1].focused);
+    CHECK_FALSE(snapshot.windows[1].fullscreen);
 
     REQUIRE(model.apply(R"({"WindowFocusChanged":{"id":7}})").value());
     CHECK(model.snapshot().windows[0].focused);

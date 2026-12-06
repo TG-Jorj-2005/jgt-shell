@@ -102,8 +102,13 @@ int main(int argc, char** argv) {
                 if (!task) (*loop)->stop();
             } else if (item.summary == "finish") {
                 if (scenario == "incumbent") done = sawIncumbent;
+                // The timed "expiring" card moved to the center history and stays
+                // unread there until the center is opened, alongside "finish".
                 else done = invokedResident && invokedNonresident && value.doNotDisturb &&
-                            !item.showToast && value.unreadCount == 1 && value.notifications.size() == 1;
+                            !item.showToast && value.unreadCount == 2 && value.notifications.size() == 1 &&
+                            value.history.size() == 1 && value.history.front().summary == "expiring" &&
+                            value.history.front().expired && value.history.front().unread &&
+                            value.history.front().actions.empty();
                 (*loop)->stop();
             }
         }

@@ -118,6 +118,7 @@ bool window(const Json& value, WindowInfo& item, std::uint64_t generation) {
         !field(value, "layout").is_object() || !timestamp(field(value, "focus_timestamp"))) {
         return false;
     }
+    if (value.contains("is_fullscreen") && !read(value, "is_fullscreen", item.fullscreen)) return false;
     if (workspaceId) {
         item.workspace = WorkspaceId{*workspaceId, generation};
     }

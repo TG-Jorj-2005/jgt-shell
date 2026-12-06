@@ -82,6 +82,8 @@ struct ConfigSnapshot {
     struct Wallpaper {
         std::optional<std::string> path;
         std::string color = "#080808";
+        std::optional<std::string> directory;
+        int intervalMinutes = 0;
         bool operator==(const Wallpaper&) const = default;
     } wallpaper;
     struct Layout {
@@ -93,10 +95,17 @@ struct ConfigSnapshot {
     struct MonitorOverride {
         detail::SettingsOverride<Bar, bool, Edge, double, std::vector<BarWidget>> bar;
         detail::SettingsOverride<Dock, bool, Edge, double, int, std::vector<std::string>> dock;
-        detail::SettingsOverride<Wallpaper, std::optional<std::string>, std::string> wallpaper;
+        detail::SettingsOverride<Wallpaper, std::optional<std::string>, std::string, int> wallpaper;
     };
     std::map<std::string, MonitorOverride, std::less<>> monitors;
     Layout effective(std::string_view monitorKey) const;
+    struct Notifications {
+        enum class Mode { Bridge, Server, Disabled };
+        Mode mode = Mode::Bridge;
+        bool popups = true;
+        bool doNotDisturb = false;
+        std::optional<std::string> output;
+    } notifications;
     struct Graphics {
         SoftwareRendering softwareRendering = SoftwareRendering::Notify;
         EglVendor eglVendor = EglVendor::Auto;

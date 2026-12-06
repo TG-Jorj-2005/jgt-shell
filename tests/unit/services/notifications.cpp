@@ -219,7 +219,16 @@ TEST_CASE("Notification expiry uses the clock and DND preserves critical toasts"
     now += 5s;
     CHECK(model.expire().size() == 1);
     CHECK_FALSE(model.nextExpiry());
-    CHECK(model.snapshot(NotificationMode::Server, true).unreadCount == 2);
+    snapshot = model.snapshot(NotificationMode::Server, true);
+    CHECK(snapshot.notifications.size() == 2);
+    REQUIRE(snapshot.history.size() == 2);
+    CHECK(snapshot.unreadCount == 4);
+    CHECK(snapshot.history.front().expired);
+    CHECK_FALSE(snapshot.history.front().showToast);
+    CHECK(model.markRead());
+    CHECK(model.snapshot(NotificationMode::Server, true).unreadCount == 0);
+    CHECK(model.dismissExpired(snapshot.history.front().target));
+    CHECK(model.snapshot(NotificationMode::Server, true).history.size() == 1);
 }
 
 TEST_CASE("Notification sender credit and the notification list stay bounded", "[unit][notifications]") {

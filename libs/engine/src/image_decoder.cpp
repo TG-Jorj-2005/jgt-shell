@@ -261,6 +261,31 @@ Result<ReservedImage> detail::ImageFile::decodeRaster(PhysicalSize target, const
     return std::unexpected(limit);
 }
 
+Result<ReservedImage> ImageDecoder::decodeReserved(std::span<const std::byte> input, PhysicalSize target,
+    const os::MemoryLedger& ledger, const os::CancellationToken& stop) {
+    auto bytes = pixelBytes(target);
+    if (!bytes) return std::unexpected(bytes.error());
+    auto info = inspect(input);
+    if (!info) return std::unexpected(info.error());
+    auto output = ledger.reserve(*bytes);
+    auto scratch = ledger.reserve(info->scratch + (info->codec == Codec::Webp ? 2 * input.size() : 0));
+    if (!output || !scratch) return std::unexpected(limit);
+    auto image = engine::decode(input, info->codec, target, *bytes, &stop);
+    if (!image) return std::unexpected(image.error());
+    return ReservedImage{std::move(*output), std::move(*image)};
+}
+
+Result<ReservedImage> ImageDecoder::load(os::UniqueFd fd, PhysicalSize target,
+    const os::MemoryLedger& ledger, const os::CancellationToken& stop) {
+    auto bytes = pixelBytes(target);
+    if (!bytes) return std::unexpected(bytes.error());
+    auto output = ledger.reserve(*bytes);
+    if (!output) return std::unexpected(limit);
+    auto identity = identify(fd.get(), encodedLimit);
+    if (!identity) return std::unexpected(identity.error());
+    return detail::ImageFile{std::move(fd), *identity}.decodeRaster(target, ledger, std::move(*output), stop);
+}
+
 Result<ReservedImage> ImageDecoder::load(const std::filesystem::path& path, PhysicalSize target,
                                          const os::MemoryLedger& ledger, const os::CancellationToken& stop) {
     auto bytes = pixelBytes(target);

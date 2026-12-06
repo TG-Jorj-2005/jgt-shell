@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import signal
 import socket
@@ -151,13 +152,18 @@ class OutputPointer:
                      wayland_message(manager, 2, struct.pack("=III", 0, target, self.object_id)))
 
     def click(self, x, y, width, height):
+        self.move(x, y, width, height)
         now = time.monotonic_ns() // 1_000_000 & 0xFFFFFFFF
-        motion = wayland_message(self.object_id, 1, struct.pack("=IIIII", now, x, y, width, height))
         frame = wayland_message(self.object_id, 4)
         button = 272  # BTN_LEFT
         press = wayland_message(self.object_id, 2, struct.pack("=III", now, button, 1))
         release = wayland_message(self.object_id, 2, struct.pack("=III", now, button, 0))
-        self.sock.sendall(motion + frame + press + frame + release + frame)
+        self.sock.sendall(press + frame + release + frame)
+
+    def move(self, x, y, width, height):
+        now = time.monotonic_ns() // 1_000_000 & 0xFFFFFFFF
+        motion = wayland_message(self.object_id, 1, struct.pack("=IIIII", now, x, y, width, height))
+        self.sock.sendall(motion + wayland_message(self.object_id, 4))
 
 
 class VirtualKeyboard:
@@ -905,6 +911,105 @@ def control_center_and_osd(args, env, sway, fake, pointer, keyboard, expect, tim
 
 
 @contextmanager
+def desktop_test_bus(path, timeout):
+    address = f"unix:path={path}"
+    with subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--nopidfile",
+                           f"--address={address}", "--print-address=1"],
+                          stdout=subprocess.PIPE, text=True) as daemon:
+        try:
+            assert select.select([daemon.stdout], [], [], timeout)[0], "private bus startup timed out"
+            assert daemon.stdout.readline().strip().split(",")[0] == address, "unexpected private bus address"
+            yield address
+        finally:
+            if daemon.poll() is None:
+                daemon.terminate()
+                try:
+                    daemon.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    daemon.kill()
+
+
+def desktop_test_config(runtime):
+    directory = runtime / "data/wallpapers"
+    directory.mkdir()
+    write_png(directory / "a.png", 64, 36)
+    write_png(directory / "b.png", 32, 18)
+    outside = directory.parent / "outside.png"
+    write_png(outside, 16, 9)
+    (directory / "escape.png").symlink_to(outside)
+    config = runtime / "config/jgt-shell/config.json"
+    config.parent.mkdir(mode=0o700, exist_ok=True)
+    config.write_text(json.dumps({
+        "schemaVersion": 1,
+        "bar": {"widgetOrder": ["workspaces", "notifications"]},
+        "notifications": {"mode": "server", "output": OUTPUT},
+        "dock": {"enabled": False},
+        "monitors": {MONITOR_KEY: {"dock": {"enabled": True, "autoHide": True, "hideDelayMs": 150},
+                                   "wallpaper": {"directory": str(directory), "path": str(directory / "a.png")}}},
+    }))
+
+
+def notifications_dock_wallpaper(runtime, fake, pointer, rect, expect, timeout, client, mock):
+    def output_matches(predicate, description):
+        return outputs(expect(lambda status: OUTPUT in outputs(status)
+                              and predicate(outputs(status)[OUTPUT]), description))[OUTPUT]
+
+    def action(method, **params):
+        assert shell_request(runtime, timeout, method, params)["accepted"]
+
+    def dock_hidden(output):
+        return not output["dock_visible"] and output["dock_trigger"]
+
+    def move(x, y):
+        pointer.move(x, y, rect["width"], rect["height"])
+
+    output_matches(lambda out: out["notifications_state"] == "server" and dock_hidden(out),
+                   "notification server and hidden dock")
+    server = mock.endpoint(client)
+    signals = []
+    client.add_signal_receiver(lambda *args: signals.append(args), "ActionInvoked", mock.NAME, mock.NAME, mock.PATH)
+    marker = "jgt-private-notification-summary"
+    mock.notify(server, marker, timeout=2200)
+    output_matches(lambda out: out["notification_popups"] == 1 and out["notifications_unread"] == 1,
+                   "timed notification popup and unread widget count")
+    output_matches(lambda out: out["notification_popups"] == 0, "expired popup")
+    action("notifications.toggle")
+    output_matches(lambda out: out["notification_center_open"] and out["notification_center_entries"] == 1
+                   and out["notifications_unread"] == 0, "expired notification in center history")
+    assert marker not in json.dumps(shell_status(runtime, timeout)), "private summary in status"
+    action("notifications.toggle")
+    output_matches(lambda out: not out["notification_center_open"], "closed notification center")
+
+    notification_id = mock.notify(server, marker, actions=["default", "Open"])
+    output_matches(lambda out: out["notification_popups"] == 1, "actionable notification popup")
+    pointer.click(rect["width"] - 150, 25, rect["width"], rect["height"])
+    mock.until(lambda: signals == [(notification_id, "default")])
+    output_matches(lambda out: out["notification_popups"] == 0, "popup dismissed after default action")
+
+    move(rect["width"] // 2, rect["height"] - 1)
+    output_matches(lambda out: out["dock_visible"], "dock revealed on edge motion")
+    move(rect["width"] // 2, rect["height"] // 2)
+    output_matches(dock_hidden, "dock hidden after pointer leaves")
+    windows = fake.windows()
+    for window in windows:
+        window["is_fullscreen"] = window["is_focused"]
+    assert fake.emit({"WindowsChanged": {"windows": windows}})
+    output_matches(lambda out: not out["dock_trigger"] and not out["dock_visible"], "fullscreen suppresses dock")
+    assert fake.emit({"WindowsChanged": {"windows": fake.windows()}})
+    output_matches(dock_hidden, "dock trigger restored after fullscreen")
+
+    before = output_matches(lambda out: out["wallpaper_state"] == "current", "initial wallpaper")["wallpaper_id"]
+    action("wallpaper.next")
+    after = output_matches(lambda out: out["wallpaper_id"] != before, "next wallpaper committed")["wallpaper_id"]
+    action("wallpaper.set", path="escape.png")
+    output_matches(lambda out: out["wallpaper_selection"] == "unavailable" and out["wallpaper_id"] == after,
+                   "symlink selection rejected without changing wallpaper")
+    action("wallpaper.gallery")
+    output_matches(lambda out: out["wallpaper_gallery_open"] and out["wallpaper_gallery_count"] == 2
+                   and out["wallpaper_thumbnails"] == 2, "gallery rendered with worker-decoded thumbnails")
+
+
+@contextmanager
 def start_shell(binary, env, log, *, stats=False):
     with log.open("wb") as output:
         command = [binary, "--stats-on-exit"] if stats else [binary]
@@ -968,13 +1073,35 @@ def run(args, runtime, wayland, log):
             assert "JGT-GPU-001" in log.read_text(), "missing EGL initialization diagnostic"
             return
 
-        if args.mode in ("lifecycle", "fractional", "ledger-pressure", "wallpaper-reconfigure"):
+        if args.mode in ("lifecycle", "fractional", "ledger-pressure", "wallpaper-reconfigure",
+                         "notifications_dock_wallpaper"):
             sway = Sway(wait_for(lambda _: sway_socket(runtime), "private Sway IPC socket", timeout))
             assert set(sway.outputs()) == {OUTPUT}, "expected one initial headless output"
             if args.mode == "lifecycle" and not sway.has_capability(1):
                 pointer = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
                 enable_virtual_pointer(pointer, wayland, timeout)
                 wait_for(lambda _: sway.has_capability(1), "pointer capability on seat0", timeout)
+        if args.mode == "notifications_dock_wallpaper":
+            if not shutil.which("dbus-daemon"):
+                raise Skip("dbus-daemon unavailable")
+            sys.path.insert(0, str(Path(__file__).parent / "dbus"))
+            try:
+                import mock_notifications as mock
+            except SystemExit as error:
+                if error.code == 77:
+                    raise Skip("notification mock dependencies unavailable") from error
+                raise
+            finally:
+                sys.path.pop(0)
+            session = stack.enter_context(desktop_test_bus(runtime / "session-bus", timeout))
+            system = stack.enter_context(desktop_test_bus(runtime / "system-bus", timeout))
+            env.update(DBUS_SESSION_BUS_ADDRESS=session, DBUS_SYSTEM_BUS_ADDRESS=system)
+            mock.DBusGMainLoop(set_as_default=True)
+            client = stack.enter_context(closing(mock.dbus.bus.BusConnection(session)))
+            sock = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+            pointer = OutputPointer(sock, wayland, OUTPUT, timeout)
+            wait_for(lambda _: sway.has_capability(1), "pointer capability on seat0", timeout)
+            desktop_test_config(runtime)
         workspace_output = OUTPUT
         if args.mode == "control_center_and_osd":
             try:
@@ -1055,8 +1182,12 @@ def run(args, runtime, wayland, log):
             assert "PRIVATE_MOCK_TRACK_" not in log.read_text()
         elif args.mode == "monitor-layout-privacy":
             monitor_layout_and_privacy(fake, expect)
+        elif args.mode == "notifications_dock_wallpaper":
+            notifications_dock_wallpaper(runtime, fake, pointer, sway.outputs()[OUTPUT], expect, timeout, client, mock)
         elif args.mode == "corrupt-config":
-            status = expect(lambda item: rendered_outputs(item, {OUTPUT}), "default shell surfaces")
+            status = expect(lambda item: item["ready"] and outputs(item).get(OUTPUT, {}).get("bar_frames", 0) > 0
+                            and outputs(item)[OUTPUT]["surfaces"] == 2 and outputs(item)[OUTPUT]["dock_trigger"],
+                            "default shell surfaces and hidden dock")
             assert outputs(status)[OUTPUT]["bar_height"] == 40 and not status["safe_mode"], status
             check_invalid_archive(config, invalid)
             assert "JGT-CONFIG-001" in log.read_text(), "missing invalid config diagnostic"
@@ -1065,6 +1196,9 @@ def run(args, runtime, wayland, log):
 
         process.send_signal(signal.SIGTERM)
         assert process.wait(timeout=timeout) == 0, f"SIGTERM produced exit status {process.returncode}"
+        if args.mode == "notifications_dock_wallpaper":
+            shell_log = log.read_text()
+            assert "jgt-private-notification-summary" not in shell_log and "A & B" not in shell_log
         if check_startup:
             payloads = (json.loads(line) for line in log.read_text().splitlines() if line.startswith("{"))
             stats = next((payload for payload in payloads if "frames_rendered" in payload), {})
@@ -1078,7 +1212,7 @@ def main():
     parser.add_argument("shell")
     parser.add_argument("mode", choices=("lifecycle", "fractional", "corrupt-config", "gpu-failure", "unicode",
                                          "ledger-pressure", "wallpaper-reconfigure", "monitor-layout-privacy",
-                                         "control_center_and_osd"))
+                                         "control_center_and_osd", "notifications_dock_wallpaper"))
     parser.add_argument("--mesa-vendor", required=True)
     parser.add_argument("--jgtctl")
     parser.add_argument("--sanitized", action="store_true")
@@ -1088,7 +1222,8 @@ def main():
     log = runtime / "shell-e2e.log"
     try:
         if (args.mode in ("lifecycle", "fractional", "ledger-pressure", "wallpaper-reconfigure",
-                           "control_center_and_osd") and not shutil.which("swaymsg")):
+                           "control_center_and_osd", "notifications_dock_wallpaper")
+                and not shutil.which("swaymsg")):
             raise Skip("swaymsg unavailable")
         run(args, runtime, wayland, log)
     except Skip as error:
@@ -1206,7 +1341,7 @@ if __name__ == "__main__":
             # These modes click the top bar at fixed surface coordinates; the schema default is bottom.
             config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
             config.parent.mkdir(mode=0o700, exist_ok=True)
-            config.write_text('{"schemaVersion":1,"bar":{"position":"top"}}')
+            config.write_text('{"schemaVersion":1,"bar":{"position":"top"},"dock":{"autoHide":false}}')
         elif len(sys.argv) > 2 and sys.argv[2] == "wallpaper-reconfigure":
             config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
             config.parent.mkdir(mode=0o700, exist_ok=True)
@@ -1227,5 +1362,10 @@ if __name__ == "__main__":
             # The Lite profile has the smallest image ledger (ADR-0014).
             config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
             config.parent.mkdir(mode=0o700, exist_ok=True)
-            config.write_text('{"schemaVersion":1,"profiles":{"graphics":{"mode":"lite"}}}')
+            config.write_text('{"schemaVersion":1,"profiles":{"graphics":{"mode":"lite"}},"dock":{"autoHide":false}}')
+        elif len(sys.argv) > 2 and sys.argv[2] in ("unicode", "control_center_and_osd"):
+            # rendered_outputs() counts a mapped dock; the schema default hides it.
+            config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
+            config.parent.mkdir(mode=0o700, exist_ok=True)
+            config.write_text('{"schemaVersion":1,"dock":{"autoHide":false}}')
         sys.exit(main())

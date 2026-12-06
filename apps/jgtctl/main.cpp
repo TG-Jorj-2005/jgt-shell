@@ -306,7 +306,8 @@ int validate(const os::XdgPaths& paths, const char* path) {
 
 int usage() {
     std::cerr << "Usage: jgtctl version | doctor [--json] | config validate [path] | status |\n"
-                 "       bar focus [OUTPUT] | control-center toggle | recovery restore --last-known-good |\n"
+                 "       bar focus [OUTPUT] | control-center toggle | notifications toggle |\n"
+                 "       wallpaper next|set PATH|gallery | recovery restore --last-known-good |\n"
                  "       recovery safe-mode --clear | migrate --from DIRECTORY [--apply] | shortcuts export\n";
     return Usage;
 }
@@ -403,6 +404,13 @@ int run(int argc, char** argv) {
     }
     if (command == "status" && argc == 2) {
         return request(*paths, "status");
+    }
+    // notifications toggle and wallpaper next resolve through shortcutSchema above.
+    if (command == "wallpaper" && argc == 3 && std::string_view(argv[2]) == "gallery") {
+        return request(*paths, "wallpaper.gallery");
+    }
+    if (command == "wallpaper" && argc == 4 && std::string_view(argv[2]) == "set") {
+        return request(*paths, "wallpaper.set", Json{{"path", argv[3]}});
     }
     if (command == "bar" && (argc == 3 || argc == 4) && std::string_view(argv[2]) == "focus") {
         return request(*paths, "bar.focus", argc == 4 ? Json{{"output", argv[3]}} : Json::object());

@@ -44,6 +44,8 @@ struct Notification {
     bool transient = false;
     bool unread = true;
     bool showToast = true;
+    bool stickyToast = false;
+    bool expired = false;
 };
 
 struct NotificationState {
@@ -53,6 +55,7 @@ struct NotificationState {
     bool doNotDisturb = false;
     std::size_t unreadCount = 0;
     std::vector<Notification> notifications;
+    std::vector<Notification> history;
 };
 
 // Owns a dedicated session-bus connection. All calls and observations belong to the loop thread.
@@ -60,7 +63,7 @@ class NotificationService final : public core::Module {
 public:
     explicit NotificationService(core::EventLoop&, NotificationMode = NotificationMode::Bridge,
                                  std::optional<std::string> address = {},
-                                 core::MonotonicNow now = core::monoNow);
+                                 core::MonotonicNow now = core::monoNow, bool initialDnd = false);
     ~NotificationService() override;
 
     core::ModuleDescriptor descriptor() const override;
@@ -72,6 +75,7 @@ public:
     core::ResourceUsage resources() const noexcept override;
 
     const core::Observable<NotificationState>& state() const noexcept;
+    void markRead();
     Result<void> dismiss(NotificationTarget, core::MonoTime deadline);
     Result<void> dismissAll(core::MonoTime deadline);
     Result<void> invokeAction(NotificationTarget, std::string_view key, core::MonoTime deadline);

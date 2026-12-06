@@ -8,6 +8,8 @@
 
 namespace jgt::engine {
 
+bool validUtf8(std::string_view text) noexcept;
+
 struct TextRequest {
     std::string_view text;
     std::string_view family = "sans-serif";

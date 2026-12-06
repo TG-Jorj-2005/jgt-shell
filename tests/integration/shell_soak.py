@@ -236,6 +236,12 @@ def soak(args, runtime, log):
         env["GLIBC_TUNABLES"] = ":".join(filter(None, (env.get("GLIBC_TUNABLES"),
                                                          "glibc.malloc.mmap_threshold=1048576")))
 
+    # Keep the dock mapped (the schema default auto-hides it) so every cycle exercises the
+    # same three surfaces as the Task 3 soak baseline.
+    config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
+    config.parent.mkdir(mode=0o700, exist_ok=True)
+    config.write_text('{"schemaVersion":1,"dock":{"autoHide":false}}')
+
     with ExitStack() as stack:
         path = runtime / "fake-niri.sock"
         fake = stack.enter_context(closing(FakeNiri(OUTPUT, 1280, 720, ("soak-a", "soak-b"))))

@@ -6,6 +6,7 @@
 
 #include <jgt/engine/geometry.hpp>
 #include <jgt/os/worker_pool.hpp>
+#include <jgt/os/unique_fd.hpp>
 
 namespace jgt::engine {
 
@@ -29,9 +30,13 @@ public:
     static Result<std::size_t> pixelBytes(PhysicalSize);
     static Result<DecodedImage> decode(std::span<const std::byte>, PhysicalSize,
                                        const os::CancellationToken* = nullptr);
+    static Result<ReservedImage> decodeReserved(std::span<const std::byte>, PhysicalSize,
+        const os::MemoryLedger&, const os::CancellationToken&);
     // For worker callers. Holds output bytes against the ledger until the result is consumed.
     static Result<ReservedImage> load(const std::filesystem::path&, PhysicalSize,
                                       const os::MemoryLedger&, const os::CancellationToken&);
+    static Result<ReservedImage> load(os::UniqueFd, PhysicalSize, const os::MemoryLedger&,
+                                      const os::CancellationToken&);
 };
 
 } // namespace jgt::engine

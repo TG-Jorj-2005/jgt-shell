@@ -232,7 +232,7 @@ bool wallpaperField(std::string_view key, const Json& item, const Json::json_poi
     using Wallpaper = ConfigSnapshot::Wallpaper;
     const auto* string = item.get_ptr<const std::string*>();
     if (key == "path" || key == "directory") {
-        set(&Wallpaper::path, [&](auto& value) {
+        set(key == "path" ? &Wallpaper::path : &Wallpaper::directory, [&](auto& value) {
             if (item.is_null()) {
                 value.reset();
             } else if (string && safeText(*string, 4096)) {
@@ -241,6 +241,8 @@ bool wallpaperField(std::string_view key, const Json& item, const Json::json_poi
                 v.issue(path.to_string());
             }
         });
+    } else if (key == "intervalMinutes") {
+        set(&Wallpaper::intervalMinutes, [&](auto& value) { v.number(item, path, value, 0, 1440); });
     } else if (key == "color" || key == "backgroundColor") {
         set(&Wallpaper::color, [&](auto& value) {
             if (string && color(*string)) {
@@ -250,7 +252,7 @@ bool wallpaperField(std::string_view key, const Json& item, const Json::json_poi
             }
         });
     } else {
-        return v.unsupported(key, path, {"enabled", "intervalMinutes", "shuffle", "fadeMs",
+        return v.unsupported(key, path, {"enabled", "shuffle", "fadeMs",
                                         "fillMode", "dynamicPalette", "collectionId"});
     }
     return true;
@@ -334,7 +336,7 @@ void fields(const Json& json, ConfigSnapshot& out, Validator& v) {
         }
         constexpr std::string_view groups[] = {
             "general", "profiles", "graphics", "render",
-            "diagnostics", "accessibility"
+            "diagnostics", "accessibility", "notifications"
         };
         if (std::ranges::find(groups, group) == std::end(groups)) {
             return false;
@@ -359,6 +361,16 @@ void fields(const Json& json, ConfigSnapshot& out, Validator& v) {
                     }
                     return true;
                 });
+            } else if (group == "notifications" && key == "mode") {
+                v.choice(item, pointer, out.notifications.mode, {"bridge", "server", "disabled"});
+            } else if (group == "notifications" && key == "toasts") {
+                v.flag(item, pointer, out.notifications.popups);
+            } else if (group == "notifications" && key == "doNotDisturb") {
+                v.flag(item, pointer, out.notifications.doNotDisturb);
+            } else if (group == "notifications" && key == "output") {
+                if (item.is_null()) out.notifications.output.reset();
+                else if (string && !string->empty() && safeText(*string, 255)) out.notifications.output = *string;
+                else v.issue(pointer.to_string());
             } else if (group == "graphics" && key == "softwareRendering") {
                 v.choice(item, pointer, out.graphics.softwareRendering, {"notify", "refuse", "allow"});
             } else if (group == "graphics" && key == "eglVendor") {

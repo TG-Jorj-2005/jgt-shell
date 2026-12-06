@@ -9,6 +9,7 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <utility>
 
 namespace jgt::engine {
 namespace {
@@ -58,13 +59,16 @@ struct TextShaper::Impl {
 TextShaper::TextShaper() : impl_(std::make_unique<Impl>()) {}
 TextShaper::~TextShaper() = default;
 
+bool validUtf8(std::string_view text) noexcept {
+    return text.empty() || (std::in_range<gssize>(text.size()) &&
+        g_utf8_validate(text.data(), static_cast<gssize>(text.size()), nullptr));
+}
+
 Result<ShapedText> TextShaper::shape(const TextRequest& request) const try {
     if (request.text.size() > maxTextBytes || request.family.size() > 256 ||
         request.size <= 0 || request.size > maxFontSize || !std::isfinite(request.size) ||
         std::isnan(request.maxWidth) || request.maxWidth < 0 || request.maxLines > 4096 ||
-        request.family.find('\0') != std::string_view::npos ||
-        (!request.text.empty() &&
-         !g_utf8_validate(request.text.data(), static_cast<gssize>(request.text.size()), nullptr))) {
+        request.family.find('\0') != std::string_view::npos || !validUtf8(request.text)) {
         return fail(ErrorCode::CORE_003, "Invalid or oversized text shaping request");
     }
     if (request.text.empty()) {

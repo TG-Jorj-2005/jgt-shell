@@ -51,6 +51,7 @@ struct WindowInfo {
     std::optional<std::string> title;
     bool focused = false;
     bool urgent = false;
+    bool fullscreen = false;
 };
 
 enum class CastKind { PipeWire, WlrScreencopy, Unknown };

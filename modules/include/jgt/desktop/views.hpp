@@ -15,9 +15,10 @@ namespace jgt::desktop {
 struct ToggleCalendar {};
 struct CloseCalendar {};
 struct ToggleControlCenter {};
+struct ToggleNotifications {};
 class MediaWidget;
 using Intent = std::variant<platform::FocusWorkspace, platform::FocusWindow,
-                            ToggleCalendar, CloseCalendar, ToggleControlCenter>;
+                            ToggleCalendar, CloseCalendar, ToggleControlCenter, ToggleNotifications>;
 using IntentSink = std::function<void(Intent)>;
 
 class Style {
@@ -55,6 +56,7 @@ public:
     void updateControls(const ControlSnapshots&);
     bool mediaVisible() const noexcept;
     void update(const platform::CompositorSnapshot*, std::string_view output);
+    void setNotifications(bool available, std::optional<std::size_t> unread);
     void setTime(std::chrono::system_clock::time_point now);
     bool hasClock() const noexcept { return clock_ != nullptr; }
     std::span<const std::string_view> widgets() const noexcept { return widgets_; }
@@ -90,6 +92,7 @@ private:
     engine::Button* clockButton_ = nullptr;
     engine::Label* clock_ = nullptr;
     engine::Label* app_ = nullptr;
+    engine::Label* notifications_ = nullptr;
     engine::Label* privacy_ = nullptr;
     std::optional<PrivacyState> privacyState_;
     std::vector<std::string_view> widgets_;

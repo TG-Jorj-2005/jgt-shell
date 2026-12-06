@@ -2,6 +2,7 @@
 #include "desktop_services.hpp"
 #include "egl_vendor.hpp"
 #include "wallpaper.hpp"
+#include "desktop_panels_state.hpp"
 
 #include <jgt/desktop/volume_osd.hpp>
 
@@ -239,6 +240,17 @@ struct Output {
     View volumeOsd;
     bool closePopup = false;
 
+    // T6c per-output surfaces and state.
+    DockTrigger dockTrigger;
+    View toast, notificationCenter, gallery;
+    std::vector<services::NotificationTarget> toastTargets;
+    bool closeNotificationCenter = false;
+    WallpaperGalleryState wallpaperGallery;
+
+    auto renderViews() {
+        return std::array{&bar, &dock, &popup, &controlCenter, &volumeOsd, &toast, &notificationCenter, &gallery};
+    }
+
     desktop::Bar* barNode() const {
         return bar.scene ? &static_cast<desktop::Bar&>(bar.scene->node()) : nullptr;
     }
@@ -432,6 +444,34 @@ private:
     bool configHealthy() const;
     void scheduleConfigPromotion();
 
+    // T6c desktop surface registration.
+    Result<void> initNotifications();
+    void updateNotificationDemand();
+    void syncNotifications();
+    void notificationAction(services::NotificationTarget, std::string_view);
+    Result<void> toggleNotifications(Output&);
+    Output* actionOutput(std::optional<std::string_view> requested = {});
+    Result<void> desktopPanel(Output&, View&, std::unique_ptr<Node>, std::string_view role,
+                              wayland::Size, bool keyboard, bool pointer = true);
+    void dispatchNotificationCenter(View&, const wayland::InputEvent&);
+    void replacePanelScene(View&, std::unique_ptr<Node>);
+    Result<void> createDockView(Output&);
+    Result<void> syncDock(Output&);
+    void dockPointer(Output&, const wayland::InputEvent&, bool trigger);
+    ipc::Json::object_t desktopStatus(const Output&) const;
+    Result<void> scanGallery(Output&, bool advance);
+    Result<void> selectWallpaper(Output&, std::string);
+    void rotateWallpaper(Output&);
+    Result<void> toggleGallery(Output&);
+    void requestThumbnails(Output&);
+    void syncGallery(Output&);
+    void releaseGalleryTextures(Output&);
+    Result<ipc::Json> desktopAction(std::string_view, const ipc::Json&);
+    static bool desktopActionAllowed(std::string_view, const ipc::Json&);
+
+    NotificationsState notifications_;
+    core::ResourcePolicy surfacePolicy_;
+
     const Options& options_;
     const os::XdgPaths& paths_;
     const config::ConfigSnapshot config_;
@@ -549,6 +589,11 @@ Result<void> Shell::startIpc() {
             if (!toggled) return std::unexpected(toggled.error());
             return Json{{"open", *toggled}};
         }}},
+        // Notification and wallpaper actions; desktopActionAllowed validates their parameters.
+        {"notifications.toggle", {ipc::MethodClass::Action, [this](const Json& p) { return desktopAction("notifications.toggle", p); }}},
+        {"wallpaper.next", {ipc::MethodClass::Action, [this](const Json& p) { return desktopAction("wallpaper.next", p); }}},
+        {"wallpaper.set", {ipc::MethodClass::Action, [this](const Json& p) { return desktopAction("wallpaper.set", p); }}},
+        {"wallpaper.gallery", {ipc::MethodClass::Action, [this](const Json& p) { return desktopAction("wallpaper.gallery", p); }}},
         {"bar.focus", {ipc::MethodClass::Action, [this](const Json& params) { return focusBar(params); }}},
     }, [](std::string_view method, ipc::MethodClass classification, const Json& params) {
         if (classification != ipc::MethodClass::Action || !params.is_object()) {
@@ -558,7 +603,7 @@ Result<void> Shell::startIpc() {
             return params.empty();
         }
         if (method != "bar.focus") {
-            return false;
+            return desktopActionAllowed(method, params);
         }
         if (params.empty()) {
             return true;
@@ -682,9 +727,10 @@ ipc::Json Shell::status() const {
         retainedWallpapers += background;
         awaitingWallpaperRelease += background && output.background.buffer->busy();
         const auto surfaces = static_cast<int>(background) + output.bar.mapped() +
-            output.dock.mapped() + output.popup.mapped() + output.controlCenter.mapped() + output.volumeOsd.mapped();
+            output.dock.mapped() + output.popup.mapped() + output.controlCenter.mapped() + output.volumeOsd.mapped() +
+            output.toast.mapped() + output.notificationCenter.mapped() + output.gallery.mapped();
         const auto* wallpaper = output.background.buffer.get();
-        details.push_back({{"name", output.identity.name}, {"surfaces", surfaces},
+        auto& detail = details.emplace_back(Json{{"name", output.identity.name}, {"surfaces", surfaces},
             {"monitor_key_kind", monitorKeyKindName(output.monitorKeyKind)},
             {"bar_enabled", output.layout.bar.enabled},
             {"bar_position", edgeName(barEdge(output.layout.bar.position))},
@@ -710,6 +756,7 @@ ipc::Json Shell::status() const {
             {"bar_last_swap_damage", lastSwapDamage(output.bar)},
             {"clock_bounds", {clock.x, clock.y, clock.width, clock.height}},
             {"app_label_width", bar ? bar->appLabelWidth() : 0}});
+        detail.update(desktopStatus(output));
     }
     const auto niriStatus = compositor_ ? compositor_->status().snapshot().value : nullptr;
     const auto link = niriStatus ? niriStatus->link : CompositorLink::Unavailable;
@@ -854,6 +901,7 @@ Result<void> Shell::run() {
     if (auto services = desktopServices_.initialize(settings); !services) {
         log(ModuleId::Desktop, services.error().code);
     }
+    if (auto started = initNotifications(); !started) return started;
     if (auto started = startIpc(); !started) {
         return started;
     }
@@ -914,6 +962,11 @@ void Shell::shutdown() {
     ipc_.reset();
     osdTimer_.cancel();
     desktopServices_.shutdown();
+    notifications_.timer.cancel();
+    notifications_.moduleTimer.cancel();
+    notifications_.subscription.cancel();
+    notifications_.hub.reset();
+    notifications_.registry.shutdown();
     barKeyboardTimer_.cancel();
     keyboardBar_ = nullptr;
     clock_.cancel();
@@ -936,6 +989,8 @@ void Shell::shutdown() {
         workers_->stopAccepting();
         for (auto& output : outputs_) {
             output.background.decode.cancel();
+            output.wallpaperGallery.scan.cancel();
+            output.wallpaperGallery.thumbnails.cancel();
         }
         workers_.reset();
     }
@@ -956,6 +1011,7 @@ Result<void> Shell::addOutput(const wayland::Output& identity) {
     if (auto bar = createBar(output); !bar) {
         return bar;
     }
+    rotateWallpaper(output);
     return createDock(output);
 }
 
@@ -1007,6 +1063,13 @@ Result<void> Shell::createBar(Output& output) {
 }
 
 Result<void> Shell::createDock(Output& output) {
+    const auto& settings = output.layout.dock;
+    output.dockTrigger = {};
+    output.dockTrigger.visibility.configure(settings.enabled, settings.autoHide, milliseconds(settings.hideDelayMs));
+    return syncDock(output);
+}
+
+Result<void> Shell::createDockView(Output& output) {
     using wayland::Edge;
     const auto& settings = output.layout.dock;
     if (!settings.enabled) {
@@ -1021,7 +1084,7 @@ Result<void> Shell::createDock(Output& output) {
             ? (settings.position == config::Edge::Left ? Edge::Left : Edge::Right) | Edge::Top | Edge::Bottom
             : (settings.position == config::Edge::Top ? Edge::Top : Edge::Bottom) | Edge::Left | Edge::Right,
         .requestedSize = vertical ? wayland::Size{thickness, 0} : wayland::Size{0, thickness},
-        .exclusiveZone = 0, .exclusiveEdge = {}, .roleNamespace = "jgt-dock",
+        .exclusiveZone = settings.autoHide ? -1 : 0, .exclusiveEdge = {}, .roleNamespace = "jgt-dock",
     });
     if (!dock) {
         return std::unexpected(dock.error());
@@ -1031,6 +1094,9 @@ Result<void> Shell::createDock(Output& output) {
     output.dock.scene = std::make_unique<SceneRoot>(
         std::make_unique<desktop::Dock>(shaper_, style_, sink, vertical));
     style_.apply(*output.dock.scene, config_.accessibility.reducedMotion);
+    static_cast<desktop::Dock&>(output.dock.scene->node()).update(
+        output.dockModel.update(output.layout.dock.showRunning ? snapshot_.get() : nullptr,
+                                output.layout.dock.pinnedApps));
     return observe(*output.dock.surface, output.dock.changes);
 }
 
@@ -1054,6 +1120,10 @@ void Shell::removeOutput(Output& output) {
     if (output.volumeOsd.surface) closeVolumeOsd();
     detach(output.controlCenter);
     detach(output.popup);
+    detach(output.toast);
+    detach(output.notificationCenter);
+    releaseGalleryTextures(output);
+    detach(output.gallery);
     detach(output.dock);
     detach(output.bar);
 }
@@ -1171,6 +1241,10 @@ Result<void> Shell::syncLayouts() {
             stats_.updateStartup(output.background.surface.get());
             output.background.decode.cancel();
             output.background = {};
+            releaseGalleryTextures(output);
+            detach(output.gallery);
+            output.wallpaperGallery = {};
+            rotateWallpaper(output);
             if (auto created = createBackground(output); !created) {
                 return created;
             }
@@ -1199,7 +1273,8 @@ Result<void> Shell::updateDesktop() {
             }
         }
         if (output.dock.scene) {
-            const auto apps = output.dockModel.update(snapshot_.get(), output.layout.dock.pinnedApps);
+            const auto apps = output.dockModel.update(output.layout.dock.showRunning ? snapshot_.get() : nullptr,
+                                                     output.layout.dock.pinnedApps);
             static_cast<desktop::Dock&>(output.dock.scene->node()).update(apps);
         }
     }
@@ -1327,8 +1402,17 @@ void Shell::handleInputs(std::span<const wayland::InputEvent> events) {
         for (auto& output : outputs_) {
             if (output.bar.surface && output.bar.surface->id() == event.surface) {
                 dispatch(output.bar, event, output.barNode());
+            } else if (output.dockTrigger.surface && output.dockTrigger.surface->id() == event.surface) {
+                dockPointer(output, event, true);
             } else if (output.dock.surface && output.dock.surface->id() == event.surface) {
+                dockPointer(output, event, false);
                 dispatch(output.dock, event, nullptr);
+            } else if (output.toast.surface && output.toast.surface->id() == event.surface) {
+                dispatch(output.toast, event, nullptr);
+            } else if (output.notificationCenter.surface && output.notificationCenter.surface->id() == event.surface) {
+                dispatchNotificationCenter(output.notificationCenter, event);
+            } else if (output.gallery.surface && output.gallery.surface->id() == event.surface) {
+                dispatch(output.gallery, event, nullptr);
             } else if (output.popup.surface && !output.closePopup && output.popup.surface->id() == event.surface) {
                 dispatch(output.popup, event, nullptr);
             } else if (output.controlCenter.surface && !closeControlCenter_ &&
@@ -1354,6 +1438,8 @@ void Shell::intent(Output& output, desktop::Intent message) {
             if (auto toggled = toggleControlCenter(&output); !toggled) {
                 log(ModuleId::Desktop, toggled.error().code);
             }
+        } else if constexpr (std::is_same_v<T, desktop::ToggleNotifications>) {
+            if (auto opened = toggleNotifications(output); !opened) log(ModuleId::Desktop, opened.error().code);
         } else if (compositor_ && snapshot_) {
             const auto sent = compositor_->execute(value, [this](Result<void> result) {
                 if (!result) {
@@ -1667,6 +1753,13 @@ void Shell::graphicsRecoveryLog(ErrorCode code, RecoveryResult result, diagnosti
 
 Result<void> Shell::rebuildGraphics(View& failed, ErrorCode cause) {
     atlas_.reset();
+    for (auto& output : outputs_) {
+        if (output.gallery.surface) {
+            output.wallpaperGallery.textures.clear();
+            output.wallpaperGallery.refresh = true;
+            requestThumbnails(output);
+        }
+    }
     if (cause == ErrorCode::GPU_003) {
         if (textures_) {
             textures_->invalidate();
@@ -1683,7 +1776,7 @@ Result<void> Shell::rebuildGraphics(View& failed, ErrorCode cause) {
     textureTick_.cancel();
     textures_.reset();
     for (auto& output : outputs_) {
-        for (auto* view : {&output.bar, &output.dock, &output.popup, &output.controlCenter, &output.volumeOsd}) {
+        for (auto* view : output.renderViews()) {
             view->target.reset();
         }
     }
@@ -1705,7 +1798,7 @@ void Shell::handleRenderFailure(View& failed, Error error) {
         graphicsRecoveryLog(error.code, RecoveryResult::NotAttempted, diagnostics::Level::Error);
         if (auto rebuilt = rebuildGraphics(failed, error.code); rebuilt) {
             for (auto& output : outputs_) {
-                for (auto* view : {&output.bar, &output.dock, &output.popup, &output.controlCenter, &output.volumeOsd}) {
+                for (auto* view : output.renderViews()) {
                     if (view->scene) {
                         view->scene->redraw();
                         view->surface->requestRedraw();
@@ -1846,8 +1939,11 @@ os::WorkerProfile Shell::workerProfile() const noexcept {
 Result<void> Shell::ensureWorkers() {
     const auto profile = workerProfile();
     if (!decodeLedger_) {
-        decodeLedger_.emplace((profile == os::WorkerProfile::Lite ? 24 :
-            profile == os::WorkerProfile::Ultra ? 96 : 48) * mib);
+        const auto graphics = profile == os::WorkerProfile::Lite ? core::GraphicsProfile::Lite :
+            profile == os::WorkerProfile::Ultra ? core::GraphicsProfile::Ultra : core::GraphicsProfile::Balanced;
+        auto policy = surfacePolicy_.evaluate({}, {.graphics = graphics, .energy = {}});
+        if (!policy) return std::unexpected(policy.error());
+        decodeLedger_.emplace(policy->limits.decodeBytes);
     }
     if (!workers_) {
         auto pool = os::WorkerPool::create(loop_, profile, *decodeLedger_);
@@ -1861,36 +1957,62 @@ Result<void> Shell::ensureWorkers() {
 
 void Shell::requestImage(Output& output, std::uint64_t generation, WallpaperGeometry geometry, Color color) {
     auto& background = output.background;
+    auto& gallery = output.wallpaperGallery;
     background.requestedGeometry = geometry;
     if (auto workers = ensureWorkers(); !workers) {
+        if (gallery.pending) {
+            gallery.pending.reset();
+            gallery.failed = true;
+            background.requestedGeometry.reset();
+        }
         log(ModuleId::Desktop, workers.error().code);
         return;
     }
     noteMemoryBurst();
-    auto request = workers_->submit<ReservedImage>({{background.surface->id(), 0}, generation},
+    const auto candidate = gallery.pending ? gallery.pending : gallery.selected;
+    const auto stamp = std::max(generation, gallery.decodeSequence + 1);
+    gallery.decodeSequence = stamp;
+    auto request = workers_->submit<ReservedImage>({{background.surface->id(), 0}, stamp},
         core::deadlineAfter(seconds(3)), os::JobPriority::Interactive, 0,
-        [path = std::filesystem::path(*output.layout.wallpaper.path),
-         size = geometry.pixels, backgroundColor = argb(color),
-         ledger = *decodeLedger_](os::CancellationToken token) {
-            return decodeWallpaper(path, size, backgroundColor, ledger, token);
-        }, [this, &background, geometry](Result<ReservedImage> pixels) {
-            background.decode.cancel();
+        [path = output.layout.wallpaper.path, directory = output.layout.wallpaper.directory,
+         candidate, size = geometry.pixels, backgroundColor = argb(color),
+         ledger = *decodeLedger_](os::CancellationToken token) -> Result<ReservedImage> {
+            if (candidate) {
+                auto source = desktop::openWallpaper(*directory, *candidate);
+                if (!source) return std::unexpected(source.error());
+                return decodeWallpaper(std::move(*source), size, backgroundColor, ledger, token);
+            }
+            return decodeWallpaper(std::filesystem::path(*path), size, backgroundColor, ledger, token);
+        }, [this, &output, geometry](Result<ReservedImage> pixels) {
+            auto& target = output.background;
+            target.decode.cancel();
             noteMemoryBurst();
-            const auto& state = background.surface->current();
+            const auto& state = target.surface->current();
             schedule();
             if (state.closed || WallpaperGeometry(state) != geometry) {
-                background.requestedGeometry.reset();
+                target.requestedGeometry.reset();
                 return;
             }
             if (pixels) {
-                background.image = std::move(*pixels);
+                target.image = std::move(*pixels);
             } else {
+                if (output.wallpaperGallery.pending) {
+                    output.wallpaperGallery.pending.reset();
+                    output.wallpaperGallery.failed = true;
+                    // Reuse the current backdrop if its geometry still matches.
+                    target.requestedGeometry.reset();
+                }
                 log(ModuleId::Desktop, pixels.error().code);
             }
         });
     if (request) {
         background.decode = std::move(*request);
     } else {
+        if (gallery.pending) {
+            gallery.pending.reset();
+            gallery.failed = true;
+            background.requestedGeometry.reset();
+        }
         log(ModuleId::Desktop, request.error().code);
     }
 }
@@ -1913,12 +2035,13 @@ Result<void> Shell::wallpaper(Output& output) {
     auto& background = output.background;
     auto& surface = *background.surface;
     const auto& state = surface.current();
-    if (state.closed || (background.settledGeneration == state.generation &&
+    auto& gallery = output.wallpaperGallery;
+    if (state.closed || (!gallery.pending && background.settledGeneration == state.generation &&
                          (background.buffer || background.budgetBlocked))) {
         return {};
     }
     const WallpaperGeometry geometry(state);
-    if (background.buffer && background.committedGeometry == geometry) {
+    if (!gallery.pending && background.buffer && background.committedGeometry == geometry) {
         if (auto committed = surface.commitRetainedShm(state.generation); !committed) {
             return committed;
         }
@@ -1944,16 +2067,22 @@ Result<void> Shell::wallpaper(Output& output) {
         }
         if (auto workers = ensureWorkers(); !workers) {
             log(ModuleId::Desktop, workers.error().code);
+            if (!decodeLedger_) return std::unexpected(workers.error());
         }
     }
 
     const auto& settings = output.layout.wallpaper;
     const auto color = desktop::parseColor(settings.color).value_or(style_.color("background"));
-    if (settings.path && !options_.safeMode) {
+    if ((settings.path || gallery.selected || gallery.pending) && !options_.safeMode) {
         if (background.requestedGeometry != geometry) {
             background.decode.cancel();
             background.image.reset();
+            const bool selecting = gallery.pending.has_value();
             requestImage(output, state.generation, geometry, color);
+            if (selecting && !gallery.pending) {
+                schedule();
+                return {};
+            }
         }
         if (background.decode) {
             return {};
@@ -1968,6 +2097,10 @@ Result<void> Shell::wallpaper(Output& output) {
     const auto solidSize = caps && caps->viewporter ? wayland::Size{1, 1} : state.pixels;
     auto buffer = display_->createShm(background.image ? state.pixels : solidSize, &*decodeLedger_);
     if (!buffer && buffer.error().code == ErrorCode::RES_002 && background.image) {
+        if (gallery.pending) {
+            gallery.pending.reset();
+            gallery.failed = true;
+        }
         log(ModuleId::Desktop, buffer.error().code);
         background.image.reset();
         if (background.buffer && background.buffer->size() == state.pixels) {
@@ -1997,6 +2130,10 @@ Result<void> Shell::wallpaper(Output& output) {
     (*buffer)->onRelease([this]() noexcept { ++stats_.wallpaperBufferReleased; });
     if (auto committed = surface.commitShm(**buffer, state.generation); !committed) {
         return committed;
+    }
+    if (gallery.pending && background.image) {
+        gallery.selected = std::exchange(gallery.pending, {});
+        ++gallery.id;
     }
     const bool rebuilt = background.committedGeometry.has_value();
     background.buffer = std::move(*buffer);
@@ -2179,7 +2316,13 @@ void Shell::pump() {
     }
 
     updateDesktopControls();
+    syncNotifications();
     for (auto& output : outputs_) {
+        if (auto dock = syncDock(output); !dock) {
+            stop(dock.error());
+            return;
+        }
+        syncGallery(output);
         if (keyboardBar_ == &output && output.bar.surface->current().closed) {
             leaveBarKeyboard();
         }
@@ -2200,7 +2343,8 @@ void Shell::pump() {
             stop(background.error());
             return;
         }
-        for (auto* view : {&output.dock, &output.popup, &output.controlCenter, &output.volumeOsd}) {
+        for (auto* view : {&output.dock, &output.popup, &output.controlCenter, &output.volumeOsd,
+                           &output.toast, &output.notificationCenter, &output.gallery}) {
             if (auto result = render(*view); !result) {
                 handleRenderFailure(*view, result.error());
                 return;
@@ -2220,6 +2364,8 @@ void Shell::pump() {
         frameExit_ = std::move(*timer);
     }
 }
+
+#include "desktop_panels.inc"
 
 } // namespace
 

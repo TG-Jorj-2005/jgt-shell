@@ -951,6 +951,45 @@
       "action": "Check the output and service state before trying the control again.",
       "recovery": "Use the next valid snapshot and require a new explicit action.",
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-NOTIFUI-001",
+      "area": "NOTIFUI",
+      "number": 1,
+      "severity": "warning",
+      "subsystem": "Desktop",
+      "title": "Notification surface unavailable",
+      "impact": "The notification panel or toast could not be opened.",
+      "causes": "The output is disconnected or the compositor refused the surface.",
+      "action": "Check whether the requested display is connected.",
+      "recovery": "Keep the notification service state.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-WALL-001",
+      "area": "WALL",
+      "number": 1,
+      "severity": "warning",
+      "subsystem": "Desktop",
+      "title": "Wallpaper selection unavailable",
+      "impact": "The selected wallpaper could not be read from its gallery.",
+      "causes": "The file is missing, unsupported, outside the gallery or too large.",
+      "action": "Choose a supported regular image inside the configured directory.",
+      "recovery": "Keep the last applied background.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-WALL-002",
+      "area": "WALL",
+      "number": 2,
+      "severity": "warning",
+      "subsystem": "Desktop",
+      "title": "Wallpaper gallery unavailable",
+      "impact": "Gallery scanning or thumbnail generation failed.",
+      "causes": "The directory is missing or unreadable, or the worker could not finish.",
+      "action": "Check that the configured gallery is readable and contains supported images.",
+      "recovery": "Keep the current background and retry on request.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
     }
   ]
 }

@@ -10,9 +10,9 @@ std::uint32_t argb(engine::Color color) {
     return channel(color.a) << 24 | channel(color.r) << 16 | channel(color.g) << 8 | channel(color.b);
 }
 
-Result<engine::ReservedImage> decodeWallpaper(const std::filesystem::path& path, wayland::Size size,
-    std::uint32_t background, const os::MemoryLedger& ledger, const os::CancellationToken& stop) {
-    auto loaded = engine::ImageDecoder::load(path, {size.width, size.height}, ledger, stop);
+namespace {
+Result<engine::ReservedImage> composite(Result<engine::ReservedImage> loaded, wayland::Size size,
+    std::uint32_t background, const os::CancellationToken& stop) {
     if (!loaded) {
         return std::unexpected(loaded.error());
     }
@@ -34,6 +34,20 @@ Result<engine::ReservedImage> decodeWallpaper(const std::filesystem::path& path,
         }
     }
     return loaded;
+}
+
+} // namespace
+
+Result<engine::ReservedImage> decodeWallpaper(const std::filesystem::path& path, wayland::Size size,
+    std::uint32_t background, const os::MemoryLedger& ledger, const os::CancellationToken& stop) {
+    return composite(engine::ImageDecoder::load(path, {size.width, size.height}, ledger, stop),
+        size, background, stop);
+}
+
+Result<engine::ReservedImage> decodeWallpaper(os::UniqueFd fd, wayland::Size size,
+    std::uint32_t background, const os::MemoryLedger& ledger, const os::CancellationToken& stop) {
+    return composite(engine::ImageDecoder::load(std::move(fd), {size.width, size.height}, ledger, stop),
+        size, background, stop);
 }
 
 } // namespace jgt::shell

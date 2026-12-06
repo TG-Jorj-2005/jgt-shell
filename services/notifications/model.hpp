@@ -63,6 +63,9 @@ public:
     std::vector<Record> expire();
     std::optional<core::MonoTime> nextExpiry() const noexcept;
     NotificationState snapshot(NotificationMode, bool available) const;
+    bool markRead() noexcept;
+    bool dismissExpired(NotificationTarget) noexcept;
+    void clearHistory() noexcept { history_.clear(); }
     void clear() noexcept;
     bool dnd = false;
 
@@ -73,6 +76,7 @@ private:
     };
     core::MonotonicNow now_;
     std::vector<Record> records_;
+    std::vector<Notification> history_;
     std::map<std::string, SenderRate, std::less<>> rates_;
     std::uint64_t revision_ = 0;
     std::uint32_t lastId_ = 0;

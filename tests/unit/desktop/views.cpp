@@ -181,8 +181,8 @@ TEST_CASE("Desktop bar follows configured order and omits unavailable widgets", 
 
     auto defaults = Bar::create(fixture.shaper, fixture.style, fixture.sink());
     REQUIRE(defaults);
-    CHECK(std::ranges::equal((*defaults)->widgets(), std::array{"workspaces", "focusedApp", "clock"}));
-    CHECK((*defaults)->refused().size() == 9);
+    CHECK(std::ranges::equal((*defaults)->widgets(), std::array{"workspaces", "focusedApp", "clock", "notifications"}));
+    CHECK((*defaults)->refused().size() == 8);
     CHECK_FALSE((*defaults)->privacyState().has_value());
 }
 

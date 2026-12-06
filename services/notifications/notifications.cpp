@@ -46,10 +46,10 @@ struct NotificationService::State : std::enable_shared_from_this<State> {
     enum class BridgeCall { Probe, ReadForToggle, SetModes, DismissAll };
 
     State(core::EventLoop& eventLoop, NotificationMode selected, std::optional<std::string> address,
-          core::MonotonicNow clock)
+          core::MonotonicNow clock, bool initialDnd)
         : loop(eventLoop), mode(selected), now(std::move(clock)),
           bus(loop, {dbus::BusKind::Session, std::move(address)}),
-          model([this] noexcept { return now(); }) {}
+          model([this] noexcept { return now(); }) { model.dnd = initialDnd; }
 
     void publish(std::optional<ErrorCode> reason = {},
                  core::LifecycleOperation operation = core::LifecycleOperation::Run) noexcept {
@@ -467,8 +467,8 @@ const sd_bus_vtable NotificationService::State::vtable[] = {
 };
 
 NotificationService::NotificationService(core::EventLoop& loop, NotificationMode mode,
-    std::optional<std::string> address, core::MonotonicNow now)
-    : state_(std::make_shared<State>(loop, mode, std::move(address), std::move(now))) {}
+    std::optional<std::string> address, core::MonotonicNow now, bool initialDnd)
+    : state_(std::make_shared<State>(loop, mode, std::move(address), std::move(now), initialDnd)) {}
 
 NotificationService::~NotificationService() { deactivate(); }
 
@@ -503,9 +503,19 @@ const core::Observable<NotificationState>& NotificationService::state() const no
     return state_->updates.observable();
 }
 
+void NotificationService::markRead() {
+    auto state = state_;
+    if (state->model.markRead()) state->publish();
+}
+
 Result<void> NotificationService::dismiss(NotificationTarget target, core::MonoTime deadline) {
     auto state = state_;
-    if (!state->actionAllowed(deadline) || !state->model.find(target)) return unavailableAction();
+    if (!state->actionAllowed(deadline)) return unavailableAction();
+    if (state->model.dismissExpired(target)) {
+        state->publish();
+        return {};
+    }
+    if (!state->model.find(target)) return unavailableAction();
     auto record = state->model.close(target.id);
     auto result = state->closed(*record, CloseReason::Dismissed);
     state->changed();
@@ -516,6 +526,7 @@ Result<void> NotificationService::dismissAll(core::MonoTime deadline) {
     auto state = state_;
     if (!state->actionAllowed(deadline)) return unavailableAction();
     if (state->mode == NotificationMode::Bridge) return state->bridge(State::BridgeCall::DismissAll, deadline);
+    state->model.clearHistory();
     Result<void> result;
     for (const auto& record : state->model.closeAll()) {
         auto sent = state->closed(record, CloseReason::Dismissed);

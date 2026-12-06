@@ -136,7 +136,7 @@ constexpr std::array<BarWidgetKind, config::barWidgetIds.size()> barKinds{{
     {BarSection::Left, "branding"}, {BarSection::Left, {}}, {BarSection::Centre, {}},
     {BarSection::Right, "media"}, {BarSection::Right, "tray"}, {BarSection::Right, "network"},
     {BarSection::Right, "bluetooth"}, {BarSection::Right, "audio"}, {BarSection::Right, "battery"},
-    {BarSection::Right, {}}, {BarSection::Right, "notifications"}, {BarSection::Right, "power"},
+    {BarSection::Right, {}}, {BarSection::Right, {}}, {BarSection::Right, "power"},
     {BarSection::Right, {}},
 }};
 
@@ -306,6 +306,15 @@ std::unique_ptr<Node> Bar::makeWidget(BarWidget widget) {
         clockButton_ = clock.get();
         return clock;
     }
+    // T6c notification widget.
+    case BarWidget::Notifications: {
+        auto bell = std::make_unique<Button>([this] { emit_(ToggleNotifications{}); });
+        bell->setStyle(style_.button());
+        bell->setPadding({gap, 0, gap, 0});
+        notifications_ = static_cast<Label*>(&bell->append(
+            label(shaper_, "Notifications unavailable", style_.label("label"))));
+        return bell;
+    }
     case BarWidget::Privacy: {
         auto privacy = label(shaper_, "Capture status unknown", style_.label("label", "textMuted"));
         privacyState_ = PrivacyState::Unknown;
@@ -375,6 +384,13 @@ void Bar::update(const platform::CompositorSnapshot* snapshot, std::string_view 
             }
         }
     }
+}
+
+void Bar::setNotifications(bool available, std::optional<std::size_t> unread) {
+    if (!notifications_) return;
+    if (!available) notifications_->setText("Notifications unavailable");
+    else if (unread) notifications_->setText("Notifications " + std::to_string(*unread));
+    else notifications_->setText("Notifications");
 }
 
 void Bar::setTime(system_clock::time_point now) {

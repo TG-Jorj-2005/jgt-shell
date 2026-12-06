@@ -179,6 +179,7 @@ Result<Receipt> Model::notify(std::string_view sender, std::uint32_t replaces, N
     }
     value.target = {receipt.id, ++revision_};
     const auto expires = expiration(timeoutMs, value.urgency, now_());
+    value.stickyToast = !expires;
     Record record{std::move(value), std::string(sender), expires};
     if (existing != records_.end()) {
         *existing = std::move(record);
@@ -215,6 +216,16 @@ std::vector<Record> Model::expire() {
     for (auto it = records_.begin(); it != records_.end();) {
         if (it->expires && *it->expires <= now) {
             if (expired.empty()) expired.reserve(records_.size());
+            if (!it->notification.transient) {
+                constexpr std::size_t historyLimit = 64;
+                auto item = it->notification;
+                item.actions.clear();
+                item.image.reset();
+                item.showToast = false;
+                item.expired = true;
+                if (history_.size() == historyLimit) history_.erase(history_.begin());
+                history_.push_back(std::move(item));
+            }
             expired.push_back(std::move(*it));
             it = records_.erase(it);
         } else {
@@ -239,6 +250,8 @@ NotificationState Model::snapshot(NotificationMode mode, bool available) const {
     state.hasLocalModel = available && mode == NotificationMode::Server;
     state.doNotDisturb = available && dnd;
     if (!state.hasLocalModel) return state;
+    state.history = history_;
+    for (const auto& item : history_) state.unreadCount += static_cast<std::size_t>(item.unread);
     state.notifications.reserve(records_.size());
     for (const auto& record : records_) {
         auto& value = state.notifications.emplace_back(record.notification);
@@ -248,7 +261,19 @@ NotificationState Model::snapshot(NotificationMode mode, bool available) const {
     return state;
 }
 
+bool Model::markRead() noexcept {
+    bool changed = false;
+    for (auto& item : history_) changed |= std::exchange(item.unread, false);
+    for (auto& item : records_) changed |= std::exchange(item.notification.unread, false);
+    return changed;
+}
+
+bool Model::dismissExpired(NotificationTarget target) noexcept {
+    return std::erase_if(history_, [&](const auto& item) { return item.target == target; }) != 0;
+}
+
 void Model::clear() noexcept {
+    history_.clear();
     records_.clear();
     rates_.clear();
 }
