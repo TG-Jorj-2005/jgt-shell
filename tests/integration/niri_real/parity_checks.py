@@ -14,7 +14,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from shell_e2e import Sway, enable_virtual_pointer, shell_status, wait_for, wait_ready, wait_status
+from shell_e2e import Sway, enable_virtual_pointer, shell_request, shell_status, wait_for, wait_ready, wait_status
 
 from run import APP_IDS
 from gate import AFTER_TICK, BEFORE_TICK, SETTLED_SECONDS, safe_idle_delay
@@ -143,6 +143,28 @@ def run_checks(runtime, process, sway, rect):
     print("PASS bar, workspace pills, focused app ID, minute clock, running-app dock, solid wallpaper, calendar")
 
 
+def panel_checks(runtime, process, real):
+    """Keyboard panels map on demand, take niri's keyboard focus on map and close on a second toggle.
+
+    Private Sway grants on-demand layer focus only on a click, so the focus check needs real niri.
+    """
+    def details(status):
+        entry, = status["output_details"]
+        return entry
+
+    for method, name in (("launcher.toggle", "launcher"), ("studio.toggle", "studio"),
+                         ("settings.toggle", "settings")):
+        assert shell_request(runtime, TIMEOUT, method, {}) == {"open": True}, method
+        wait_status(runtime, process, lambda item: details(item)[f"{name}_open"] and
+                    (not real or details(item)[f"{name}_keyboard"]),
+                    f"{name} panel mapped" + (" with keyboard focus" if real else ""), TIMEOUT)
+        assert shell_request(runtime, TIMEOUT, method, {}) == {"open": False}, method
+        wait_status(runtime, process, lambda item: not details(item)[f"{name}_open"] and
+                    details(item)["surfaces"] == 3, f"{name} panel closed", TIMEOUT)
+    focus = "keyboard focus on map, " if real else ""
+    print(f"PASS launcher, Studio and Settings panels: {focus}close on a second toggle")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="jgt-shell executable")
@@ -168,6 +190,7 @@ def main():
             focused = niri_query("focused-window")
             assert focused is not None and focused["app_id"] == APP_IDS[0], focused
             run_checks(runtime, process, sway, rect)
+            panel_checks(runtime, process, label == "niri-real")
         finally:
             if process.poll() is None:
                 process.send_signal(signal.SIGTERM)

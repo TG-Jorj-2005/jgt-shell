@@ -1,0 +1,30 @@
+# Tier 2 runs on main 6c78fcf (+ the panel checks in this commit), debug jgt-shell SHA-256 a7be0d84…, 2026-12-06.
+# Commands: tests/integration/niri_real/run.sh [--fake-niri] -- python3 -B tests/integration/niri_real/parity_checks.py <jgt-shell>
+#           tests/integration/niri_real/run.sh -- python3 -I tests/integration/niri_real/contract_checks.py
+# Host: niri 26.04 nested in private headless Sway; the live session was not used. dGPU runtime status: suspended before and after.
+## parity_checks.py, fixture fake-niri
+PASS bar, workspace pills, focused app ID, minute clock, running-app dock, solid wallpaper, calendar
+PASS launcher, Studio and Settings panels: close on a second toggle
+exit=0
+## parity_checks.py, fixture niri-real (niri 26.04 nested in private headless Sway)
+PASS bar, workspace pills, focused app ID, minute clock, running-app dock, solid wallpaper, calendar
+PASS launcher, Studio and Settings panels: keyboard focus on map, close on a second toggle
+exit=0
+## contract_checks.py, fixture niri-real
+PASS initial burst carries OverviewOpenedOrClosed with a boolean is_open
+PASS initial burst carries CastsChanged with a casts array: 0 casts
+PASS Version handshake: 26.04
+PASS ToggleOverview is handled: {"Ok": "Handled"}
+PASS ToggleOverview opens the overview
+PASS second ToggleOverview closes it
+PASS {"Action":{"SwitchLayout":{"layout":"Next"}}} is handled: {"Ok": "Handled"}
+PASS {"Action":{"SwitchLayout":{"layout":"Prev"}}} is handled: {"Ok": "Handled"}
+PASS {"Action":{"SwitchLayout":{"layout":{"Index":0}}}} is handled: {"Ok": "Handled"}
+PASS FocusWorkspaceDown is handled and activates a workspace: {"Ok": "Handled"}
+PASS FocusWorkspaceUp is handled and activates a workspace: {"Ok": "Handled"}
+PASS FocusMonitor with the fixture output is handled: {"Ok": "Handled"}
+PASS {"Action":{"SwitchLayout":{"layout":"Sideways"}}} is rejected: {"Err": "error parsing request"}
+PASS {"Action":{"FocusWorkspaceUpward":{}}} is rejected: {"Err": "error parsing request"}
+PASS {"Action":{"FocusMonitor":{}}} is rejected: {"Err": "error parsing request"}
+15/15 contract checks passed
+exit=0
