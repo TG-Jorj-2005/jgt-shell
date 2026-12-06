@@ -1,6 +1,6 @@
 # JGT Shell Design System
 
-**Status** ThemeEngine implements token validation, the built-in catalogue and switching. The design also specifies planned control and Studio behavior. [ADR-0018](docs/adr/0018-theming.md), [CONFIG_SCHEMA.md](docs/schemas/CONFIG_SCHEMA.md)
+**Status** ThemeEngine implements token and style validation, the built-in catalogue, transactional switching and preview, and state recovery. The design also specifies planned control and Studio behavior. [ADR-0018](docs/adr/0018-theming.md), [CONFIG_SCHEMA.md](docs/schemas/CONFIG_SCHEMA.md)
 
 JGT Engine controls consume semantic tokens from ThemeEngine. A theme is declarative, versioned data that can be applied at runtime. Colour values belong in palette data. Control implementations refer to roles such as `text`, `focus`, and `surface`.
 
@@ -58,6 +58,7 @@ Ship this Draft 2020-12 schema in `themes/schemas`. It validates source document
         "variant": { "$ref": "#/$defs/attributionLabel" },
         "repo": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
         "revision": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+        "author": { "$ref": "#/$defs/attributionLabel" },
         "licence": { "$ref": "#/$defs/attributionLabel" },
         "adjustments": {
           "type": "array", "maxItems": 18,
@@ -149,9 +150,35 @@ Ship this Draft 2020-12 schema in `themes/schemas`. It validates source document
       "type": "object",
       "propertyNames": { "enum": ["hover", "pressed", "selected"] },
       "additionalProperties": { "$ref": "#/$defs/unit" }
+    },
+    "styles": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": { "$ref": "#/$defs/styleName" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "inherits": { "$ref": "#/$defs/styleName" },
+          "tokens": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "background": { "enum": ["background", "surface", "raised"] },
+              "foreground": { "enum": ["text", "textMuted"] },
+              "typography": { "enum": ["caption", "body", "label", "title", "display"] },
+              "padding": { "enum": ["xs", "sm", "md", "lg", "xl"] },
+              "radius": { "enum": ["radius", "panelRadius"] },
+              "duration": { "enum": ["enterMs", "exitMs", "stateMs"] },
+              "opacity": { "const": "panel" }
+            }
+          }
+        }
+      }
     }
   },
   "$defs": {
+    "styleName": { "type": "string", "maxLength": 40, "pattern": "^[a-z0-9]+([.-][a-z0-9]+)*$" },
     "id": {
       "type": "string", "maxLength": 80,
       "pattern": "^(builtin|user):[a-z0-9]+([.-][a-z0-9]+)*$"
@@ -179,7 +206,7 @@ Ship this Draft 2020-12 schema in `themes/schemas`. It validates source document
 }
 ```
 
-Built-in and user documents may include `attribution`. `repo` names the upstream repository, `revision` identifies the pinned source, and `licence` records its redistribution terms. `family` and `variant` label the catalogue. ThemeEngine applies the attribution string limits in UTF-8 bytes and allows at most one adjustment per colour role. Each adjustment identifies the mapped upstream name, the mix target, and the target's fraction of the mix. Curated generation tries mixes in 0.02 increments toward the mapped text for foregrounds and the mapped background for elevation. If those mixes cannot produce a valid palette, foregrounds may mix toward black in light themes or white in dark themes. Text on accent and selection fills uses the opposite endpoint. It keeps changes within 15 degrees of the source HSL hue and preserves at least 20 degrees between status hues. Achromatic source colours have undefined hue. Mixing uses sRGB channels rounded to the nearest byte, with ties rounded up. Frozen Monochrome retains its historical attribution.
+Built-in and user documents may include `attribution`. `repo` names the upstream repository, `revision` identifies the pinned source, `author` credits the theme creator, and `licence` records redistribution terms. `family` and `variant` label the catalogue. ThemeEngine applies the attribution string limits in UTF-8 bytes and allows at most one adjustment per colour role. Each adjustment identifies the mapped upstream name, the mix target, and the target's fraction of the mix. Curated generation tries mixes in 0.02 increments toward the mapped text for foregrounds and the mapped background for elevation. If those mixes cannot produce a valid palette, foregrounds may mix toward black in light themes or white in dark themes. Text on accent and selection fills uses the opposite endpoint. It keeps changes within 15 degrees of the source HSL hue and preserves at least 20 degrees between status hues. Achromatic source colours have undefined hue. Mixing uses sRGB channels rounded to the nearest byte, with ties rounded up. Frozen Monochrome retains its historical attribution.
 
 Complete optional Monochrome example. The source values come from the owner's `niri-monochrome` palette. The generator records any contrast adjustments in the packaged document. The status foregrounds intentionally share a neutral colour.
 
@@ -234,10 +261,17 @@ Complete optional Monochrome example. The source values come from the owner's `n
 
 - Resolve `inherits` by stable ID from the local registry. Allow one parent per document and at most four parent edges. Track visited IDs, including the starting ID, and reject self-reference, cycles, missing parents, namespace violations, and unsupported versions. Built-ins can inherit only from built-ins. An imported user theme cannot claim a built-in ID.
 - Apply overrides root first. Merge token objects by key and replace arrays and scalars as units. Identity and attribution belong to each source document. The resolved theme must supply `appearance` and every catalogue leaf. Reject invalid side effects before publication, including inconsistent spacing order or non-finite quantities. Report errors with a stable code and JSON pointer.
-- Parse UTF-8 locally through the bounded SAX parser. Cap each theme at 256 KiB and JSON nesting at 16 levels (proposed). Reject duplicate keys, unknown fields, malformed values, control characters in labels and family names, and external references. Keep the schema and all references local. Identity lookup never interprets IDs as paths.
+- Parse UTF-8 locally through the bounded SAX parser. Cap each theme at 256 KiB, JSON nesting at 16 levels, and parsed nodes at 8192. Reject duplicate keys, unknown fields, malformed values, control characters in labels and family names, and external references. Keep the schema and all references local. Identity lookup never interprets IDs as paths.
 - Build an immutable candidate, validate it, compute effective contrast, and stage any needed resources. Publish one generation at an event-loop boundary and retain the previous generation until successful activation. Diff effective tokens by dependency. Colours and opacity ordinarily invalidate paint. Font metrics, spacing, and hit geometry invalidate affected layout and input regions. Radius, shadows and blur invalidate affected paint, clips, damage bounds and compositor effect regions. Motion changes affect relevant timelines. Reuse unchanged textures and glyph pages. Coalesce invalidation per surface and discard stale asynchronous results.
-- Package immutable themes under `themes/builtin`. Store user themes under `$XDG_DATA_HOME/jgt-shell/themes`, selection in `$XDG_CONFIG_HOME/jgt-shell/`, and backups under `$XDG_STATE_HOME/jgt-shell/backups`, with standard XDG defaults. Use same-directory temporary files, file sync, atomic rename, and directory sync, with five backups plus last-known-good state. Preserve invalid originals as `*.invalid-<UTC>`. On failure keep the effective last-known-good theme and report `JGT-THEME-001`. Use an available built-in default when no last-known-good copy exists.
+- Package immutable themes under `themes/builtin`. ThemeEngine receives the user registry and active-selection state directories from its host. The planned user registry is `$XDG_DATA_HOME/jgt-shell/themes`. The shell currently reads themes from its configuration directory and still needs to supply a state directory and consume group updates.
 - `ThemeEngine::catalogue()` returns up to 256 entries sorted by ID, including all built-ins and validated user documents. User discovery reads at most 512 directory entries and validates at most 256 candidate IDs. A theme can still be resolved directly by ID. `rollback()` restores the effective snapshot from before the last successful change and returns its invalidation diff. The snapshot can be restored once.
+
+### ThemeEngine runtime
+
+- The engine supplies `bar`, `panel`, `button`, `tooltip`, and `osd` styles for every palette. A theme may add styles or override individual slots. Theme inheritance merges style definitions before style inheritance resolves named parents, up to four edges. Missing parents, cycles, and unknown roles invalidate the candidate. Background, foreground, and opacity slots use roles covered by the theme's contrast checks.
+- The engine publishes an immutable snapshot with a monotonically increasing revision for each effective change. Consumers subscribe by colours, typography, spacing, radii, motion, opacity, or effects. The diff also covers changes to resolved style slots. Interaction alpha belongs to opacity, border metrics and non-radius geometry belong to spacing, and shaders' blur and shadow settings belong to effects.
+- With a private state directory supplied by the host, `theme-active.json` holds the selection and `theme-last-known-good.json` holds the previous committed selection. Each v1 record contains an ID and a lowercase SHA-256 over the compact, sorted JSON payload. User selections also embed the flattened document. The engine takes the directory lock, compares the active record to its read base, saves the recovery record, and atomically replaces the active record. Startup tries the active record, the recovery record, and JGT Dark in order. `startupDiagnostic()` returns the source and any `JGT-THEME-001` errors encountered on that path. An explicit switch can repair a damaged record after retaining its bytes in one of five invalid archives per record. Records still above the state limit of 256 KiB plus 512 bytes are archived up to that limit with a `-truncated` suffix. A competing valid active record causes a conflict.
+- `importTheme()` validates a local JSON file up to 256 KiB and returns a candidate for inspection or preview. `installTheme()` installs a validated candidate under a vacant user ID. `exportTheme()` emits flattened, sorted JSON with attribution and a trailing newline. Preview updates the visible snapshot until commit or cancel. Committing a preview writes the selection. Rollback restores the previous committed snapshot once per switch.
 
 ## Curated families
 

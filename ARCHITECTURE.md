@@ -46,7 +46,7 @@ Package T1, the module framework, is implemented and tested. [Task 3 plan](docs/
 - The shell does not instantiate these yet. Integration happens when service and desktop modules are added in T3 to T6.
 - **T8a settings.** `jgt_config` exposes typed setting metadata and monitor-aware snapshot reads. It stages edits and publishes an immutable snapshot after a revision-checked atomic commit. `jgtctl` renders niri bindings as text and previews or explicitly applies bounded QML JSON migration. [Settings and migration contract](docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration)
 - **T6a per-output desktop.** Wayland supplies connected outputs and niri supplies EDID fields to the monitor-key resolver. The shell merges sparse overrides before creating each output's bar, dock and wallpaper. The bar instantiates configured widgets through `WidgetRegistry` and reports typed refusals. The privacy widget derives active, hidden or unknown presentation from the cast snapshot. Status publishes connector and key kind. [Desktop implementation](modules/views.cpp) · [Shell implementation](apps/shell/shell.cpp)
-- **`jgt_theme` catalogue.** The build embeds 32 immutable theme documents. ThemeEngine validates and lists built-in and user themes, supports inheritance and single-step rollback, and supplies offline theme validation to `jgtctl`. [Theme API](libs/theme/include/jgt/theme/theme.hpp), [Design system](DESIGN_SYSTEM.md#curated-families)
+- **`jgt_theme` (T5).** ThemeEngine embeds 32 built-in themes, resolves named component styles, and publishes immutable snapshots with token-group subscriptions. An injected state directory enables checksummed selection and last-known-good recovery. JSON import, deterministic export, preview and single-step rollback share the same validator. Shell state-directory wiring and desktop subscriptions are pending. [Theme API](libs/theme/include/jgt/theme/theme.hpp), [Design system](DESIGN_SYSTEM.md), [Unit tests](tests/unit/theme/theme.cpp)
 - **T7c clipboard core.** `ClipboardPort` publishes MIME metadata for the active selection and transfers data through bounded nonblocking Wayland pipes. `ClipboardHistory` supplies an opt-in capture policy, bounded entries, pinning and search. Hosts can load and save private state on a worker when persistence is enabled. The shell and launcher bindings are pending. [Wayland port](libs/platform/wayland/src/clipboard.cpp) · [History model](services/clipboard/include/jgt/clipboard/history.hpp)
 
 ## 1. Layers and dependency rules
@@ -86,7 +86,7 @@ flowchart TD
     jgt_platform_api --> jgt_core
     jgt_platform_os --> jgt_core
     jgt_engine --> jgt_core
-    jgt_theme --> jgt_core
+    jgt_theme --> jgt_core & jgt_platform_os
     jgt_extensions --> jgt_core
 ```
 
@@ -100,7 +100,7 @@ The adjacency list runs in dependency-first order. Every dependency precedes its
 | `jgt_platform_os` | `jgt_core` | Linux loop and worker factories, FD ownership, XDG, atomic files, capability aggregation |
 | `jgt_engine` | `jgt_core` | Scene and input, layout, renderer, text, textures and timeline interfaces |
 | `jgt_config` | `jgt_core`, `jgt_platform_os` | `ConfigStore`, typed snapshots, edits and validation issues |
-| `jgt_theme` | `jgt_core` | `ThemeEngine`, semantic tokens and change classification |
+| `jgt_theme` | `jgt_core`, `jgt_platform_os` | `ThemeEngine`, semantic tokens and change classification |
 | `jgt_ipc` | `jgt_core`, `jgt_platform_os` | Versioned client, server and typed method registration |
 | `jgt_platform_wayland` | `jgt_core`, `jgt_platform_api`, `jgt_platform_os` | Surface host, output and input publication, clipboard port factory, restricted EGL window bridge |
 | `jgt_render_gles` | `jgt_core`, `jgt_engine`, `jgt_platform_wayland` | Backend factory and target attachment |
@@ -410,13 +410,6 @@ Texture requests deduplicate source identity, target size and decode parameters.
 ### Theme and configuration
 
 ```cpp
-class ThemeEngine {
-public:
-    const Observable<ThemeSnapshot>& tokens() const;
-    Result<ThemeSnapshot> resolve(const ValidatedTheme&, const ThemeInputs&) const;
-    Result<ThemeDiff> apply(ThemeSnapshot);
-};
-
 class ConfigStore {
 public:
     const Observable<ConfigSnapshot>& current() const;
@@ -426,7 +419,7 @@ public:
 };
 ```
 
-ADR-0018 resolves `jgt.theme.v1` into semantic tokens. Built-ins are immutable. User themes are declarative and may inherit with cycle detection and a depth of at most four. Color scheme, typography, style, layout, graphics quality and energy policy are independent settings. Resolve Glass, Solid, Flat, Minimal and Rounded style overlays against capabilities and resource policy. Compare token revisions to invalidate paint, layout or affected resources. Contrast targets are 4.5:1 for text and 3:1 for UI, including a wallpaper sample for translucent surfaces. Optional dynamic palette work is asynchronous and revision-scoped. Invalid themes retain last-known-good tokens.
+ThemeEngine resolves `jgt.theme.v1` into semantic tokens and named component styles. Its public contract exposes `snapshot()`, `switchTheme()` and group-specific `subscribe()`. Built-ins are immutable. Both theme and style inheritance detect cycles and allow up to four parent edges. Contrast targets are 4.5:1 for text and 3:1 for UI, with tests against both black and white backdrops for translucent surfaces. The planned Glass, Solid, Flat, Minimal and Rounded overlays also depend on graphics capability and resource policy. Optional dynamic palette work is asynchronous and revision-scoped. [Theme API](libs/theme/include/jgt/theme/theme.hpp), [ADR-0018](docs/adr/0018-theming.md)
 
 ADR-0007 uses versioned JSON with nlohmann/json 3.12, an integer `schemaVersion`, a SAX depth bound and size caps of 1 MiB for config and 256 KiB for themes. Diagnostics use JSON Pointer and a stable code. Parse and validate off the loop, serialize edits, and check expected revisions to prevent stale Studio writes. Every JGT writer (shell, Studio, `jgtctl`) holds an advisory `flock` on `<config dir>/.lock` for its read-modify-write and commits only if the on-disk hash still equals its base hash; otherwise it fails with `JGT-CONFIG-004`, re-applies key-level edits automatically and reports the rest. External editors take no lock; their changes arrive through inotify and are validated. Migrations are pure `vN → vN+1` transforms. Write a temporary file in the same directory, `fsync` it, rename and `fsync` the directory. Publish durable success only after the final step. If durability becomes uncertain after rename, re-read and reconcile. Keep five backups. A version becomes last-known-good only after it validated, applied and the shell stayed healthy for 10 s. Preserve invalid originals as `*.invalid-<UTC>`. `jgtctl config import --from niri-monochrome` is a dry run by default; only `--apply` writes JGT's config, and QML files are opened read-only.
 

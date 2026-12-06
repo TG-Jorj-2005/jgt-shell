@@ -1,8 +1,12 @@
 #include <algorithm>
+#include <array>
+#include <cerrno>
 #include <fstream>
+#include <iterator>
 #include <set>
 
 #include <catch2/catch_test_macros.hpp>
+#include <jgt/os/atomic_file.hpp>
 #include <jgt/theme/theme.hpp>
 
 #include "../os/test_directory.hpp"
@@ -119,6 +123,7 @@ TEST_CASE("The catalogue validates user attribution and built-in inheritance", "
     const auto builtin = engine.resolve("builtin:catppuccin-mocha");
     const Json attribution{{"family", "Local"}, {"variant", "Large"},
                            {"repo", "example/local"}, {"revision", "1"}, {"licence", "MIT"},
+                           {"author", "Fixture Author"},
                            {"adjustments", Json::array({{{"role", "border"}, {"upstreamName", "overlay2"},
                                                          {"mixTarget", "text"}, {"ratio", 0.1}}})}};
     writeTheme(temp.path, "derived", builtin.id,
@@ -163,6 +168,7 @@ TEST_CASE("The catalogue validates user attribution and built-in inheritance", "
     CHECK(entry->attribution.revision == "1");
     CHECK(entry->attribution.licence == "MIT");
     CHECK(entry->attribution.adjustmentCount == 1);
+    CHECK(entry->attribution.author == "Fixture Author");
     const auto plain = std::ranges::find(catalogue, "user:plain", &ThemeInfo::id);
     REQUIRE(plain != catalogue.end());
     CHECK(plain->family.empty());
@@ -212,5 +218,401 @@ TEST_CASE("Rollback restores the last active snapshot and computes its diff", "[
     CHECK(rollback->motion);
     CHECK(engine.active().id == old.id);
     CHECK(engine.active().tokens == old.tokens);
+    CHECK_FALSE(engine.rollback());
+}
+
+namespace {
+void writeBytes(const std::filesystem::path& path, std::string_view bytes) {
+    std::ofstream file(path);
+    file << bytes;
+    REQUIRE(file.good());
+}
+
+std::string readBytes(const std::filesystem::path& path) {
+    std::ifstream file(path);
+    REQUIRE(file.good());
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+
+void refreshChecksum(Json& record) {
+    record.erase("sha256");
+    const auto hash = os::hashContent(record.dump());
+    REQUIRE(hash);
+    constexpr std::string_view hex = "0123456789abcdef";
+    std::string checksum;
+    for (const auto byte : *hash) {
+        checksum.push_back(hex[byte >> 4]);
+        checksum.push_back(hex[byte & 15]);
+    }
+    record["sha256"] = checksum;
+}
+
+constexpr auto activeState = "theme-active.json";
+constexpr auto recoveryState = "theme-last-known-good.json";
+} // namespace
+
+TEST_CASE("Theme state restores a self-contained custom selection and a previous backup", "[unit][theme]") {
+    test::TempDirectory registry;
+    test::TempDirectory state;
+    writeTheme(registry.path, "parent", "builtin:jgt-dark", {{"geometry", {{"radius", 7}}}});
+    writeTheme(registry.path, "custom", "user:parent",
+               {{"attribution", {{"author", "Fixture Author"}, {"licence", "MIT"}}}});
+    ThemeEngine engine(registry.path, state.path);
+    CHECK(engine.startupDiagnostic().source == StartupSource::BuiltinDefault);
+    REQUIRE(engine.startupDiagnostic().activeError);
+    CHECK(engine.startupDiagnostic().activeError->code == ErrorCode::THEME_001);
+    REQUIRE(engine.startupDiagnostic().lastKnownGoodError);
+    CHECK_FALSE(std::filesystem::exists(state.path / activeState));
+    REQUIRE(engine.switchTheme("jgt-light"));
+    REQUIRE(engine.switchTheme("user:custom"));
+
+    const auto activeBytes = readBytes(state.path / activeState);
+    const auto record = Json::parse(activeBytes);
+    CHECK(record.at("schemaVersion") == 1);
+    CHECK(record.at("id") == "user:custom");
+    CHECK(record.at("sha256").get<std::string>().size() == 64);
+    CHECK_FALSE(record.at("document").contains("inherits"));
+    CHECK(record.at("document").at("attribution").at("author") == "Fixture Author");
+    std::filesystem::remove(registry.path / "parent.json");
+    std::filesystem::remove(registry.path / "custom.json");
+
+    const ThemeEngine restarted(registry.path, state.path);
+    CHECK(restarted.startupDiagnostic().source == StartupSource::Active);
+    CHECK_FALSE(restarted.startupDiagnostic().activeError);
+    CHECK(restarted.active().id == "user:custom");
+    CHECK(restarted.active().styles.at("button").at("radius") == 7);
+
+    auto invalidDocument = record;
+    invalidDocument["document"]["colour"]["text"] = "#202631";
+    refreshChecksum(invalidDocument);
+    writeBytes(state.path / activeState, invalidDocument.dump());
+    const ThemeEngine afterInvalidDocument({}, state.path);
+    CHECK(afterInvalidDocument.startupDiagnostic().source == StartupSource::LastKnownGood);
+    REQUIRE(afterInvalidDocument.startupDiagnostic().activeError);
+    CHECK(afterInvalidDocument.startupDiagnostic().activeError->code == ErrorCode::THEME_001);
+    CHECK(afterInvalidDocument.active().id == "builtin:jgt-light");
+
+    // Restore the exact record to continue exercising the original writer's rollback.
+    writeBytes(state.path / activeState, activeBytes);
+    REQUIRE(engine.switchTheme("jgt-dark"));
+    test::TempDirectory backupOnly;
+    writeBytes(backupOnly.path / recoveryState, readBytes(state.path / recoveryState));
+    const ThemeEngine recovered({}, backupOnly.path);
+    CHECK(recovered.startupDiagnostic().source == StartupSource::LastKnownGood);
+    CHECK(recovered.active().id == "user:custom");
+    REQUIRE(engine.rollback());
+    CHECK(ThemeEngine(registry.path, state.path).active().id == "user:custom");
+    CHECK_FALSE(engine.rollback());
+}
+
+TEST_CASE("Theme startup falls back through missing, truncated, corrupt and wrong-version records", "[unit][theme]") {
+    test::TempDirectory state;
+    ThemeEngine engine({}, state.path);
+    REQUIRE(engine.switchTheme("jgt-light"));
+    REQUIRE(engine.switchTheme("nord"));
+
+    const auto activePath = state.path / activeState;
+    const auto backupPath = state.path / recoveryState;
+    const auto live = readBytes(activePath);
+    const auto saved = readBytes(backupPath);
+    const auto damage = [](const std::filesystem::path& path, const std::string& bytes, int mode) {
+        if (mode == 0) {
+            REQUIRE(std::filesystem::remove(path));
+        } else if (mode == 1) {
+            writeBytes(path, bytes.substr(0, bytes.size() / 2));
+        } else {
+            auto record = Json::parse(bytes);
+            if (mode == 2) {
+                record["id"] = "builtin:dracula";
+            } else if (mode == 3) {
+                record["id"] = "builtin:missing";
+                refreshChecksum(record);
+            } else {
+                record["schemaVersion"] = 2;
+                refreshChecksum(record);
+            }
+            writeBytes(path, record.dump());
+        }
+    };
+    for (int mode = 0; mode < 5; ++mode) {
+        CAPTURE(mode);
+        writeBytes(activePath, live);
+        writeBytes(backupPath, saved);
+        damage(activePath, live, mode);
+        ThemeEngine recovered({}, state.path);
+        CHECK(recovered.startupDiagnostic().source == StartupSource::LastKnownGood);
+        REQUIRE(recovered.startupDiagnostic().activeError);
+        CHECK(recovered.startupDiagnostic().activeError->code == ErrorCode::THEME_001);
+        CHECK_FALSE(recovered.startupDiagnostic().lastKnownGoodError);
+        CHECK(recovered.active().id == "builtin:jgt-light");
+
+        damage(backupPath, saved, mode);
+        ThemeEngine fallback({}, state.path);
+        CHECK(fallback.startupDiagnostic().source == StartupSource::BuiltinDefault);
+        REQUIRE(fallback.startupDiagnostic().lastKnownGoodError);
+        CHECK(fallback.startupDiagnostic().lastKnownGoodError->code == ErrorCode::THEME_001);
+        CHECK(fallback.active().id == "builtin:jgt-dark");
+    }
+
+    writeBytes(activePath, "truncated");
+    ThemeEngine recovery({}, state.path);
+    REQUIRE(recovery.switchTheme("jgt-dark"));
+    CHECK(ThemeEngine({}, state.path).startupDiagnostic().source == StartupSource::Active);
+    bool activeArchived = false;
+    bool backupArchived = false;
+    for (const auto& entry : std::filesystem::directory_iterator(state.path)) {
+        const auto name = entry.path().filename().string();
+        if (name.starts_with("theme-active.json.invalid-")) {
+            CHECK(readBytes(entry.path()) == "truncated");
+            activeArchived = true;
+        } else if (name.starts_with("theme-last-known-good.json.invalid-")) {
+            CHECK(Json::parse(readBytes(entry.path())).at("schemaVersion") == 2);
+            backupArchived = true;
+        }
+    }
+    CHECK(activeArchived);
+    CHECK(backupArchived);
+}
+
+TEST_CASE("Theme switches reject invalid candidates and conflicting state writes atomically", "[unit][theme]") {
+    test::TempDirectory registry;
+    test::TempDirectory state;
+    ThemeEngine engine(registry.path, state.path);
+    REQUIRE(engine.switchTheme("jgt-light"));
+    const auto old = engine.snapshot();
+    const auto persisted = readBytes(state.path / activeState);
+    unsigned notifications = 0;
+    auto subscribed = engine.subscribe(TokenGroup::Colours, [&](const auto&) { ++notifications; });
+    REQUIRE(subscribed);
+
+    writeTheme(registry.path, "invalid", "builtin:jgt-dark", {{"colour", {{"text", "#202631"}}}});
+    const auto rejected = engine.switchTheme("user:invalid");
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == ErrorCode::THEME_002);
+    CHECK(engine.snapshot() == old);
+    CHECK(readBytes(state.path / activeState) == persisted);
+
+    const auto backup = state.path / recoveryState;
+    REQUIRE(std::filesystem::remove(backup));
+    REQUIRE(std::filesystem::create_directory(backup));
+    CHECK_FALSE(engine.switchTheme("nord"));
+    CHECK(engine.snapshot() == old);
+    CHECK(readBytes(state.path / activeState) == persisted);
+    CHECK(notifications == 0);
+    REQUIRE(std::filesystem::remove(backup));
+
+    ThemeEngine writer(registry.path, state.path);
+    REQUIRE(writer.switchTheme("nord"));
+    CHECK_FALSE(engine.switchTheme("dracula"));
+    CHECK(engine.snapshot() == old);
+    CHECK(notifications == 0);
+    CHECK(ThemeEngine(registry.path, state.path).active().id == "builtin:nord");
+}
+
+TEST_CASE("Theme repairs oversized state without replacing a newer valid selection", "[unit][theme]") {
+    test::TempDirectory state;
+    const auto active = state.path / activeState;
+    const auto recovery = state.path / recoveryState;
+    const std::string oversized(300 * 1024, 'x');
+    writeBytes(active, oversized);
+    writeBytes(recovery, oversized);
+    ThemeEngine engine({}, state.path);
+    ThemeEngine stale({}, state.path);
+    const auto& startup = engine.startupDiagnostic();
+    CHECK(startup.source == StartupSource::BuiltinDefault);
+    REQUIRE(startup.activeError);
+    REQUIRE(startup.lastKnownGoodError);
+    CHECK(startup.activeError->systemError == EFBIG);
+    CHECK(startup.lastKnownGoodError->systemError == EFBIG);
+    CHECK(std::filesystem::file_size(active) == oversized.size());
+
+    REQUIRE(engine.switchTheme("nord"));
+    REQUIRE_FALSE(stale.switchTheme("jgt-light"));
+    CHECK(stale.active().id == "builtin:jgt-dark");
+    CHECK(ThemeEngine({}, state.path).active().id == "builtin:nord");
+
+    for (const auto* record : {activeState, recoveryState}) {
+        const auto prefix = std::string(record) + ".invalid-";
+        const auto archives = std::ranges::count_if(std::filesystem::directory_iterator(state.path),
+            [&](const auto& entry) {
+                const auto name = entry.path().filename().string();
+                if (!name.starts_with(prefix)) return false;
+                CHECK(name.ends_with("-truncated"));
+                const auto bytes = readBytes(entry.path());
+                CHECK(bytes.size() == 256 * 1024 + 512);
+                CHECK(oversized.starts_with(bytes));
+                return true;
+            });
+        CHECK(archives == 1);
+    }
+}
+
+TEST_CASE("Theme revisions notify exactly the changed token groups", "[unit][theme]") {
+    test::TempDirectory registry;
+    ThemeEngine engine(registry.path);
+    struct Change {
+        TokenGroup group;
+        Json override;
+    };
+    const std::array changes{
+        Change{TokenGroup::Colours, {{"colour", {{"shadow", "#010203"}}}}},
+        Change{TokenGroup::Typography, {{"typography", {{"roles", {{"body", {{"size", 16}}}}}}}}},
+        Change{TokenGroup::Spacing, {{"spacing", {{"md", 13}}}}},
+        Change{TokenGroup::Radii, {{"geometry", {{"panelRadius", 15}}}}},
+        Change{TokenGroup::Motion, {{"motion", {{"enterMs", 200}}}}},
+        Change{TokenGroup::Opacity, {{"opacity", {{"overlay", 0.8}}}}},
+        Change{TokenGroup::Effects, {{"effects", {{"blur", true}}}}},
+    };
+    std::array<unsigned, changes.size()> calls{};
+    std::vector<core::Subscription> subscriptions;
+    for (std::size_t index = 0; index < changes.size(); ++index) {
+        auto handle = engine.subscribe(changes[index].group, [&, index](const auto& revision) {
+            ++calls[index];
+            CHECK(revision.value == engine.snapshot());
+        });
+        REQUIRE(handle);
+        subscriptions.push_back(std::move(*handle));
+    }
+    const auto initial = engine.snapshot();
+    for (std::size_t index = 0; index < changes.size(); ++index) {
+        CAPTURE(index);
+        calls.fill(0);
+        writeTheme(registry.path, "changed", "builtin:jgt-dark", changes[index].override);
+        const auto diff = engine.switchTheme("user:changed");
+        REQUIRE(diff);
+        CHECK(diff->snapshot == engine.snapshot());
+        CHECK(diff->snapshot->revision == initial->revision + 2 * index + 1);
+        for (std::size_t other = 0; other < changes.size(); ++other) {
+            CHECK(diff->changed(changes[other].group) == (index == other));
+            CHECK(calls[other] == (index == other ? 1u : 0u));
+        }
+        REQUIRE(engine.rollback());
+        CHECK(engine.active().tokens == initial->theme.tokens);
+    }
+    CHECK(initial->theme.id == "builtin:jgt-dark");
+    CHECK(initial->revision < engine.snapshot()->revision);
+}
+
+TEST_CASE("Theme styles resolve role overrides and reject invalid inheritance", "[unit][theme]") {
+    test::TempDirectory registry;
+    ThemeEngine engine(registry.path);
+    Json styles{
+        {"a", {{"tokens", {{"radius", "panelRadius"}, {"foreground", "textMuted"}}}}},
+        {"b", {{"inherits", "a"}, {"tokens", {{"radius", "radius"}}}}},
+        {"c", {{"inherits", "b"}}}, {"d", {{"inherits", "c"}}}, {"e", {{"inherits", "d"}}},
+    };
+    writeTheme(registry.path, "styles", "builtin:jgt-dark", {{"styles", styles}});
+    const auto resolved = engine.resolve("user:styles");
+    REQUIRE(resolved.valid());
+    CHECK(resolved.styles.at("e").at("radius") == resolved.tokens.at("geometry").at("radius"));
+    CHECK(resolved.styles.at("e").at("foreground") == resolved.tokens.at("colour").at("textMuted"));
+    CHECK(resolved.styles.contains("bar"));
+    CHECK(resolved.styles.contains("tooltip"));
+
+    const auto applied = engine.switchTheme("user:styles");
+    REQUIRE(applied);
+    CHECK(applied->radii);
+    CHECK(applied->colours);
+    CHECK_FALSE(applied->spacing);
+
+    SECTION("too many edges") { styles["f"] = {{"inherits", "e"}}; }
+    SECTION("cycle") { styles["a"]["inherits"] = "b"; }
+    SECTION("missing style") { styles["a"]["inherits"] = "missing"; }
+    SECTION("unknown token role") { styles["a"]["tokens"]["radius"] = "iconSize"; }
+    writeTheme(registry.path, "bad-styles", "builtin:jgt-dark", {{"styles", styles}});
+    const auto invalid = engine.resolve("user:bad-styles");
+    REQUIRE_FALSE(invalid.valid());
+    REQUIRE_FALSE(invalid.issues.empty());
+    CHECK(invalid.issues.back().pointer == "/styles");
+}
+
+TEST_CASE("Theme import validates bounds and export preserves portable metadata", "[unit][theme]") {
+    test::TempDirectory registry;
+    test::TempDirectory staging;
+    ThemeEngine engine(registry.path);
+    Json overrides{{"attribution", {{"author", "Fixture Author"}, {"licence", "MIT"}}}};
+    overrides["styles"]["panel"]["tokens"]["padding"] = "lg";
+    writeTheme(staging.path, "candidate", "builtin:jgt-dark", overrides);
+    const auto input = staging.path / "candidate.json";
+    const auto original = readBytes(input);
+    const auto imported = engine.importTheme(input);
+    REQUIRE(imported);
+    CHECK(std::filesystem::is_empty(registry.path));
+    CHECK(engine.active().id == "builtin:jgt-dark");
+
+    const auto exported = engine.exportTheme(*imported);
+    REQUIRE(exported);
+    REQUIRE(engine.exportTheme(*imported) == *exported);
+    const auto document = Json::parse(*exported);
+    CHECK_FALSE(document.contains("inherits"));
+    CHECK(document.at("attribution").at("licence") == "MIT");
+    CHECK(document.at("attribution").at("author") == "Fixture Author");
+    CHECK(readBytes(input) == original);
+    REQUIRE(engine.installTheme(*imported));
+    CHECK_FALSE(engine.installTheme(*imported));
+    CHECK(engine.resolve("user:candidate").styles == imported->styles);
+
+    writeBytes(input, original + std::string(256 * 1024 - original.size(), ' '));
+    REQUIRE(engine.importTheme(input));
+    writeBytes(input, original + std::string(256 * 1024 + 1 - original.size(), ' '));
+    CHECK_FALSE(engine.importTheme(input));
+    writeBytes(input, std::string(17, '[') + std::string(17, ']'));
+    CHECK_FALSE(engine.importTheme(input));
+    writeBytes(input, R"({"schemaVersion":1,"id":"user:duplicate","id":"user:duplicate","name":"Fixture"})");
+    CHECK_FALSE(engine.importTheme(input));
+    writeTheme(staging.path, "candidate", "builtin:jgt-dark", {{"colour", {{"text", "#202631"}}}});
+    const auto inaccessible = engine.importTheme(input);
+    REQUIRE_FALSE(inaccessible);
+    CHECK(inaccessible.error().code == ErrorCode::THEME_003);
+    writeTheme(staging.path, "candidate", "builtin:jgt-dark", {{"spacing", {{"xs", 13}}}});
+    CHECK_FALSE(engine.importTheme(input));
+
+    std::filesystem::create_symlink(input, staging.path / "alias.json");
+    CHECK_FALSE(engine.importTheme(staging.path / "alias.json"));
+    writeBytes(staging.path / "export.json", *exported);
+    const auto roundtrip = engine.importTheme(staging.path / "export.json");
+    REQUIRE(roundtrip);
+    CHECK(engine.exportTheme(*roundtrip) == *exported);
+}
+
+TEST_CASE("Theme preview is transient, cancellable and commits the visible revision", "[unit][theme]") {
+    test::TempDirectory state;
+    test::TempDirectory staging;
+    ThemeEngine engine({}, state.path);
+    REQUIRE(engine.switchTheme("jgt-light"));
+    const auto original = readBytes(state.path / activeState);
+    const auto backup = readBytes(state.path / recoveryState);
+    REQUIRE(engine.preview("nord"));
+    CHECK(engine.active().id == "builtin:nord");
+    CHECK(readBytes(state.path / activeState) == original);
+    CHECK(readBytes(state.path / recoveryState) == backup);
+    CHECK(ThemeEngine({}, state.path).active().id == "builtin:jgt-light");
+    CHECK_FALSE(engine.preview("missing"));
+    CHECK(engine.active().id == "builtin:nord");
+    REQUIRE(engine.cancelPreview());
+    CHECK(engine.active().id == "builtin:jgt-light");
+    CHECK_FALSE(engine.commitPreview());
+
+    writeTheme(staging.path, "preview", "builtin:nord");
+    const auto imported = engine.importTheme(staging.path / "preview.json");
+    REQUIRE(imported);
+    REQUIRE(engine.preview(*imported));
+    const auto visible = engine.snapshot();
+    CHECK(readBytes(state.path / activeState) == original);
+    const auto recovery = state.path / recoveryState;
+    REQUIRE(std::filesystem::remove(recovery));
+    REQUIRE(std::filesystem::create_directory(recovery));
+    CHECK_FALSE(engine.commitPreview());
+    CHECK(engine.snapshot() == visible);
+    CHECK(readBytes(state.path / activeState) == original);
+    REQUIRE(std::filesystem::remove(recovery));
+    const auto committed = engine.commitPreview();
+    REQUIRE(committed);
+    CHECK_FALSE(committed->paint);
+    CHECK(committed->snapshot == visible);
+    CHECK(ThemeEngine({}, state.path).active().id == "user:preview");
+
+    REQUIRE(engine.rollback());
+    CHECK(engine.active().id == "builtin:jgt-light");
     CHECK_FALSE(engine.rollback());
 }

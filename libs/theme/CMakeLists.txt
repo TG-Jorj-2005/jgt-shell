@@ -10,6 +10,6 @@ add_custom_command(OUTPUT "${builtin_source}"
 add_library(jgt_theme OBJECT src/theme.cpp "${builtin_source}")
 target_include_directories(jgt_theme PUBLIC include)
 target_include_directories(jgt_theme PRIVATE src)
-target_link_libraries(jgt_theme PUBLIC jgt_core nlohmann_json::nlohmann_json)
+target_link_libraries(jgt_theme PUBLIC jgt_core nlohmann_json::nlohmann_json PRIVATE jgt_platform_os)
 jgt_set_warnings(jgt_theme)
 jgt_enable_sanitizers(jgt_theme)
