@@ -11,3 +11,5 @@ jgt_enable_sanitizers(jgt_services)
 add_subdirectory(audio)
 add_subdirectory(launcher)
 add_subdirectory(clipboard)
+
+target_sources(jgt_services PRIVATE tray/tray.cpp)

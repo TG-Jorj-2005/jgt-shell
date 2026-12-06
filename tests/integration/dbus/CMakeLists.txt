@@ -17,3 +17,20 @@ else()
     set_tests_properties(dbus_power PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
 endif()
 set_tests_properties(dbus_power PROPERTIES LABELS "integration;dbus" SKIP_RETURN_CODE 77 TIMEOUT 25)
+
+add_executable(jgt_dbus_tray_test tray.cpp)
+target_link_libraries(jgt_dbus_tray_test PRIVATE jgt_services jgt_platform_os)
+jgt_set_warnings(jgt_dbus_tray_test)
+jgt_enable_sanitizers(jgt_dbus_tray_test)
+if(JGT_DBUS_RUN_SESSION)
+    add_test(NAME dbus_tray COMMAND "${CMAKE_COMMAND}" -E env
+        --unset=DBUS_SESSION_BUS_ADDRESS --unset=DBUS_SYSTEM_BUS_ADDRESS
+        --unset=DBUS_STARTER_ADDRESS --unset=DBUS_STARTER_BUS_TYPE
+        "${JGT_DBUS_RUN_SESSION}" -- "${Python3_EXECUTABLE}" -E -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/mock_tray.py" $<TARGET_FILE:jgt_dbus_tray_test>)
+else()
+    add_test(NAME dbus_tray COMMAND "${CMAKE_COMMAND}" -E echo
+        "SKIP: dbus-run-session is unavailable")
+    set_tests_properties(dbus_tray PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
+endif()
+set_tests_properties(dbus_tray PROPERTIES LABELS "integration;dbus" SKIP_RETURN_CODE 77 TIMEOUT 25)

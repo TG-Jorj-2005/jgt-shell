@@ -762,6 +762,32 @@
       "action": "Check the state directory and verify that clipboard.json is owned by your user and has mode 0600.",
       "recovery": "Preserve the rejected file and keep the in-memory history available.",
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-SNI-001",
+      "area": "SNI",
+      "number": 1,
+      "severity": "info",
+      "subsystem": "Tray",
+      "title": "Tray action target is unavailable",
+      "impact": "A stale target prevents dispatch or invalidates a pending result.",
+      "causes": "The item vanished, the action is invalid for this item, or the menu changed.",
+      "action": "Reopen the tray or menu and select a current item.",
+      "recovery": "Reject stale targets and discard results tied to a vanished item or changed layout.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-SNI-002",
+      "area": "SNI",
+      "number": 2,
+      "severity": "warning",
+      "subsystem": "Tray",
+      "title": "Tray registration limit reached",
+      "impact": "Additional tray registrations are rejected.",
+      "causes": "The watcher reached its bounded item or host capacity.",
+      "action": "Close an unused tray application or host.",
+      "recovery": "Keep existing registrations and reclaim entries when their owners leave.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
     }
   ]
 }
