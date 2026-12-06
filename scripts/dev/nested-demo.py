@@ -2,10 +2,11 @@
 """Try jgt-shell in a nested niri window without touching the running desktop.
 
 niri runs as an ordinary window of the current Wayland session (no --session) with a
-disposable configuration. jgt-shell, jgtctl and a terminal run inside it. Every XDG
-directory, the Wayland and niri sockets and, by default, both D-Bus buses are private and
-removed on exit. The live compositor, its shell, its configuration and the user's XDG data
-are never read or written.
+disposable configuration. jgt-shell, jgtctl and a terminal run inside it. HOME, every XDG
+directory, the Wayland and niri sockets, the PipeWire runtime and, by default, both D-Bus
+buses (without service activation) are private and removed on exit. Live session endpoints
+(niri, Sway, PipeWire, Pulse, SSH agent, X11) are removed from the environment. The live
+compositor, its shell, its configuration and the user's home are never read or written.
 
 With --real-dbus the shell uses the session's D-Bus and PipeWire, so the Control Center,
 media, audio and notification bridge show real data, and their actions (Wi-Fi, Bluetooth,
@@ -24,8 +25,25 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-HIDDEN = ("NIRI_SOCKET", "SWAYSOCK", "I3SOCK", "NOTIFY_SOCKET", "WAYLAND_SOCKET",
-          "__EGL_VENDOR_LIBRARY_FILENAMES", "DISPLAY")
+# Endpoints and settings of the live session that must not reach the nested one.
+HIDDEN = ("NIRI_SOCKET", "SWAYSOCK", "I3SOCK", "NOTIFY_SOCKET", "WAYLAND_SOCKET", "DISPLAY", "XAUTHORITY",
+          "__EGL_VENDOR_LIBRARY_FILENAMES", "PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR", "PULSE_SERVER",
+          "PULSE_RUNTIME_PATH", "SSH_AUTH_SOCK", "GNOME_KEYRING_CONTROL", "ZDOTDIR", "HISTFILE",
+          "DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS")
+# A bus without service directories: nothing on it can be activated with host settings.
+BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path={path}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"""
 # In a nested (winit) niri, Mod is Alt.
 NIRI_CONFIG = """input {{ keyboard {{ xkb {{ layout "{layout}"; }} }} }}
 hotkey-overlay {{ skip-at-startup; }}
@@ -82,10 +100,12 @@ def host_wayland():
     return path, Path(runtime)
 
 
-def private_bus(path, processes):
-    process = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--nopidfile",
-                                f"--address=unix:path={path}"],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
+def private_bus(path, env, processes):
+    config = path.with_suffix(".conf")
+    config.write_text(BUS_CONFIG.format(path=path))
+    process = subprocess.Popen(["dbus-daemon", f"--config-file={config}", "--nofork", "--nopidfile"],
+                               env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               start_new_session=True)
     processes.append(process)
     wait_for(path.is_socket, "a private D-Bus socket")
     return f"unix:path={path}"
@@ -115,20 +135,35 @@ def main():
     scratch = Path(tempfile.mkdtemp(prefix="jgt-demo-"))
     processes = []
     try:
-        dirs = {name: scratch / name for name in ("runtime", "config", "state", "data", "cache")}
+        dirs = {name: scratch / name for name in ("home", "runtime", "config", "state", "data", "cache")}
         for path in dirs.values():
             path.mkdir(mode=0o700)
+        home = Path.home()
+
+        def system_dirs(name, default):
+            # Keep system search roots; drop any under the real home (for example user flatpak exports).
+            entries = os.environ.get(name, default).split(os.pathsep)
+            return os.pathsep.join(entry for entry in entries
+                                   if entry and not Path(entry).resolve().is_relative_to(home))
+
         env = {key: value for key, value in os.environ.items() if key not in HIDDEN}
-        env.update(XDG_RUNTIME_DIR=str(dirs["runtime"]), XDG_CONFIG_HOME=str(dirs["config"]),
-                   XDG_STATE_HOME=str(dirs["state"]), XDG_DATA_HOME=str(dirs["data"]),
-                   XDG_CACHE_HOME=str(dirs["cache"]),
+        env.update(HOME=str(dirs["home"]), XDG_RUNTIME_DIR=str(dirs["runtime"]),
+                   XDG_CONFIG_HOME=str(dirs["config"]), XDG_STATE_HOME=str(dirs["state"]),
+                   XDG_DATA_HOME=str(dirs["data"]), XDG_CACHE_HOME=str(dirs["cache"]),
+                   XDG_DATA_DIRS=system_dirs("XDG_DATA_DIRS", "/usr/local/share:/usr/share"),
+                   XDG_CONFIG_DIRS=system_dirs("XDG_CONFIG_DIRS", "/etc/xdg"),
                    PATH=f"{args.build / 'bin'}{os.pathsep}{os.environ.get('PATH', '/usr/bin')}")
         if args.real_dbus:
             env["PIPEWIRE_RUNTIME_DIR"] = str(host_runtime)
-            env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={host_runtime / 'bus'}")
+            env["DBUS_SESSION_BUS_ADDRESS"] = os.environ.get("DBUS_SESSION_BUS_ADDRESS",
+                                                             f"unix:path={host_runtime / 'bus'}")
+            if "DBUS_SYSTEM_BUS_ADDRESS" in os.environ:
+                env["DBUS_SYSTEM_BUS_ADDRESS"] = os.environ["DBUS_SYSTEM_BUS_ADDRESS"]
         else:
-            env["DBUS_SESSION_BUS_ADDRESS"] = private_bus(dirs["runtime"] / "session-bus", processes)
-            env["DBUS_SYSTEM_BUS_ADDRESS"] = private_bus(dirs["runtime"] / "system-bus", processes)
+            # No PipeWire in the private runtime: audio reports unavailable instead of using the host's.
+            env["PIPEWIRE_RUNTIME_DIR"] = str(dirs["runtime"])
+            env["DBUS_SESSION_BUS_ADDRESS"] = private_bus(dirs["runtime"] / "session-bus", env, processes)
+            env["DBUS_SYSTEM_BUS_ADDRESS"] = private_bus(dirs["runtime"] / "system-bus", env, processes)
 
         config = dirs["config"] / "jgt-shell/config.json"
         config.parent.mkdir(mode=0o700)
