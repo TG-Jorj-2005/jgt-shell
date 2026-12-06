@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -430,10 +431,17 @@ bool stderrIsJournal() noexcept {
     if (!stream) {
         return false;
     }
+    // "dev:inode" in decimal. from_chars reports overflow, unlike sscanf.
+    const std::string_view text(stream);
+    const auto colon = text.find(':');
+    const auto number = [](std::string_view digits, unsigned long long& value) {
+        const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+        return !digits.empty() && error == std::errc{} && end == digits.data() + digits.size();
+    };
     unsigned long long device = 0;
     unsigned long long inode = 0;
-    char trailing = 0;
-    if (std::sscanf(stream, "%llu:%llu%c", &device, &inode, &trailing) != 2) {
+    if (colon == std::string_view::npos || !number(text.substr(0, colon), device) ||
+        !number(text.substr(colon + 1), inode)) {
         return false;
     }
     struct stat status {};
@@ -565,8 +573,12 @@ void Logger::State::emit(const Event& event, core::MonoTime now, std::uint64_t s
 #ifdef JGT_HAVE_JOURNALD
     if (options.journalSink) {
         constexpr std::array priorities{7, 7, 6, 4, 3, 2};
-        const auto sent = sd_journal_send("MESSAGE=%s", text.c_str(), "JGT_MODULE=%s", moduleNames[module].data(),
-            "JGT_CODE=%s", id.data(), "JGT_OP=%s", operation.data(), "JGT_SEQ=%llu",
+        // String views are passed with explicit lengths; they need not be NUL-terminated.
+        const auto length = [](std::string_view value) { return static_cast<int>(value.size()); };
+        const auto moduleName = moduleNames[module];
+        const auto sent = sd_journal_send("MESSAGE=%s", text.c_str(),
+            "JGT_MODULE=%.*s", length(moduleName), moduleName.data(), "JGT_CODE=%.*s", length(id), id.data(),
+            "JGT_OP=%.*s", length(operation), operation.data(), "JGT_SEQ=%llu",
             static_cast<unsigned long long>(seq), "PRIORITY=%d", priorities[level], nullptr);
         // libsystemd also returns success when the journal socket is absent.
         journalDelivered = sent >= 0 && ::access("/run/systemd/journal/socket", F_OK) == 0;
