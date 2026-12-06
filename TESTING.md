@@ -22,7 +22,7 @@ Memory ([ADR-0013](docs/adr/0013-memory-metrics.md)): every performance run repo
 
 ### Fault injection
 
-The Task 4 fault matrix records coverage and execution evidence for each §13 failure. Stable diagnostics for support-bundle publication errors are pending in R8. [Fault matrix](docs/reports/evidence/task-04/fault-matrix.md)
+The Task 4 fault matrix records coverage and execution evidence for each §13 failure. Support-bundle publication errors report JGT-REPORT-003. [Fault matrix](docs/reports/evidence/task-04/fault-matrix.md)
 
 | Inject | Assert |
 |---|---|
@@ -43,7 +43,7 @@ The Task 4 fault matrix records coverage and execution evidence for each §13 fa
 
 #### Supervision fault hooks (Task 4)
 
-Debug and sanitizer presets build the shell with `JGT_FAULT_INJECTION=ON`; release builds compile the hooks out, and `shell_no_fault_hook` fails if a release-style binary still contains them. The hooks are read from `JGT_FAULT` only:
+Debug and sanitizer presets build the shell with `JGT_FAULT_INJECTION=ON`; release builds compile the hooks out, and `shell_no_fault_hook` fails if a release-style binary still contains them. Configuration refuses `JGT_FAULT_INJECTION` and the locker's `JGT_LOCK_TEST_AUTH` unless the build is a single-config Debug build. `lock_production_auth_only` proves the refusal for Release and for Ninja Multi-Config, and scans the release `jgt-lock`. The hooks are read from `JGT_FAULT` only:
 
 | `JGT_FAULT` | Effect |
 |---|---|
@@ -63,6 +63,8 @@ Debug and sanitizer presets build the shell with `JGT_FAULT_INJECTION=ON`; relea
 - `watchdog-disabled`: a foreign `WATCHDOG_PID` disables pings without failing startup.
 - `partial-ipc`: a client sends half a frame and waits while a second client observes a bar redraw. The first client is disconnected at the frame deadline and JGT-IPC-004 is logged.
 - `audio-disconnect`: the private PipeWire daemon exits and restarts. The audio service reports the disconnect and records successful recovery.
+- `runtime-audio`, `runtime-provider`, `runtime-wallpaper` and `runtime-memory`: runtime recovery through the hooks above. Each test checks health and the recorded history.
+- `storage-latch`: a refused state with an unreadable crash marker still refuses the start with exit 78, and reports JGT-SUP-007 and JGT-SUP-004. `storage_fault_enospc` and `storage_fault_eacces` cover the same refusal when `startup.json` cannot be rewritten.
 
 The tests emulate the supervisor through a private `NOTIFY_SOCKET`.
 
@@ -239,4 +241,4 @@ ctest --preset asan-ubsan -R '^shell_soak_asan_ubsan$' --output-on-failure
 ./headless-sway.sh python3 -E -B shell_soak.py <jgt-shell> --mesa-vendor <50_mesa.json> --cycles 1000
 ```
 
-Labels: `integration`, `wayland` and `slow`. The evidence for the long probes is in [docs/reports/evidence/task-03/t9b/soak.md](docs/reports/evidence/task-03/t9b/soak.md).
+Labels: `integration`, `wayland` and `slow`. The evidence for the long probes is in [docs/reports/evidence/task-03/t9b/soak.md](docs/reports/evidence/task-03/t9b/soak.md). The Task 4 runs, with the inspector off and on and with a `/proc/<pid>/smaps` attribution of the long-probe RSS step, are in [docs/reports/evidence/task-04/soak.md](docs/reports/evidence/task-04/soak.md).
