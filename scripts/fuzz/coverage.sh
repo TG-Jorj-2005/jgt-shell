@@ -9,7 +9,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-all=(bounded_json niri_protocol config_text desktop_entry calculator notification_text pipewire_dump proc_files dbus_messages image_decoder svg_document ipc_frames)
+all=(bounded_json niri_protocol config_text desktop_entry calculator notification_text pipewire_dump proc_files dbus_messages image_decoder svg_document ipc_frames theme_import)
 targets=("$@")
 [ ${#targets[@]} -gt 0 ] || targets=("${all[@]}")
 unset __EGL_VENDOR_LIBRARY_FILENAMES
@@ -42,6 +42,7 @@ sources() {
         image_decoder) echo libs/engine/src/image_decoder.cpp libs/engine/src/raster_codecs.c ;;
         svg_document) echo libs/engine/src/svg_rasterizer.cpp ;;
         ipc_frames) echo libs/ipc/src/ipc.cpp ;;
+        theme_import) echo libs/theme/src/theme.cpp ;;
     esac
 }
 

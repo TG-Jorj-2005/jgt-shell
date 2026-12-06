@@ -14,7 +14,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 seconds=${1:-60}
 shift || true
-all=(bounded_json niri_protocol config_text desktop_entry calculator notification_text pipewire_dump proc_files dbus_messages image_decoder svg_document ipc_frames)
+all=(bounded_json niri_protocol config_text desktop_entry calculator notification_text pipewire_dump proc_files dbus_messages image_decoder svg_document ipc_frames theme_import)
 targets=("$@")
 [ ${#targets[@]} -gt 0 ] || targets=("${all[@]}")
 case $seconds in ''|*[!0-9]*|0*) echo "seconds must be a positive integer" >&2; exit 2 ;; esac
@@ -30,7 +30,7 @@ cmake --build build/fuzz -j"$(nproc)" --target "${targets[@]/#/jgt_fuzz_}" >/dev
 
 dictionary() {
     case $1 in
-        bounded_json|niri_protocol|pipewire_dump|config_text|ipc_frames) echo "-dict=tests/fuzz/dict/json.dict" ;;
+        bounded_json|niri_protocol|pipewire_dump|config_text|ipc_frames|theme_import) echo "-dict=tests/fuzz/dict/json.dict" ;;
         desktop_entry) echo "-dict=tests/fuzz/dict/desktop.dict" ;;
         svg_document) echo "-dict=tests/fuzz/dict/svg.dict" ;;
     esac

@@ -1,0 +1,1 @@
+{"schemaVersion":1,"name":"Cycle","id":"user:cycle","inherits":"builtin:jgt-dark","styles":{"a":{"inherits":"b"},"b":{"inherits":"a"}}}

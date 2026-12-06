@@ -17,6 +17,7 @@ set(jgt_fuzz_targets
     image_decoder
     svg_document
     ipc_frames
+    theme_import
 )
 
 set(jgt_fuzz_links_bounded_json jgt_core)
@@ -33,6 +34,7 @@ set(jgt_fuzz_links_dbus_messages jgt_services PkgConfig::JGT_FUZZ_SYSTEMD)
 set(jgt_fuzz_links_image_decoder jgt_engine)
 set(jgt_fuzz_links_svg_document jgt_engine)
 set(jgt_fuzz_links_ipc_frames jgt_ipc jgt_platform_os)
+set(jgt_fuzz_links_theme_import jgt_theme)
 
 foreach(target IN LISTS jgt_fuzz_targets)
     set(executable "jgt_fuzz_${target}")

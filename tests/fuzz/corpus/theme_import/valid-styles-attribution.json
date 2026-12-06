@@ -1,0 +1,1 @@
+{"schemaVersion":1,"name":"Styled","id":"user:styled","inherits":"builtin:jgt-light","attribution":{"author":"Fixture","licence":"MIT"},"styles":{"panel":{"tokens":{"padding":"lg"}},"card":{"inherits":"panel","tokens":{"radius":"radius","background":"raised"}}}}
