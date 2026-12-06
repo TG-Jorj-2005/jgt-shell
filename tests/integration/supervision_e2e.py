@@ -372,10 +372,28 @@ def runtime_memory(shell, runtime, log):
     assert [item.get("detail") for item in entries] == [None, "restored"], entries
 
 
+def storage_latch(shell, runtime, log):
+    """A storage fault never re-enables a normal start: an unreadable crash marker keeps the refusal."""
+    env = dict(base_env(), JGT_FAULT="startup-abort")
+    for expected in (FAULT_EXIT, FAULT_EXIT, REFUSED_EXIT):
+        assert run_once(shell, env, log) == expected
+    assert startup()["mode"] == "refused", startup()
+    marker = state_dir() / "crash-marker"
+    marker.write_bytes(b"bad")
+    marker.chmod(0o600)
+    before = log.stat().st_size
+    assert run_once(shell, base_env(), log) == REFUSED_EXIT
+    assert startup()["mode"] == "refused", startup()
+    output = log.read_bytes()[before:]
+    assert b"JGT-SUP-007" in output and b"JGT-SUP-004" in output, output[-4000:]
+    assert not (runtime / "jgt-shell/ipc.sock").exists(), "a refused start opened the shell IPC socket"
+
+
 MODES = {"escalation": escalation, "clean-reset": clean_reset, "last-known-good": last_known_good,
          "safe-flags": safe_flags, "watchdog": watchdog, "watchdog-disabled": watchdog_disabled,
          "runtime-audio": runtime_audio, "runtime-provider": runtime_provider,
-         "runtime-wallpaper": runtime_wallpaper, "runtime-memory": runtime_memory}
+         "runtime-wallpaper": runtime_wallpaper, "runtime-memory": runtime_memory,
+         "storage-latch": storage_latch}
 
 
 def main():

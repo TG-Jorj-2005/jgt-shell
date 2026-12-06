@@ -23,6 +23,12 @@ class TitledNiri(FakeNiri):
         windows[0]["title"] = "MARKER-title"
         return windows
 
+    def reply(self, request):
+        # A labelled build: only the numeric version and the revision may reach the bundle.
+        if request == "Version":
+            return {"Ok": {"Version": "niri 26.04 (abc1234) MARKER-label"}}, None
+        return super().reply(request)
+
 
 def report(jgtctl, runtime, env, name):
     directory = runtime / name
@@ -126,7 +132,7 @@ def run(shell, jgtctl, runtime, log, mesa_vendor):
         assert graphics["vendorSelection"]["policy"] == "mesa"
         assert graphics["vendorSelection"]["reason"] == "user-environment"
         assert status["graphics_stack"]["software"] is True
-        assert read_json(directory, "system.json")["niriVersion"] == "26.04"
+        assert read_json(directory, "system.json")["niriVersion"] == "26.04 (abc1234)"
 
         performance = read_json(directory, "performance.json")
         assert performance["rss_bytes"] > 0, performance

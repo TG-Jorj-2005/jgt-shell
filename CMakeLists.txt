@@ -15,6 +15,15 @@ include(JgtAssets)
 include(CTest)
 
 option(JGT_FAULT_INJECTION "Compile test-only shell fault hooks" OFF)
+# Test-only hooks must never reach an optimized or shipped binary. A multi-config generator can build
+# a Release configuration from a tree whose CMAKE_BUILD_TYPE says Debug, so it is refused as well.
+get_property(JGT_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+function(jgt_require_debug_only option)
+    if(${option} AND (JGT_MULTI_CONFIG OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug"))
+        message(FATAL_ERROR "${option} requires a single-config Debug build")
+    endif()
+endfunction()
+jgt_require_debug_only(JGT_FAULT_INJECTION)
 option(JGT_BUILD_SVG_SPIKE "Build the librsvg and LunaSVG comparison benchmark" OFF)
 option(JGT_BUILD_FUZZERS "Link the parser fuzzing harnesses with libFuzzer (Clang only)" OFF)
 if(JGT_BUILD_FUZZERS)

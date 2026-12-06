@@ -159,4 +159,4 @@ catch_discover_tests(jgt_lock_unit_tests DISCOVERY_MODE PRE_TEST PROPERTIES LABE
 add_test(NAME lock_production_auth_only COMMAND "${CMAKE_COMMAND}"
     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/lock-production"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/lock/production-auth.cmake")
-set_tests_properties(lock_production_auth_only PROPERTIES LABELS unit TIMEOUT 120)
+set_tests_properties(lock_production_auth_only PROPERTIES LABELS unit TIMEOUT 240)

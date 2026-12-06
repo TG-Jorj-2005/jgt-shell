@@ -3,6 +3,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <fstream>
+#include <string>
+
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -33,6 +39,56 @@ TEST_CASE("lock password bounds and zeroing") {
     CHECK(password.data()[0] == 'x');
     CHECK(password.data()[1] == '\0');
     CHECK(password.data()[2] == '\0');
+}
+
+// The ASan and TSan runtimes intercept mlock and turn it into a successful no-op, so the
+// protection cannot be observed in those builds.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define JGT_MLOCK_INTERCEPTED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define JGT_MLOCK_INTERCEPTED 1
+#endif
+#endif
+
+namespace {
+
+std::size_t lockedKiB() {
+    std::ifstream status("/proc/self/status");
+    for (std::string line; std::getline(status, line);) {
+        if (line.starts_with("VmLck:")) return std::stoul(line.substr(6));
+    }
+    return 0;
+}
+
+} // namespace
+
+TEST_CASE("lock password buffer is locked in memory or unavailable") {
+#ifdef JGT_MLOCK_INTERCEPTED
+    SKIP("the sanitizer runtime replaces mlock with a no-op");
+#endif
+    {
+        const auto before = lockedKiB();
+        Password password;
+        REQUIRE(password.available());
+        CHECK(lockedKiB() >= before + 4);
+    }
+    if (::geteuid() == 0) {
+        SKIP("CAP_IPC_LOCK ignores RLIMIT_MEMLOCK");
+    }
+    // Without mlock the buffer could reach swap, so the locker must refuse to accept a password.
+    const auto child = ::fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        const rlimit none{0, 0};
+        if (::setrlimit(RLIMIT_MEMLOCK, &none) != 0) ::_exit(2);
+        const Password password;
+        ::_exit(password.available() ? 1 : 0);
+    }
+    int status = 0;
+    REQUIRE(::waitpid(child, &status, 0) == child);
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
 }
 
 TEST_CASE("lock authentication backoff saturates") {

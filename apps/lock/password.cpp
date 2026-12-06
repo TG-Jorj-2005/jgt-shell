@@ -10,14 +10,16 @@ Password::Password() noexcept {
     if (mapping == MAP_FAILED) {
         return;
     }
-    // A fork must never carry a copy of the UI password into the PAM process.
+    // A fork must never carry a copy of the UI password into the PAM process, and the buffer must
+    // never reach swap or a core dump. Without all three protections the buffer is unavailable and
+    // the locker refuses to start (JGT-LOCK-004) before it requests the session lock.
     if (madvise(mapping, capacity, MADV_DONTFORK) < 0 ||
-        madvise(mapping, capacity, MADV_DONTDUMP) < 0) {
+        madvise(mapping, capacity, MADV_DONTDUMP) < 0 ||
+        mlock(mapping, capacity) < 0) {
         munmap(mapping, capacity);
         return;
     }
     bytes_ = static_cast<char*>(mapping);
-    (void)mlock(bytes_, capacity);
 }
 
 Password::~Password() {

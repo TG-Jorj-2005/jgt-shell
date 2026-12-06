@@ -1335,6 +1335,20 @@
       "certainty": "confirmed"
     },
     {
+      "id": "JGT-REPORT-003",
+      "area": "REPORT",
+      "number": 3,
+      "severity": "error",
+      "subsystem": "Support bundle",
+      "title": "Support bundle not created",
+      "causes": "The output path is refused, already exists or is unsafe, or storage is full or not writable.",
+      "impact": "No complete bundle is written; a new private output directory may hold partial files without a manifest.",
+      "action": "Choose a new output path in a directory owned by the user and not writable by others, and check free space.",
+      "recovery": "Stop collection, keep earlier files and leave nothing outside the new output directory.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue",
+      "certainty": "suspected"
+    },
+    {
       "id": "JGT-INSPECT-001",
       "area": "INSPECT",
       "number": 1,

@@ -153,6 +153,19 @@ def run_test(jgtctl, root):
     leaf = root / "leaf"
     leaf.symlink_to(root / "missing", target_is_directory=True)
     invoke("--redact", "--output", str(leaf), expected=2)
+    # A parent that other accounts can write to, without the sticky bit, allows the new report
+    # directory to be swapped before it is opened. Group-writable and world-writable are refused.
+    shared = root / "shared"
+    shared.mkdir(mode=0o700)
+    for mode in (0o770, 0o777):
+        shared.chmod(mode)
+        refused = invoke("--redact", "--output", str(shared / "rejected"), expected=2)
+        assert refused.stderr.startswith("JGT-REPORT-003 "), refused.stderr
+        assert not (shared / "rejected").exists()
+    shared.chmod(0o1777)
+    invoke("--redact", "--output", str(shared / "sticky"))
+    verify_bundle(shared / "sticky")
+    shared.chmod(0o700)
 
     with log.open("wb") as stream:
         line = (json.dumps(canonical) + "\n").encode()

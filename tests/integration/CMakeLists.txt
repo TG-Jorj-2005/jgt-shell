@@ -174,7 +174,7 @@ if(NOT JGT_SANITIZERS OR (JGT_SANITIZERS STREQUAL "address,undefined" AND JGT_EN
         if(JGT_FAULT_INJECTION)
             # Task 4: supervision state machine, Safe Mode and watchdog through test-only fault hooks.
             foreach(mode escalation clean-reset last-known-good safe-flags watchdog watchdog-disabled
-                         runtime-audio runtime-provider runtime-wallpaper runtime-memory)
+                         runtime-audio runtime-provider runtime-wallpaper runtime-memory storage-latch)
                 add_test(NAME "supervision_e2e_${mode}" COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
                     "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/supervision_e2e.py"
                     $<TARGET_FILE:jgt-shell> "${mode}" --jgtctl $<TARGET_FILE:jgtctl>)

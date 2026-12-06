@@ -67,23 +67,27 @@ void Supervision::initialize(const os::XdgPaths& paths, bool forceSafe, bool ins
     directory_ = std::move(*directory);
     auto previous = readStartup(directory_.get());
     if (!previous) return reportStorageFailure();
+    // A latch or refusal read from startup.json is honoured even when the crash marker is
+    // unreadable or the new state cannot be persisted: a storage fault never re-enables a
+    // normal start. An unreadable marker counts as no marker; the previous phase still shows
+    // an unclean exit.
     auto marker = readCrashMarker(directory_.get());
-    if (!marker) return reportStorageFailure();
-    auto next = beginStartup(*previous, *marker, forceSafe, wallTime());
-    if (!writeStartup(directory_.get(), next)) return reportStorageFailure();
-    state_ = std::move(next);
+    if (!marker) reportStorageFailure();
+    const auto crash = marker ? *marker : std::nullopt;
+    state_ = beginStartup(*previous, crash, forceSafe, wallTime());
+    if (!writeStartup(directory_.get(), state_)) return reportStorageFailure();
     stateWritable_ = true;
     history_ = std::make_shared<RecoveryHistory>(directory_.get(), inspect);
 
     if (state_.consecutiveFailures > previous->consecutiveFailures) {
         record(ErrorCode::SUP_001, Strategy::CountStartupFailure, RecoveryOutcome::NotAttempted);
     }
-    if (*marker) record(ErrorCode::SUP_005, Strategy::RecordCrash, RecoveryOutcome::Succeeded, Detail::FatalSignal);
+    if (crash) record(ErrorCode::SUP_005, Strategy::RecordCrash, RecoveryOutcome::Succeeded, Detail::FatalSignal);
     if (state_.mode == Mode::Safe) record(ErrorCode::SUP_003, Strategy::EnterSafeMode, RecoveryOutcome::NotAttempted);
     if (state_.mode == Mode::Refused) record(ErrorCode::SUP_004, Strategy::RefuseStartup, RecoveryOutcome::Failed);
     if (!history_->flush()) {
         reportStorageFailure();
-    } else if (*marker && !removeCrashMarker(directory_.get())) {
+    } else if (crash && !removeCrashMarker(directory_.get())) {
         reportStorageFailure();
     }
     crashHandler_.emplace(directory_.get());

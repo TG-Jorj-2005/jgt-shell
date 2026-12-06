@@ -8,9 +8,7 @@ if(NOT LOCK_PROTOCOL_DIR)
 endif()
 
 option(JGT_LOCK_TEST_AUTH "Compile the private locker test authenticator" OFF)
-if(JGT_LOCK_TEST_AUTH AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
-    message(FATAL_ERROR "JGT_LOCK_TEST_AUTH requires a single-config Debug build")
-endif()
+jgt_require_debug_only(JGT_LOCK_TEST_AUTH)
 
 add_executable(jgt-lock main.cpp auth.cpp password.cpp)
 target_link_libraries(jgt-lock PRIVATE jgt_core PkgConfig::LOCK_WAYLAND PkgConfig::LOCK_PAM PkgConfig::LOCK_CAIRO)

@@ -11,6 +11,7 @@
 #include <iostream>
 #include <limits.h>
 #include <memory>
+#include <optional>
 #include <signal.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -58,6 +59,37 @@ Result<UniqueFd> openDirectoryTree(const fs::path& path, bool create) {
 bool ownedDirectory(int fd) {
     struct stat status{};
     return ::fstat(fd, &status) == 0 && status.st_uid == ::geteuid();
+}
+
+// The compositor's version reply is free text that a build or a session wrapper can label. Export
+// only the dotted numeric version and an optional parenthesized hexadecimal revision after it.
+std::optional<std::string> exportedVersion(std::string_view text) {
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    const auto start = std::ranges::find_if(text, digit) - text.begin();
+    auto end = static_cast<std::size_t>(start);
+    while (end < text.size() && (digit(text[end]) || text[end] == '.')) ++end;
+    auto version = std::string(text.substr(static_cast<std::size_t>(start), end - static_cast<std::size_t>(start)));
+    while (!version.empty() && version.back() == '.') version.pop_back();
+    if (version.empty() || version.size() > 32 || version.find("..") != std::string::npos) return std::nullopt;
+    const auto rest = text.substr(end);
+    if (rest.starts_with(" (")) {
+        const auto close = rest.find(')');
+        const auto revision = close == std::string_view::npos ? std::string_view{} : rest.substr(2, close - 2);
+        const auto hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); };
+        if (revision.size() >= 7 && revision.size() <= 40 && std::ranges::all_of(revision, hex)) {
+            version += " (" + std::string(revision) + ')';
+        }
+    }
+    return version;
+}
+
+// Another account must not be able to rename the new report directory away and substitute one of
+// the user's existing directories before it is opened: the parent is not writable by group or
+// others, or it is sticky, so only its owner can rename entries the user owns.
+bool protectedParent(int fd) {
+    struct stat status{};
+    return ::fstat(fd, &status) == 0 && status.st_uid == ::geteuid() &&
+           ((status.st_mode & (S_IWGRP | S_IWOTH)) == 0 || (status.st_mode & S_ISVTX) != 0);
 }
 
 struct PrivateUmask {
@@ -255,10 +287,29 @@ Json sanitizedConfig(const os::XdgPaths& paths, Bundle& bundle) {
     return clean;
 }
 
+fs::path processExecutable(int process) {
+    std::array<char, PATH_MAX> bytes{};
+    const auto length = ::readlinkat(process, "exe", bytes.data(), bytes.size());
+    if (length <= 0 || static_cast<std::size_t>(length) == bytes.size()) return {};
+    return fs::path(std::string_view(bytes.data(), static_cast<std::size_t>(length)));
+}
+
+// The IPC peer may exit after its reply and its PID may be reused. A /proc/<pid> directory
+// descriptor stays bound to one process, so every read goes through it, and it must belong to the
+// user and run jgt-shell; otherwise nothing is attributed to the shell.
+std::optional<UniqueFd> shellProcess(pid_t pid) {
+    if (pid <= 0) return std::nullopt;
+    auto process = os::openStorageDirectory(fs::path("/proc") / std::to_string(pid));
+    if (!process || !ownedDirectory(process->get())) return std::nullopt;
+    const auto exe = processExecutable(process->get());
+    if (!exe.is_absolute() || exe.filename() != "jgt-shell") return std::nullopt;
+    return std::move(*process);
+}
+
 void collectProcessCounts(Json& clean, pid_t pid, Bundle& bundle) {
     const auto deadline = core::deadlineAfter(1s);
-    const auto process = os::openStorageDirectory(fs::path("/proc") / std::to_string(pid));
-    if (!process || !ownedDirectory(process->get())) {
+    const auto process = shellProcess(pid);
+    if (!process) {
         bundle.skip("process counts", "IPC peer process unavailable");
         return;
     }
@@ -315,19 +366,11 @@ Json performance(const Json& status, pid_t pid, Bundle& bundle) {
     return clean;
 }
 
-fs::path processExecutable(const fs::path& process) {
-    std::array<char, PATH_MAX> bytes{};
-    const auto length = ::readlink((process / "exe").c_str(), bytes.data(), bytes.size());
-    if (length <= 0 || static_cast<std::size_t>(length) == bytes.size()) return {};
-    return fs::path(std::string_view(bytes.data(), static_cast<std::size_t>(length)));
-}
-
 fs::path shellExecutable(pid_t pid) {
-    if (pid > 0) {
-        const auto exe = processExecutable(fs::path("/proc") / std::to_string(pid));
-        if (exe.is_absolute() && exe.filename() == "jgt-shell") return exe;
-    }
-    const auto self = processExecutable("/proc/self");
+    if (const auto process = shellProcess(pid)) return processExecutable(process->get());
+    // /proc/self is a kernel symlink to this process, so it is followed here.
+    const UniqueFd selfProcess(::open("/proc/self", O_RDONLY | O_CLOEXEC | O_DIRECTORY));
+    const auto self = selfProcess ? processExecutable(selfProcess.get()) : fs::path{};
     const auto sibling = self.parent_path() / "jgt-shell";
     if (self.is_absolute() && ::access(sibling.c_str(), X_OK) == 0) return sibling;
     return findTool("jgt-shell");
@@ -430,7 +473,7 @@ int usageReport() {
 }
 
 int reportFailure(std::string_view message) {
-    std::cerr << message << '\n';
+    std::cerr << codeId(ErrorCode::REPORT_003) << ' ' << message << '\n';
     return Errors;
 }
 
@@ -466,7 +509,9 @@ int createReport(const os::XdgPaths& paths, std::span<char* const> args) {
     const auto name = output.filename();
     if (name.empty() || name == "." || name == "..") return usageReport();
     const auto parent = openDirectoryTree(output.parent_path(), defaultOutput);
-    if (!parent || !ownedDirectory(parent->get())) return reportFailure("Report parent is missing, unowned or contains a symlink");
+    if (!parent || !protectedParent(parent->get())) {
+        return reportFailure("Report parent is missing, unowned, writable by others or contains a symlink");
+    }
     if (::mkdirat(parent->get(), name.c_str(), 0700) != 0) {
         return reportFailure(errno == EEXIST ? "Report output already exists" : "Could not create report directory");
     }
@@ -495,7 +540,9 @@ int createReport(const os::XdgPaths& paths, std::span<char* const> args) {
     }
     const auto niri = observations(checks, "niri.version");
     const auto niriVersion = member(niri, "version");
-    if (niriVersion.is_string()) system["niriVersion"] = niriVersion;
+    const auto exported = niriVersion.is_string() ? exportedVersion(niriVersion.get_ref<const std::string&>()) :
+                                                    std::nullopt;
+    if (exported) system["niriVersion"] = *exported;
     else bundle.skip("niri version", "unavailable");
     const auto* display = std::getenv("WAYLAND_DISPLAY");
     system["waylandDisplayPresent"] = display && display[0] != '\0';
