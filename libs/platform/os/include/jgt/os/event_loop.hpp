@@ -4,6 +4,7 @@
 #include <sys/types.h>
 
 #include <jgt/core/event_loop.hpp>
+#include <jgt/os/timer_latency.hpp>
 
 namespace jgt::os {
 
@@ -34,8 +35,9 @@ public:
     };
 
     // Create on the main thread before other threads. Owns INT, TERM, HUP and CHLD handling.
-    static Result<std::unique_ptr<EventLoop>> create();
+    static Result<std::unique_ptr<EventLoop>> create(bool inspect = false);
     ~EventLoop() override;
+    TimerLatency::Summary timerLatency() const noexcept;
 
     Result<core::WatchHandle> watch(core::BorrowedFd fd, core::ReadyMask interest,
                                     WatchCallback callback) override;

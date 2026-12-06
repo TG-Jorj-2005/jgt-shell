@@ -13,7 +13,7 @@ namespace {
 
 void usage(std::ostream& out) {
     out << "Usage: jgt-shell [--config PATH] [--safe-mode] [--no-extensions] [--no-effects] [--exit-after-frames N]"
-           " [--stats-on-exit] [--help] [--version]\n";
+           " [--stats-on-exit] [--inspect] [--help] [--version]\n";
 }
 
 } // namespace
@@ -25,6 +25,8 @@ int main(int argc, char** argv) try {
         return 0;
     }
     jgt::shell::Options options;
+    const auto* inspect = std::getenv("JGT_INSPECT");
+    options.inspect = inspect && std::string_view(inspect) == "1";
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--help") {
@@ -40,6 +42,8 @@ int main(int argc, char** argv) try {
             options.noExtensions = true;
         } else if (arg == "--no-effects") {
             options.noEffects = true;
+        } else if (arg == "--inspect") {
+            options.inspect = true;
         } else if (arg == "--stats-on-exit") {
             options.stats = true;
         } else if (arg == "--exit-after-frames" && i + 1 < argc) {

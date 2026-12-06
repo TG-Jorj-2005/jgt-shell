@@ -9,7 +9,7 @@ namespace jgt::shell {
 
 class Supervision {
 public:
-    Supervision(const os::XdgPaths&, diagnostics::Logger&, bool forceSafe);
+    Supervision(const os::XdgPaths&, diagnostics::Logger&, bool forceSafe, bool inspect);
 
     recovery::Mode mode() const noexcept { return state_.mode; }
     const core::HealthReport& health() const noexcept { return health_; }
@@ -29,7 +29,7 @@ public:
 #endif
 
 private:
-    void initialize(const os::XdgPaths&, bool forceSafe);
+    void initialize(const os::XdgPaths&, bool forceSafe, bool inspect);
     void reportStorageFailure();
     void save();
     void notify(const char* message);

@@ -73,6 +73,7 @@ public:
     void shutdown() noexcept override;
     const core::Observable<core::HealthReport>& health() const noexcept override;
     core::ResourceUsage resources() const noexcept override;
+    std::size_t matchCount() const noexcept;
 
     const core::Observable<NotificationState>& state() const noexcept;
     void markRead();

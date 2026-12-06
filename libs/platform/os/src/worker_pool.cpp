@@ -50,8 +50,8 @@ struct WorkerPool::State {
     };
     using Jobs = std::list<std::shared_ptr<Job>>;
 
-    State(EventLoop& eventLoop, std::size_t maximum, MemoryLedger memory)
-        : loop(eventLoop), cap(maximum), ledger(std::move(memory)) {
+    State(EventLoop& eventLoop, std::size_t maximum, MemoryLedger memory, bool inspect)
+        : loop(eventLoop), cap(maximum), ledger(std::move(memory)), inspectJobs(inspect) {
         threads.reserve(cap);
     }
 
@@ -64,6 +64,8 @@ struct WorkerPool::State {
     std::condition_variable exited;
     bool stopping = false;
     std::size_t liveWorkers = 0;
+    const bool inspectJobs;
+    std::uint64_t completedJobs = 0, timeouts = 0;
     Jobs queued;
     Jobs running;
     Jobs completed;
@@ -104,6 +106,7 @@ struct WorkerPool::State {
             cancelMatching([target = job.get()](const Job& current) { return &current == target; },
                            removed);
             finish = std::move(job->finish);
+            if (inspectJobs && finish) ++timeouts;
         }
         if (finish) {
             finish(timedOut);
@@ -135,11 +138,13 @@ struct WorkerPool::State {
 
             const auto& current = **job;
             CancellationToken token(current.stopped, current.deadline);
-            if (!token.stopRequested()) {
+            const bool started = !token.stopRequested();
+            if (started) {
                 (*job)->work(std::move(token));
             }
 
             lock.lock();
+            if (inspectJobs && started) ++completedJobs;
             const bool freedLane = (*job)->uncancellable();
             if (stopping) {
                 Jobs discarded;
@@ -175,6 +180,10 @@ struct WorkerPool::State {
             if (!cancelled) {
                 const bool expired = core::monoNow() >= job.deadline;
                 if (expired) {
+                    if (inspectJobs) {
+                        const std::scoped_lock lock(mutex);
+                        ++timeouts;
+                    }
                     job.cancel();
                 }
                 job.finish(expired ? std::optional{timedOut} : std::nullopt);
@@ -234,13 +243,13 @@ struct WorkerPool::State {
 };
 
 Result<std::unique_ptr<WorkerPool>> WorkerPool::create(EventLoop& loop, WorkerProfile profile,
-                                                       MemoryLedger ledger) {
+                                                       MemoryLedger ledger, bool inspect) {
     const auto cap = capFor(profile);
     if (cap == 0) {
         return fail(ErrorCode::CORE_003, "Invalid worker profile");
     }
     try {
-        auto state = std::make_shared<State>(loop, cap, std::move(ledger));
+        auto state = std::make_shared<State>(loop, cap, std::move(ledger), inspect);
         auto reserved = loop.reserveControl([weak = std::weak_ptr(state)] {
             if (auto owner = weak.lock()) {
                 owner->deliver();
@@ -254,6 +263,14 @@ Result<std::unique_ptr<WorkerPool>> WorkerPool::create(EventLoop& loop, WorkerPr
     } catch (const std::bad_alloc&) {
         return fail(ErrorCode::CORE_003, "Could not allocate worker pool");
     }
+}
+
+WorkerPool::Usage WorkerPool::usage() const noexcept {
+    const std::scoped_lock lock(state_->mutex);
+    const auto interactive = static_cast<std::size_t>(std::ranges::count_if(
+        state_->queued, [](const auto& job) { return job->interactive(); }));
+    return {interactive, state_->queued.size() - interactive, state_->running.size(),
+            state_->completed.size(), state_->completedJobs, state_->timeouts};
 }
 
 namespace {

@@ -151,6 +151,7 @@ struct EventLoop::State {
     UniqueFd epoll;
     UniqueFd postsFd;
     UniqueFd timersFd;
+    std::unique_ptr<TimerLatency> latency;
     UniqueFd signalsFd;
     std::unordered_map<std::uint64_t, std::shared_ptr<Watch>> watches;
     std::map<TimerKey, core::Task> timers;
@@ -220,6 +221,10 @@ struct EventLoop::State {
     void dispatchTimers() {
         consumeCounter(timersFd.get());
         const auto now = core::monoNow();
+        if (latency && !timers.empty() && timers.begin()->first.first <= now) {
+            const auto late = std::chrono::duration_cast<std::chrono::microseconds>(now - timers.begin()->first.first);
+            latency->add(static_cast<std::uint64_t>(late.count()));
+        }
         for (std::size_t count = 0; count < batchSize && !stopping && !timers.empty(); ++count) {
             if (timers.begin()->first.first > now) {
                 break;
@@ -315,9 +320,10 @@ struct EventLoop::State {
     }
 };
 
-Result<std::unique_ptr<EventLoop>> EventLoop::create() {
+Result<std::unique_ptr<EventLoop>> EventLoop::create(bool inspect) {
     try {
         auto state = std::make_shared<State>();
+        if (inspect) state->latency = std::make_unique<TimerLatency>();
         auto signals = state->mask.open();
         if (!signals) {
             return std::unexpected(signals.error());
@@ -522,6 +528,10 @@ Result<void> EventLoop::runWithHooks(WaitHooks* hooks) {
         return std::unexpected(*state->failure);
     }
     return {};
+}
+
+TimerLatency::Summary EventLoop::timerLatency() const noexcept {
+    return state_->latency ? state_->latency->summary() : TimerLatency::Summary{};
 }
 
 void EventLoop::stop() noexcept {

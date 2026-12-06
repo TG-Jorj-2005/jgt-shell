@@ -33,6 +33,7 @@ public:
     void endFrame() noexcept;
     void setBudget(std::size_t);
     std::size_t bytes() const noexcept;
+    std::size_t entries() const noexcept;
 
     // Forget device IDs after device loss. Cancel all jobs and outstanding callbacks.
     void invalidate() noexcept;

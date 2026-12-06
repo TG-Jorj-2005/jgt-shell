@@ -1,4 +1,5 @@
 #include "shell.hpp"
+#include "inspector.hpp"
 #include "supervision.hpp"
 #include "app_launcher.hpp"
 #include "desktop_services.hpp"
@@ -29,6 +30,7 @@
 #include <set>
 #include <type_traits>
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -173,6 +175,8 @@ public:
             next_ = (next_ + 1) % capacity;
         }
     }
+
+    std::size_t retainedBytes() const noexcept { return values_.capacity() * sizeof(double); }
 
     ipc::Json json(bool includeMax = false) const {
         auto sorted = values_;
@@ -595,6 +599,13 @@ private:
     Result<void> ensureWorkers();
     Result<void> startIpc();
     ipc::Json status() const;
+    ipc::Json inspectSummary() const;
+    ipc::Json inspectScene() const;
+    ipc::Json inspectResources() const;
+    ipc::Json inspectRecovery() const;
+    Result<ipc::Json> inspectWindows(const ipc::Json&) const;
+    Result<ipc::Json> inspectOverlay(const ipc::Json&);
+    ipc::Json diagnosticsMemory() const;
     ipc::Json graphicsStack() const;
     ipc::Json graphicsHealth() const;
     ipc::Json serviceHealth(const platform::CompositorStatus*) const;
@@ -778,6 +789,8 @@ private:
     bool monitorLayoutsChanged_ = false;
     bool desktopChanged_ = true;
     bool ready_ = false;
+    bool damageOverlay_ = false;
+    core::MonoTime inspectStarted_ = options_.inspect ? core::monoNow() : core::MonoTime{};
 };
 
 void Shell::log(ModuleId module, ErrorCode code) {
@@ -853,7 +866,7 @@ bool studioFileActionAllowed(std::string_view method, const ipc::Json& params) {
 
 Result<void> Shell::startIpc() {
     using ipc::Json;
-    auto server = ipc::Server::start(loop_, paths_, {
+    ipc::Methods methods{
         {"status", {ipc::MethodClass::Query, [this](const Json& params) -> Result<Json> {
             if (params == Json{{"refresh", true}}) {
                 desktopServices_.retryAudio();
@@ -887,10 +900,38 @@ Result<void> Shell::startIpc() {
         {"studio.export", {ipc::MethodClass::Action, [this](const Json& p) { return exportStudioTheme(p); }}},
         {"settings.toggle", {ipc::MethodClass::Action, [this](const Json&) { return toggleSettings(); }}},
         {"bar.focus", {ipc::MethodClass::Action, [this](const Json& params) { return focusBar(params); }}},
-    }, [safeMode = options_.safeMode](std::string_view method, ipc::MethodClass classification, const Json& params) {
+    };
+    constexpr std::size_t inspectReplyLimit = 256 * 1024;
+    std::optional<ipc::DisabledNamespace> disabled;
+    if (options_.inspect) {
+        const auto add = [&](const char* name, ipc::Handler handler,
+                             ipc::MethodClass classification = ipc::MethodClass::Query) {
+            methods.emplace(name, ipc::Method{classification, std::move(handler),
+                                              inspectReplyLimit, ErrorCode::INSPECT_001});
+        };
+        const auto query = [this](auto get) {
+            return [this, get](const Json& params) -> Result<Json> {
+                if (!params.empty()) return fail(ErrorCode::INSPECT_001, "Unexpected inspector parameters");
+                return (this->*get)();
+            };
+        };
+        add("inspect.summary", query(&Shell::inspectSummary));
+        add("inspect.scene", query(&Shell::inspectScene));
+        add("inspect.resources", query(&Shell::inspectResources));
+        add("inspect.recovery", query(&Shell::inspectRecovery));
+        add("inspect.windows", [this](const Json& params) { return inspectWindows(params); });
+        // This action can only affect the shell's own rendered views.
+        add("inspect.overlay", [this](const Json& params) { return inspectOverlay(params); },
+            ipc::MethodClass::Action);
+    } else {
+        disabled.emplace(ipc::DisabledNamespace{"inspect.", ErrorCode::INSPECT_001});
+    }
+    auto server = ipc::Server::start(loop_, paths_, std::move(methods),
+        [safeMode = options_.safeMode](std::string_view method, ipc::MethodClass classification, const Json& params) {
         if (classification != ipc::MethodClass::Action || !params.is_object()) {
             return false;
         }
+        if (method == "inspect.overlay") return true; // Registered only when inspection is enabled.
         if (safeMode && (method == "studio.toggle" || method == "studio.import" ||
                          method == "studio.export" || method == "settings.toggle")) {
             return false;
@@ -915,7 +956,7 @@ Result<void> Shell::startIpc() {
         }
         const auto& name = output->get_ref<const std::string&>();
         return !name.empty() && name.size() <= maxOutputNameBytes && !name.contains('\0');
-    }, [this](ErrorCode code) { log(ModuleId::Ipc, code); });
+    }, [this](ErrorCode code) { log(ModuleId::Ipc, code); }, {}, std::move(disabled));
     if (!server) {
         return std::unexpected(server.error());
     }
@@ -1089,6 +1130,7 @@ ipc::Json Shell::status() const {
         {"mode", recovery::modeName(supervision_.mode())},
         {"no_extensions", options_.noExtensions}, {"no_effects", options_.noEffects},
         {"revision", build::revision}, {"rss_bytes", residentBytes()},
+        {"diagnostics_memory", diagnosticsMemory()},
         {"extension_providers", extensionProviders()},
         {"extension_provider_health", extensionProviderHealth()},
         {"health", serviceHealth(niriStatus.get())},
@@ -1372,6 +1414,8 @@ ipc::Json Shell::memoryAttribution() const {
             {"worker_pool_threads", workers_ ? workers_->workerCount() : 0},
             {"mallinfo2_bytes", std::move(heap)}};
 }
+
+#include "inspector.inc"
 
 Result<void> Shell::run() {
     supervision_.onHistory([this] { flushRecoveryHistory(); });
@@ -2448,9 +2492,9 @@ Result<void> Shell::render(View& view) {
     scene.update(now);
     scene.layout(logical, scale);
     const auto damage = scene.damage();
-    const auto damageHint = config_.render.partialRedraw && damage
+    const auto damageHint = !damageOverlay_ && config_.render.partialRedraw && damage
         ? std::span<const LogicalRect>(&*damage, 1) : std::span<const LogicalRect>{};
-    const auto cpuStart = options_.stats ? threadCpuTime() : std::nullopt;
+    const auto cpuStart = (options_.stats || options_.inspect) ? threadCpuTime() : std::nullopt;
     auto frame = renderer_->beginFrame(*view.target, {{state.pixels.width, state.pixels.height},
         scale, damageHint, {}, state.generation, now});
     if (!frame) {
@@ -2464,6 +2508,9 @@ Result<void> Shell::render(View& view) {
         auto emitted = scene.emit(list, atlas_.get(), textures_.get());
         if (!emitted) {
             return emitted;
+        }
+        if (damageOverlay_ && damage) {
+            list.emplace_back(FillRect{*damage, Color::fromStraight(1.0F, 0.2F, 0.1F, 0.35F)});
         }
         return renderer_->draw(*frame, list);
     }();
@@ -2521,7 +2568,7 @@ Result<void> Shell::ensureWorkers() {
         decodeLedger_.emplace(policy->limits.decodeBytes);
     }
     if (!workers_) {
-        auto pool = os::WorkerPool::create(loop_, profile, *decodeLedger_);
+        auto pool = os::WorkerPool::create(loop_, profile, *decodeLedger_, options_.inspect);
         if (!pool) {
             return std::unexpected(pool.error());
         }
@@ -3060,7 +3107,7 @@ Result<void> run(const Options& requested) {
 
     const bool journal = diagnostics::stderrIsJournal();
     diagnostics::Logger logger({.stderrSink = !journal, .journalSink = journal, .stateFileFallback = true});
-    Supervision supervision(*paths, logger, requested.safeMode);
+    Supervision supervision(*paths, logger, requested.safeMode, requested.inspect);
     if (supervision.mode() == recovery::Mode::Refused) return supervision.finish({});
 
     auto options = requested;
@@ -3140,7 +3187,7 @@ Result<void> run(const Options& requested) {
             logger.write({.level = diagnostics::Level::Info, .module = ModuleId::Theme, .code = themed.error().code,
                           .operation = diagnostics::Operation::Read, .fields = {}});
         }
-        auto loop = os::EventLoop::create();
+        auto loop = os::EventLoop::create(options.inspect);
         if (!loop) return std::unexpected(loop.error());
         supervision.attach(**loop);
         auto display = wayland::Display::connect(**loop, logger, *paths);

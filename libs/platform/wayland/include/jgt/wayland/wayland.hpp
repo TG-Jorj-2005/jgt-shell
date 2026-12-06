@@ -191,6 +191,12 @@ private:
 
 // All methods and object destruction belong to the loop thread. The loop and logger
 // outlive the display and its children. Run using Display::run to service the socket.
+struct SeatFocus {
+    std::uint64_t seat;
+    std::uint64_t pointerSurface;
+    std::uint64_t keyboardSurface;
+};
+
 class Display {
 public:
     static Result<std::unique_ptr<Display>> connect(os::EventLoop& loop,
@@ -205,6 +211,7 @@ public:
     Result<std::unique_ptr<LayerSurface>> createLayer(const LayerSurfaceSpec& spec);
     Result<std::unique_ptr<ShmBuffer>> createShm(Size size, const os::MemoryLedger* ledger = nullptr);
     std::size_t shmBytes() const noexcept;
+    std::vector<SeatFocus> seatFocus(std::size_t limit) const;
     // Called when a compositor release frees SHM after the client dropped its buffer.
     void onShmReclaimed(std::move_only_function<void()> callback);
     void onInput(std::move_only_function<void(std::span<const InputEvent>)> callback);

@@ -89,6 +89,7 @@ public:
     Result<void> start();
     void stop() noexcept;
     const core::Observable<BusStatus>& status() const noexcept;
+    std::size_t matchCount() const noexcept;
     unsigned fdCount() const noexcept;
     // Register a server object or send through the ready connection, then refresh loop interest.
     // The operation must be nonblocking and must not retain the borrowed bus pointer.

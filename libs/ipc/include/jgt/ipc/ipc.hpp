@@ -22,10 +22,18 @@ using Handler = std::function<Result<Json>(const Json&)>;
 struct Method {
     MethodClass classification;
     Handler handle;
+    // Size of the full framed reply, including the envelope and length prefix.
+    std::size_t replyLimit = maxResponse + 4;
+    ErrorCode limitError = ErrorCode::IPC_004;
 };
 using Methods = std::map<std::string, Method, std::less<>>;
 using ActionPolicy = std::function<bool(std::string_view, MethodClass, const Json&)>;
 using RejectionSink = std::function<void(ErrorCode)>;
+
+struct DisabledNamespace {
+    std::string prefix;
+    ErrorCode code;
+};
 
 struct Timeouts {
     core::MonoDuration partial = std::chrono::seconds(2);
@@ -38,7 +46,8 @@ public:
     // and must validate method-specific params before issuing any action.
     static Result<std::unique_ptr<Server>> start(core::EventLoop& loop, const os::XdgPaths& paths,
                                                Methods methods, ActionPolicy policy = {},
-                                               RejectionSink rejected = {}, Timeouts timeouts = {});
+                                               RejectionSink rejected = {}, Timeouts timeouts = {},
+                                               std::optional<DisabledNamespace> disabled = {});
     ~Server();
     Server(const Server&) = delete;
     Server& operator=(const Server&) = delete;

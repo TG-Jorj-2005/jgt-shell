@@ -15,6 +15,7 @@ struct Options {
     bool noExtensions = false;
     bool noEffects = false;
     bool stats = false;
+    bool inspect = false;
 };
 
 Result<void> run(const Options&);

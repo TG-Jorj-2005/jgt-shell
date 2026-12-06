@@ -23,6 +23,9 @@ public:
     std::array<core::HealthReport, static_cast<std::size_t>(Topic::Count)> health() const;
     void shutdown() noexcept;
     std::size_t activeConsumers() const noexcept;
+    std::size_t subscriptionCount() const noexcept;
+    std::size_t systemMatches() const noexcept { return system_.matchCount(); }
+    std::size_t sessionMatches() const noexcept { return session_.matchCount(); }
 
 private:
     using State = std::variant<std::shared_ptr<const services::PowerState>,

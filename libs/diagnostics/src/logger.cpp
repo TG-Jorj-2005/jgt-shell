@@ -697,6 +697,12 @@ std::vector<std::string> Logger::recent() const {
     return state_->ring.snapshot();
 }
 
+std::size_t Logger::retainedBytes() const noexcept {
+    const std::scoped_lock lock(state_->mutex);
+    return sizeof(Logger) + sizeof(State) + state_->home.capacity() + 1 +
+           state_->repeats.capacity() * sizeof(Repeat) + state_->repeatBytes;
+}
+
 std::size_t Logger::ringBytes() const noexcept {
     const std::scoped_lock lock(state_->mutex);
     return state_->ring.bytes();

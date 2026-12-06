@@ -100,6 +100,7 @@ public:
     std::uint64_t droppedAfterShutdown() const noexcept;
     std::vector<std::string> recent() const;
     std::size_t ringBytes() const noexcept;
+    std::size_t retainedBytes() const noexcept;
 
 private:
     struct State;

@@ -40,6 +40,7 @@ add_executable(jgt_unit_tests
     desktop/views.cpp
     desktop/control_center.cpp
     shell/allocator.cpp
+    shell/inspector.cpp
     shell/egl_vendor.cpp
 )
 target_link_libraries(jgt_unit_tests PRIVATE
@@ -51,6 +52,7 @@ target_link_libraries(jgt_unit_tests PRIVATE
 )
 target_include_directories(jgt_unit_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/services"
+    "${PROJECT_SOURCE_DIR}/apps/shell"
     "${PROJECT_SOURCE_DIR}/libs/platform/wayland/src"
     "${PROJECT_SOURCE_DIR}/backends/rendering/opengles/src")
 get_target_property(jgt_logger_definitions jgt_diagnostics COMPILE_DEFINITIONS)

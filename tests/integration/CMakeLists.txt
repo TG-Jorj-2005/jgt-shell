@@ -110,6 +110,14 @@ if(NOT JGT_SANITIZERS OR (JGT_SANITIZERS STREQUAL "address,undefined" AND JGT_EN
     set_tests_properties(jgtctl_report_live PROPERTIES LABELS "integration;wayland"
         SKIP_RETURN_CODE 77 TIMEOUT 60)
 
+    foreach(mode IN ITEMS disabled enabled budgets)
+        add_test(NAME "inspector_e2e_${mode}" COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
+            "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/inspector_e2e.py"
+            $<TARGET_FILE:jgt-shell> $<TARGET_FILE:jgtctl> "${mode}" --mesa-vendor "${mesa_vendor}")
+        set_tests_properties("inspector_e2e_${mode}" PROPERTIES LABELS "integration;wayland;inspector"
+            SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endforeach()
+
     function(add_shell_e2e name mode timeout)
         add_test(NAME "${name}" COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
             "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/shell_e2e.py"

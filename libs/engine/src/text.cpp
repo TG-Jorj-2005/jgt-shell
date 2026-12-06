@@ -438,6 +438,15 @@ AtlasByteBudget GlyphAtlas::bytes() const noexcept {
     return {impl_->bytes(TextureFormat::R8), impl_->bytes(TextureFormat::RGBA8)};
 }
 
+GlyphAtlas::Usage GlyphAtlas::usage() const noexcept {
+    Usage result{impl_->pages.size(), 0, 0};
+    for (const auto& page : impl_->pages) {
+        result.glyphs += page.entries.size();
+        result.glyphRecordBytes += page.entries.size() * sizeof(decltype(page.entries)::value_type);
+    }
+    return result;
+}
+
 Result<void> GlyphAtlas::emit(const ShapedText& shaped, Scale scale, LogicalPoint origin, Color color,
                              DrawList& out) try {
     if (!impl_->active || !(scale.x > 0 && scale.x <= 16 && scale.y > 0 && scale.y <= 16)) {

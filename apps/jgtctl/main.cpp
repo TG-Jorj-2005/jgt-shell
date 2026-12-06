@@ -2,6 +2,7 @@
 
 #include <array>
 #include <iostream>
+#include <unistd.h>
 
 #include <jgt/build_info.hpp>
 #include <jgt/config/config.hpp>
@@ -41,6 +42,7 @@ int usage() {
                  "       bar focus [OUTPUT] | control-center toggle | notifications toggle |\n"
                  "       launcher toggle | clipboard toggle | emoji toggle | studio toggle | settings toggle |\n"
                  "       wallpaper next|set PATH|gallery | recovery status|list [--json] |\n"
+                 "       inspect [summary|scene|resources|recovery|windows [--titles]] [--json] |\n"
                  "       recovery restore --last-known-good |\n"
                  "       report create --redact [--output DIR] [--probe-graphics] |\n"
                  "       recovery safe-mode --clear | migrate --from DIRECTORY [--apply] | shortcuts export\n";
@@ -54,6 +56,49 @@ int request(const os::XdgPaths& paths, std::string_view method, const Json& para
                           reply.error().code == ErrorCode::IPC_002 ? Rejected : IpcFailure);
     }
     printJson(redactJson(std::move(*reply)));
+    return Ok;
+}
+
+int inspect(const os::XdgPaths& paths, std::span<char*> args) {
+    std::string_view section = "summary";
+    if (!args.empty() && !std::string_view(args.front()).starts_with("--")) {
+        section = args.front();
+        args = args.subspan(1);
+    }
+    if (section != "summary" && section != "scene" && section != "resources" &&
+        section != "recovery" && section != "windows") {
+        return usage();
+    }
+    bool titles = false;
+    bool json = false;
+    for (const std::string_view arg : args) {
+        if (arg == "--titles" && section == "windows" && !titles) {
+            titles = true;
+        } else if (arg == "--json" && !json) {
+            json = true;
+        } else {
+            return usage();
+        }
+    }
+    if (titles && !::isatty(STDOUT_FILENO)) {
+        return printError({ErrorCode::INSPECT_001, "--titles requires a terminal on stdout"}, Rejected);
+    }
+    const auto reply = requestShell(paths, "inspect." + std::string(section),
+        titles ? Json{{"titles", true}} : Json::object());
+    if (!reply) {
+        if (shellOffline(reply.error())) {
+            return printError({reply.error().code, "Shell is offline"}, Offline);
+        }
+        if (reply.error().code == ErrorCode::INSPECT_001) {
+            return printError({ErrorCode::INSPECT_001,
+                "Inspection is disabled or the request was refused. Enable with jgt-shell --inspect or JGT_INSPECT=1."},
+                Rejected);
+        }
+        return printError(reply.error(), IpcFailure);
+    }
+    // Escape terminal control characters and Unicode direction overrides in all values.
+    if (!json) std::cout << "Inspector " << section << '\n';
+    std::cout << reply->dump(json ? -1 : 2, ' ', true) << '\n';
     return Ok;
 }
 
@@ -119,6 +164,9 @@ int run(int argc, char** argv) {
     }
     if (command == "doctor") {
         return doctor(*paths, {argv + 2, static_cast<std::size_t>(argc - 2)});
+    }
+    if (command == "inspect") {
+        return inspect(*paths, {argv + 2, static_cast<std::size_t>(argc - 2)});
     }
     if (command == "report") {
         return createReport(*paths, {argv + 2, static_cast<std::size_t>(argc - 2)});

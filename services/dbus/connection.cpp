@@ -209,6 +209,7 @@ struct BusConnection::Impl : std::enable_shared_from_this<Impl> {
         RawCallback installation;
         std::unique_ptr<sd_bus_slot, decltype(&sd_bus_slot_unref)> slot{nullptr, sd_bus_slot_unref};
         core::TimerHandle timer;
+        bool match = false;
     };
 
     Impl(core::EventLoop& eventLoop, BusOptions busOptions)
@@ -414,6 +415,7 @@ struct BusConnection::Impl : std::enable_shared_from_this<Impl> {
     Result<core::Subscription> match(const char* sender, const char* path, const char* interface,
                                     const char* member, RawCallback receive, RawCallback installed) {
         return track(std::move(receive), std::move(installed), [&](Operation& op) -> Result<void> {
+            op.match = true;
             sd_bus_slot* slot = nullptr;
             const int result = sd_bus_match_signal_async(bus.get(), &slot, sender, path, interface,
                 member, Operation::signal, Operation::installed, &op);
@@ -460,6 +462,14 @@ void BusConnection::stop() noexcept { auto self = impl_; self->stop(); }
 
 const core::Observable<BusStatus>& BusConnection::status() const noexcept {
     return impl_->status.observable();
+}
+
+std::size_t BusConnection::matchCount() const noexcept {
+    std::size_t count = 0;
+    for (const auto& [id, operation] : impl_->operations) {
+        if (operation->match) ++count;
+    }
+    return count;
 }
 
 unsigned BusConnection::fdCount() const noexcept { return impl_->watchedFd >= 0 ? 1 : 0; }

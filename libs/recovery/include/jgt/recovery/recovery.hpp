@@ -77,15 +77,12 @@ enum class Strategy { CountStartupFailure, SelectRecovery, EnterSafeMode, Refuse
                       MemoryShedding, ProviderIsolation, GraphicsRecreation };
 enum class Detail { None, FatalSignal, ConfigAndThemeBackup, ConfigBackup, ThemeBackup, BuiltinDefaults, SolidColor, Applications, Calculator, Windows, Emoji, Restored };
 
+std::string_view strategyName(Strategy strategy) noexcept;
+std::string_view detailName(Detail detail) noexcept;
+
 class RecoveryHistory {
 public:
-    explicit RecoveryHistory(int directory);
-    void record(ErrorCode, Strategy, std::uint32_t attempt, core::RecoveryOutcome, Detail = Detail::None);
-    bool pending() const;
-    // Call on a worker while the event loop is active. Failed writes leave the batch pending.
-    Result<void> flush();
-
-private:
+    explicit RecoveryHistory(int directory, bool inspect = false);
     struct Entry {
         std::string at;
         ErrorCode code;
@@ -94,10 +91,19 @@ private:
         core::RecoveryOutcome result;
         Detail detail;
     };
+    std::vector<Entry> recent() const;
+    std::size_t inspectionBytes() const;
+    void record(ErrorCode, Strategy, std::uint32_t attempt, core::RecoveryOutcome, Detail = Detail::None);
+    bool pending() const;
+    // Call on a worker while the event loop is active. Failed writes leave the batch pending.
+    Result<void> flush();
+
+private:
     os::UniqueFd directory_;
     mutable std::mutex mutex_;
     std::mutex writer_;
     std::vector<Entry> pending_;
+    std::optional<std::vector<Entry>> recent_;
 };
 
 } // namespace jgt::recovery

@@ -465,6 +465,8 @@ std::size_t TextureCache::bytes() const noexcept {
     return impl_->used;
 }
 
+std::size_t TextureCache::entries() const noexcept { return impl_->residents.size(); }
+
 void TextureCache::invalidate() noexcept {
     impl_->clear(true);
 }

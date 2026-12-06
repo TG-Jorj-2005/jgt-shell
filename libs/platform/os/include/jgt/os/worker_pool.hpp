@@ -60,7 +60,7 @@ public:
     // that ignores cancellation keeps only its worker state until it returns or the process
     // exits. Work callbacks must own anything they use during that call.
     static Result<std::unique_ptr<WorkerPool>> create(EventLoop& loop, WorkerProfile profile,
-                                                       MemoryLedger ledger);
+                                                       MemoryLedger ledger, bool inspect = false);
     ~WorkerPool();
 
     // Workers detached by any pool in this process. A detached native call may still be
@@ -106,6 +106,11 @@ public:
     void invalidate(JobKey key) noexcept;
     void stopAccepting() noexcept;
     std::size_t workerCount() const noexcept;
+    struct Usage {
+        std::size_t interactiveQueued = 0, backgroundQueued = 0, active = 0, completedQueued = 0;
+        std::uint64_t completed = 0, timeouts = 0;
+    };
+    Usage usage() const noexcept;
 
 private:
     using Work = std::move_only_function<void(CancellationToken)>;

@@ -81,6 +81,9 @@ public:
     // Call after a backend rebuild has invalidated all texture IDs.
     void invalidate() noexcept;
     AtlasByteBudget bytes() const noexcept;
+    // Glyph map storage excludes allocator overhead and atlas texture pages.
+    struct Usage { std::size_t pages, glyphs, glyphRecordBytes; };
+    Usage usage() const noexcept;
 
     Result<void> emit(const ShapedText&, Scale, LogicalPoint origin, Color, DrawList&);
 

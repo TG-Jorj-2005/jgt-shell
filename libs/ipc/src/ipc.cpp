@@ -1,5 +1,6 @@
-#include <jgt/ipc/ipc.hpp>
+#include <jgt/ipc/detail/frame.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <climits>
@@ -23,7 +24,7 @@ using core::ReadyMask;
 using namespace std::chrono;
 constexpr std::size_t maxConnections = 16;
 constexpr std::size_t maxPending = 8;
-constexpr std::size_t headerBytes = 4;
+constexpr auto headerBytes = detail::frameHeaderBytes;
 constexpr auto malformed = ErrorCode::IPC_004;
 constexpr auto socketName = "ipc.sock";
 
@@ -73,7 +74,9 @@ std::size_t frameSize(const char* header) {
     return size;
 }
 
-Result<std::string> encode(const Json& value, std::size_t cap) {
+} // namespace
+
+Result<std::string> detail::encodeFrame(const Json& value, std::size_t cap) {
     auto bytes = value.dump(-1, ' ', false, Json::error_handler_t::strict);
     if (bytes.empty() || bytes.size() > cap) {
         return fail(malformed, "IPC frame size is invalid");
@@ -85,6 +88,8 @@ Result<std::string> encode(const Json& value, std::size_t cap) {
     frame += bytes;
     return frame;
 }
+
+namespace {
 
 Json wireError(const Json& id, ErrorCode code, std::string_view message = {}) {
     Json error{{"code", errorInfo(code)->id}};
@@ -142,7 +147,7 @@ Result<void> transfer(int fd, std::span<char> bytes, bool sending, core::MonoTim
 }
 
 Result<Json> exchange(int fd, const Json& envelope, core::MonoTime deadline) {
-    auto frame = encode(envelope, maxRequest);
+    auto frame = detail::encodeFrame(envelope, maxRequest);
     if (!frame) {
         return std::unexpected(frame.error());
     }
@@ -208,9 +213,10 @@ struct Server::State : std::enable_shared_from_this<State> {
         std::optional<core::MonoTime> frameDeadline;
     };
 
-    State(core::EventLoop& eventLoop, Methods allowed, ActionPolicy auth, RejectionSink sink, Timeouts limits)
+    State(core::EventLoop& eventLoop, Methods allowed, ActionPolicy auth, RejectionSink sink, Timeouts limits,
+          std::optional<DisabledNamespace> disabledNamespace)
         : loop(eventLoop), methods(std::move(allowed)), policy(std::move(auth)),
-          rejected(std::move(sink)), timeouts(limits) {}
+          rejected(std::move(sink)), timeouts(limits), disabled(std::move(disabledNamespace)) {}
 
     ~State() {
         listenerWatch.cancel();
@@ -230,7 +236,7 @@ struct Server::State : std::enable_shared_from_this<State> {
 
     void refuse(int fd, ErrorCode code) const {
         report(code);
-        auto frame = encode(wireError(nullptr, code), maxResponse);
+        auto frame = detail::encodeFrame(wireError(nullptr, code), maxResponse);
         if (frame) {
             ::send(fd, frame->data(), frame->size(), MSG_NOSIGNAL);
         }
@@ -297,8 +303,12 @@ struct Server::State : std::enable_shared_from_this<State> {
         }
     }
 
-    bool enqueue(Peer& peer, const Json& value) {
-        auto encoded = encode(value, maxResponse);
+    bool enqueue(Peer& peer, const Json& value, std::size_t limit = maxResponse,
+                 const Json* id = nullptr, ErrorCode limitError = malformed) {
+        auto encoded = detail::encodeFrame(value, limit);
+        if (!encoded && id) {
+            encoded = detail::encodeFrame(wireError(*id, limitError), limit);
+        }
         if (!encoded) {
             report(encoded.error().code);
             return false;
@@ -349,6 +359,9 @@ struct Server::State : std::enable_shared_from_this<State> {
             peer.negotiated = true;
             return enqueue(peer, {{"id", id}, {"result", {{"version", 1}, {"protocol", protocol}}}});
         }
+        if (disabled && method.starts_with(disabled->prefix)) {
+            return enqueue(peer, wireError(id, disabled->code));
+        }
         const auto found = methods.find(method);
         if (found == methods.end() || method == "hello") {
             return reject(peer, id, malformed);
@@ -374,7 +387,13 @@ struct Server::State : std::enable_shared_from_this<State> {
             const auto reason = error.code == ErrorCode::IPC_002 ? error.message : std::string_view{};
             return enqueue(peer, wireError(id, error.code, reason));
         }
-        return enqueue(peer, {{"id", id}, {"result", std::move(*result)}});
+        const auto limit = found->second.replyLimit;
+        if (limit == maxResponse + headerBytes) {
+            return enqueue(peer, {{"id", id}, {"result", std::move(*result)}});
+        }
+        return enqueue(peer, {{"id", id}, {"result", std::move(*result)}},
+                       std::clamp(limit, headerBytes, maxResponse + headerBytes) - headerBytes,
+                       &id, found->second.limitError);
     }
 
     bool readFrames(Peer& peer) {
@@ -482,6 +501,7 @@ struct Server::State : std::enable_shared_from_this<State> {
     ActionPolicy policy;
     RejectionSink rejected;
     Timeouts timeouts;
+    std::optional<DisabledNamespace> disabled;
     UniqueFd directory;
     std::optional<os::FileLock> lock;
     UniqueFd listener;
@@ -497,7 +517,8 @@ Server::~Server() { state_->stopping = true; }
 
 Result<std::unique_ptr<Server>> Server::start(core::EventLoop& loop, const os::XdgPaths& paths,
                                              Methods methods, ActionPolicy policy,
-                                             RejectionSink rejected, Timeouts timeouts) {
+                                             RejectionSink rejected, Timeouts timeouts,
+                                             std::optional<DisabledNamespace> disabled) {
     if (auto ready = paths.ensureDir(os::XdgDir::Runtime); !ready) {
         return std::unexpected(ready.error());
     }
@@ -506,7 +527,7 @@ Result<std::unique_ptr<Server>> Server::start(core::EventLoop& loop, const os::X
         return std::unexpected(addr.error());
     }
     auto state = std::make_shared<State>(loop, std::move(methods), std::move(policy),
-                                         std::move(rejected), timeouts);
+                                         std::move(rejected), timeouts, std::move(disabled));
     // Pin both directories before locking or touching the endpoint.
     constexpr int dirFlags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW;
     const auto& runtime = paths.path(os::XdgDir::Runtime);

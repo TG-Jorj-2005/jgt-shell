@@ -245,7 +245,31 @@ Result<void> removeCrashMarker(int directory) {
     return {};
 }
 
-RecoveryHistory::RecoveryHistory(int directory) : directory_(::fcntl(directory, F_DUPFD_CLOEXEC, 0)) {}
+std::string_view strategyName(Strategy strategy) noexcept {
+    return strategies[static_cast<std::size_t>(strategy)];
+}
+
+std::string_view detailName(Detail detail) noexcept {
+    return details[static_cast<std::size_t>(detail)];
+}
+
+RecoveryHistory::RecoveryHistory(int directory, bool inspect)
+    : directory_(::fcntl(directory, F_DUPFD_CLOEXEC, 0)) {
+    if (inspect) recent_.emplace();
+}
+
+std::vector<RecoveryHistory::Entry> RecoveryHistory::recent() const {
+    const std::scoped_lock lock(mutex_);
+    return recent_ ? *recent_ : std::vector<Entry>{};
+}
+
+std::size_t RecoveryHistory::inspectionBytes() const {
+    const std::scoped_lock lock(mutex_);
+    if (!recent_) return 0;
+    std::size_t bytes = recent_->capacity() * sizeof(Entry);
+    for (const auto& entry : *recent_) bytes += entry.at.capacity() + 1;
+    return bytes;
+}
 
 void RecoveryHistory::record(ErrorCode code, Strategy strategy, std::uint32_t attempt,
                              core::RecoveryOutcome result, Detail detail) {
@@ -253,6 +277,10 @@ void RecoveryHistory::record(ErrorCode code, Strategy strategy, std::uint32_t at
     const std::scoped_lock lock(mutex_);
     if (pending_.size() == entryLimit) pending_.erase(pending_.begin());
     pending_.push_back({std::move(stamp), code, strategy, attempt, result, detail});
+    if (recent_) {
+        if (recent_->size() == entryLimit) recent_->erase(recent_->begin());
+        recent_->push_back(pending_.back());
+    }
 }
 
 bool RecoveryHistory::pending() const {
@@ -305,9 +333,9 @@ Result<void> RecoveryHistory::flush() {
             }
             Json line{{"schema", "jgt.recovery.v1"}, {"ts_wall", entry.at}, {"seq", ++sequence},
                       {"module", "Supervisor"}, {"code", info->id},
-                      {"strategy", strategies[static_cast<std::size_t>(entry.strategy)]},
+                      {"strategy", strategyName(entry.strategy)},
                       {"attempt", entry.attempt}, {"result", recoveryName(entry.result)}};
-            if (entry.detail != Detail::None) line["detail"] = details[static_cast<std::size_t>(entry.detail)];
+            if (entry.detail != Detail::None) line["detail"] = detailName(entry.detail);
             append(line.dump() + '\n');
         }
         std::string output;

@@ -540,6 +540,10 @@ core::ResourceUsage NotificationService::resources() const noexcept {
         bool(s.objectValidation) + bool(s.senderWatch) + bool(s.bridgeSlot)};
 }
 
+std::size_t NotificationService::matchCount() const noexcept {
+    return state_->bus.matchCount() + static_cast<std::size_t>(bool(state_->senderWatch));
+}
+
 const core::Observable<NotificationState>& NotificationService::state() const noexcept {
     return state_->updates.observable();
 }

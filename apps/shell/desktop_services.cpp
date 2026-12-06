@@ -199,6 +199,12 @@ std::size_t DesktopServices::activeConsumers() const noexcept {
     return static_cast<std::size_t>(std::ranges::count(demand_, true));
 }
 
+std::size_t DesktopServices::subscriptionCount() const noexcept {
+    return static_cast<std::size_t>(std::ranges::count_if(consumers_, [](const auto& consumer) {
+        return static_cast<bool>(consumer);
+    }));
+}
+
 void DesktopServices::complete(Result<void> result) {
     if (!result) report_(result.error().code);
 }

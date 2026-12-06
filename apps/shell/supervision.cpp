@@ -37,7 +37,7 @@ void log(diagnostics::Logger& logger, ErrorCode code, std::uint32_t attempt = 0,
 
 } // namespace
 
-Supervision::Supervision(const os::XdgPaths& paths, diagnostics::Logger& logger, bool forceSafe)
+Supervision::Supervision(const os::XdgPaths& paths, diagnostics::Logger& logger, bool forceSafe, bool inspect)
     : logger_(logger) {
 #ifdef JGT_FAULT_INJECTION
     if (const auto* raw = std::getenv("JGT_FAULT")) {
@@ -54,10 +54,10 @@ Supervision::Supervision(const os::XdgPaths& paths, diagnostics::Logger& logger,
         }
     }
 #endif
-    initialize(paths, forceSafe);
+    initialize(paths, forceSafe, inspect);
 }
 
-void Supervision::initialize(const os::XdgPaths& paths, bool forceSafe) {
+void Supervision::initialize(const os::XdgPaths& paths, bool forceSafe, bool inspect) {
     // An explicit Safe Mode request applies even where persistence is unavailable.
     state_ = beginStartup({}, {}, forceSafe, wallTime());
     health_.state = core::LifecycleState::Ready;
@@ -73,7 +73,7 @@ void Supervision::initialize(const os::XdgPaths& paths, bool forceSafe) {
     if (!writeStartup(directory_.get(), next)) return reportStorageFailure();
     state_ = std::move(next);
     stateWritable_ = true;
-    history_ = std::make_shared<RecoveryHistory>(directory_.get());
+    history_ = std::make_shared<RecoveryHistory>(directory_.get(), inspect);
 
     if (state_.consecutiveFailures > previous->consecutiveFailures) {
         record(ErrorCode::SUP_001, Strategy::CountStartupFailure, RecoveryOutcome::NotAttempted);

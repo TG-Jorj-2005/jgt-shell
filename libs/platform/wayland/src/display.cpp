@@ -534,6 +534,15 @@ Result<void> Display::run() {
     return result;
 }
 
+std::vector<SeatFocus> Display::seatFocus(std::size_t limit) const {
+    std::vector<SeatFocus> focus;
+    for (const auto& [id, seat] : impl_->seats) {
+        if (focus.size() == limit) break;
+        focus.push_back({id, seat->pointerFocus, seat->keyFocus});
+    }
+    return focus;
+}
+
 const core::Observable<Capabilities>& Display::capabilities() const noexcept {
     return impl_->capabilityPublication.observable();
 }
