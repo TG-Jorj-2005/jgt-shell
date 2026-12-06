@@ -307,7 +307,7 @@ int validate(const os::XdgPaths& paths, const char* path) {
 int usage() {
     std::cerr << "Usage: jgtctl version | doctor [--json] | config validate [path] | status |\n"
                  "       bar focus [OUTPUT] | control-center toggle | notifications toggle |\n"
-                 "       launcher toggle | clipboard toggle | emoji toggle |\n"
+                 "       launcher toggle | clipboard toggle | emoji toggle | studio toggle | settings toggle |\n"
                  "       wallpaper next|set PATH|gallery | recovery restore --last-known-good |\n"
                  "       recovery safe-mode --clear | migrate --from DIRECTORY [--apply] | shortcuts export\n";
     return Usage;
