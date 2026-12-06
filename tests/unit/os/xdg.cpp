@@ -14,11 +14,13 @@ TEST_CASE("XDG paths use absolute roots and standard HOME fallbacks", "[unit]") 
     EnvironmentVariable config("XDG_CONFIG_HOME");
     EnvironmentVariable state("XDG_STATE_HOME");
     EnvironmentVariable cache("XDG_CACHE_HOME");
+    EnvironmentVariable data("XDG_DATA_HOME");
     EnvironmentVariable runtime("XDG_RUNTIME_DIR");
     home.set(temp.path / "home");
     config.set(temp.path / "config");
     state.set("relative/state");
     cache.set("");
+    data.unset();
     runtime.unset();
 
     const auto paths = XdgPaths::fromEnvironment();
@@ -26,10 +28,11 @@ TEST_CASE("XDG paths use absolute roots and standard HOME fallbacks", "[unit]") 
     CHECK(paths->path(XdgDir::Config) == temp.path / "config/jgt-shell");
     CHECK(paths->path(XdgDir::State) == temp.path / "home/.local/state/jgt-shell");
     CHECK(paths->path(XdgDir::Cache) == temp.path / "home/.cache/jgt-shell");
+    CHECK(paths->path(XdgDir::Data) == temp.path / "home/.local/share/jgt-shell");
     CHECK(paths->path(XdgDir::Runtime).empty());
     CHECK_FALSE(paths->ensureDir(XdgDir::Runtime));
     CHECK_FALSE(fs::exists(paths->path(XdgDir::Config)));
-    for (auto kind : {XdgDir::Config, XdgDir::State, XdgDir::Cache}) {
+    for (auto kind : {XdgDir::Config, XdgDir::State, XdgDir::Cache, XdgDir::Data}) {
         REQUIRE(paths->ensureDir(kind));
         CHECK(fs::is_directory(paths->path(kind)));
     }

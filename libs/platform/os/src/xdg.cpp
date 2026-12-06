@@ -53,6 +53,7 @@ Result<XdgPaths> XdgPaths::fromEnvironment() try {
     paths.config_ = storagePath("XDG_CONFIG_HOME", home, ".config");
     paths.state_ = storagePath("XDG_STATE_HOME", home, ".local/state");
     paths.cache_ = storagePath("XDG_CACHE_HOME", home, ".cache");
+    paths.data_ = storagePath("XDG_DATA_HOME", home, ".local/share");
     if (auto runtime = absoluteEnvironmentPath("XDG_RUNTIME_DIR"); !runtime.empty()) {
         paths.runtime_ = runtime / appDir;
     }
@@ -67,6 +68,7 @@ const fs::path& XdgPaths::path(XdgDir kind) const noexcept {
     case XdgDir::State: return state_;
     case XdgDir::Cache: return cache_;
     case XdgDir::Runtime: return runtime_;
+    case XdgDir::Data: return data_;
     }
     static const fs::path unavailable;
     return unavailable;

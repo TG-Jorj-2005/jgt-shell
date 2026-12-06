@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <ctime>
 #include <set>
 
@@ -66,8 +67,28 @@ std::optional<engine::Color> parseColor(std::string_view hex) {
     return Color::fromStraight(components[0], components[1], components[2], components[3]);
 }
 
+namespace {
+
+Accessibility bounded(Accessibility value) {
+    value.textScale = std::isfinite(value.textScale) ? std::clamp(value.textScale, 0.75F, 2.0F) : 1.0F;
+    return value;
+}
+
+} // namespace
+
+Style::Style(const theme::Theme& theme, Accessibility accessibility)
+    : theme_(std::make_shared<const theme::Theme>(theme)), accessibility_(bounded(accessibility)) {}
+
+Style::Style(std::shared_ptr<const theme::ThemeSnapshot> snapshot, Accessibility accessibility)
+    : theme_(snapshot, &snapshot->theme), accessibility_(bounded(accessibility)) {}
+
 engine::Color Style::color(std::string_view token) const {
-    const auto& colors = theme_.tokens.at("colour");
+    if (accessibility_.highContrast) {
+        // Secondary text and outlines use the primary foreground; disabled text stays distinct.
+        if (token == "textMuted" || token == "border") token = "text";
+        else if (token == "textDisabled") token = "textMuted";
+    }
+    const auto& colors = theme_->tokens.at("colour");
     auto it = colors.find(std::string(token));
     if (it == colors.end()) {
         it = colors.find("text");
@@ -76,14 +97,22 @@ engine::Color Style::color(std::string_view token) const {
 }
 
 float Style::metric(const char* group, const char* token) const {
-    return theme_.tokens.at(group).at(token).get<float>();
+    const auto value = theme_->tokens.at(group).at(token).get<float>();
+    if (accessibility_.highContrast) {
+        const std::string_view name(token);
+        if (std::string_view(group) == "opacity" && name == "panel") return 1.0F;
+        if (std::string_view(group) == "border" && name == "width") return std::max(value, 2.0F);
+        if (std::string_view(group) == "border" && name == "focusWidth") return std::max(value, 3.0F);
+    }
+    return value;
 }
 
 engine::LabelStyle Style::label(const char* role, const char* token) const {
-    const auto& typography = theme_.tokens.at("typography");
+    const auto& typography = theme_->tokens.at("typography");
     const auto& settings = typography.at("roles").at(role);
     return {token, typography.at("families").at(0).get<std::string>(),
-            settings.at("size").get<float>(), settings.at("weight").get<int>(), false, true, 1};
+            settings.at("size").get<float>() * accessibility_.textScale, settings.at("weight").get<int>(),
+            false, true, 1};
 }
 
 engine::PanelStyle Style::panel() const {

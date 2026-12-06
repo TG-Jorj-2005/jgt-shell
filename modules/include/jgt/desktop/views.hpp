@@ -21,18 +21,29 @@ using Intent = std::variant<platform::FocusWorkspace, platform::FocusWindow,
                             ToggleCalendar, CloseCalendar, ToggleControlCenter, ToggleNotifications>;
 using IntentSink = std::function<void(Intent)>;
 
+struct Accessibility {
+    float textScale = 1.0F; // Clamped to 0.75..2.0.
+    bool highContrast = false;
+    bool operator==(const Accessibility&) const = default;
+};
+
+// Copies share one immutable theme, so a Style outlives a theme switch in the engine.
 class Style {
 public:
-    explicit Style(const theme::Theme& theme) : theme_(theme) {}
+    explicit Style(const theme::Theme& theme, Accessibility = {});
+    explicit Style(std::shared_ptr<const theme::ThemeSnapshot>, Accessibility = {});
     engine::Color color(std::string_view token) const;
     float metric(const char* group, const char* token) const;
     engine::LabelStyle label(const char* role, const char* color = "text") const;
     engine::PanelStyle panel() const;
     engine::ButtonStyle button(bool active = false, bool focused = false) const;
     void apply(engine::SceneRoot&, bool reducedMotion) const;
+    const theme::Theme& theme() const noexcept { return *theme_; }
+    const Accessibility& accessibility() const noexcept { return accessibility_; }
 
 private:
-    const theme::Theme& theme_;
+    std::shared_ptr<const theme::Theme> theme_;
+    Accessibility accessibility_;
 };
 
 std::optional<engine::Color> parseColor(std::string_view hex);

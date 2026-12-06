@@ -1272,7 +1272,11 @@ def run(args, runtime, wayland, log):
             check_invalid_archive(config, invalid)
             assert "JGT-CONFIG-001" in log.read_text(), "missing invalid config diagnostic"
         else:
-            expect(lambda item: desktop_matches(item, 1), "rendered non-Latin app label with positive width")
+            status = expect(lambda item: desktop_matches(item, 1), "rendered non-Latin app label with positive width")
+            assert status["theme"]["id"] == "builtin:dracula", status["theme"]
+            assert status["theme"]["text_scale"] == 1.25 and status["theme"]["high_contrast"], status["theme"]
+            state = Path(os.environ["XDG_STATE_HOME"]) / "jgt-shell/theme"
+            assert state.is_dir() and stat.S_IMODE(state.stat().st_mode) == 0o700, "private theme state directory"
 
         process.send_signal(signal.SIGTERM)
         assert process.wait(timeout=timeout) == 0, f"SIGTERM produced exit status {process.returncode}"
@@ -1448,5 +1452,10 @@ if __name__ == "__main__":
             # rendered_outputs() counts a mapped dock; the schema default hides it.
             config = Path(os.environ["XDG_CONFIG_HOME"]) / "jgt-shell/config.json"
             config.parent.mkdir(mode=0o700, exist_ok=True)
-            config.write_text('{"schemaVersion":1,"dock":{"autoHide":false}}')
+            if sys.argv[2] == "unicode":
+                # Startup theme and accessibility wiring: a non-default theme, larger text, high contrast.
+                config.write_text('{"schemaVersion":1,"general":{"theme":"builtin:dracula"},"dock":{"autoHide":false},'
+                                  '"accessibility":{"textScale":1.25,"highContrast":true}}')
+            else:
+                config.write_text('{"schemaVersion":1,"dock":{"autoHide":false}}')
         sys.exit(main())

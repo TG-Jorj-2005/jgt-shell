@@ -12,6 +12,8 @@
 #include <jgt/launcher/windows.hpp>
 
 #include <algorithm>
+#include <cerrno>
+#include <sys/stat.h>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -429,9 +431,10 @@ struct LauncherState {
 class Shell {
 public:
     Shell(const Options& options, const os::XdgPaths& paths, config::ConfigSnapshot config,
-          config::Revision revision, const theme::Theme& theme, diagnostics::Logger& logger, os::EventLoop& loop,
+          config::Revision revision, theme::ThemeEngine& themes, diagnostics::Logger& logger, os::EventLoop& loop,
           std::unique_ptr<wayland::Display> display)
-        : options_(options), paths_(paths), config_(std::move(config)), configRevision_(revision), style_(theme),
+        : options_(options), paths_(paths), config_(std::move(config)), configRevision_(revision), themes_(themes),
+          style_(themes.snapshot(), accessibility(config_)),
           logger_(logger), loop_(loop), display_(std::move(display)),
           desktopServices_(loop_, [this] { schedule(); }, [this](ErrorCode code) { log(ModuleId::Desktop, code); }),
           lite_(options.safeMode || config_.profile == config::Profile::Lite) {}
@@ -550,6 +553,18 @@ private:
     const os::XdgPaths& paths_;
     const config::ConfigSnapshot config_;
     config::Revision configRevision_;
+    static desktop::Accessibility accessibility(const config::ConfigSnapshot& config) noexcept {
+        return {config.accessibility.textScale, config.accessibility.highContrast};
+    }
+    Result<void> watchTheme();
+    Result<void> buildBarScene(Output&);
+    void applyTheme();
+
+    // The engine outlives the shell; the shell owns presentation of its snapshots.
+    theme::ThemeEngine& themes_;
+    std::array<core::Subscription, static_cast<std::size_t>(theme::TokenGroup::Count)> themeWatches_;
+    unsigned themeGroups_ = 0;
+    std::uint64_t themeSwitches_ = 0;
     desktop::Style style_;
     diagnostics::Logger& logger_;
     os::EventLoop& loop_;
@@ -860,6 +875,9 @@ ipc::Json Shell::status() const {
         {"ready", ready_}, {"outputs", outputs_.size()}, {"output_details", std::move(details)},
         {"startup", stats_.startupJson()}, {"bar_focus_cooldown_ms", cooldown.count()},
         {"compositor_available", static_cast<bool>(snapshot_)}, {"safe_mode", options_.safeMode},
+        {"theme", {{"id", themes_.active().id}, {"revision", themes_.snapshot()->revision},
+                   {"switches", themeSwitches_}, {"text_scale", style_.accessibility().textScale},
+                   {"high_contrast", style_.accessibility().highContrast}}},
         {"lite", lite_}, {"render", stats_.json()}, {"graphics_stack", graphicsStack()},
         {"graphics_health", graphicsHealth()}, {"egl_selection", vendorSelection()},
         {"wallpaper_buffer_released", stats_.wallpaperBufferReleased},
@@ -982,6 +1000,7 @@ Result<void> Shell::run() {
         log(ModuleId::Desktop, services.error().code);
     }
     if (auto started = initNotifications(); !started) return started;
+    if (auto watched = watchTheme(); !watched) return watched;
     if (auto started = startIpc(); !started) {
         return started;
     }
@@ -1049,6 +1068,7 @@ void Shell::shutdown() {
     launcher_.load.cancel();
     launcher_.save.cancel();
     launcher_.windows.reset();
+    for (auto& watch : themeWatches_) watch.cancel();
     osdTimer_.cancel();
     desktopServices_.shutdown();
     notifications_.timer.cancel();
@@ -1138,8 +1158,15 @@ Result<void> Shell::createBar(Output& output) {
         return std::unexpected(bar.error());
     }
     output.bar.surface = std::move(*bar);
+    if (auto built = buildBarScene(output); !built) {
+        return built;
+    }
+    return observe(*output.bar.surface, output.bar.changes);
+}
+
+Result<void> Shell::buildBarScene(Output& output) {
     auto sink = [this, &output](desktop::Intent message) { intent(output, std::move(message)); };
-    auto barNode = desktop::Bar::create(shaper_, style_, sink, settings, [this](auto action) {
+    auto barNode = desktop::Bar::create(shaper_, style_, sink, output.layout.bar, [this](auto action) {
         desktopServices_.dispatch(action);
     });
     if (!barNode) {
@@ -1148,7 +1175,7 @@ Result<void> Shell::createBar(Output& output) {
     (*barNode)->setTime(WallClock::now());
     output.bar.scene = std::make_unique<SceneRoot>(std::move(*barNode));
     style_.apply(*output.bar.scene, config_.accessibility.reducedMotion);
-    return observe(*output.bar.surface, output.bar.changes);
+    return {};
 }
 
 Result<void> Shell::createDock(Output& output) {
@@ -2400,6 +2427,7 @@ void Shell::pump() {
     if (std::exchange(metadataChanged_, false) && compositor_) {
         compositor_->outputsChanged();
     }
+    applyTheme();
     if (std::exchange(desktopChanged_, false)) {
         if (auto updated = updateDesktop(); !updated) {
             stop(updated.error());
@@ -2460,6 +2488,7 @@ void Shell::pump() {
 
 #include "desktop_panels.inc"
 #include "launcher_panel.inc"
+#include "theme_runtime.inc"
 
 } // namespace
 
@@ -2498,7 +2527,21 @@ Result<void> run(const Options& options) {
                           .operation = diagnostics::Operation::Read, .fields = {}});
         }
     }
-    theme::ThemeEngine themes(paths->path(os::XdgDir::Config) / "themes");
+    // User themes live under $XDG_DATA_HOME/jgt-shell/themes. The engine keeps its selection
+    // records in a private state subdirectory; without one it still runs, without persistence.
+    std::filesystem::path themeState;
+    if (paths->ensureDir(os::XdgDir::State)) {
+        const auto directory = paths->path(os::XdgDir::State) / "theme";
+        // The engine opens it without following links and refuses group- or world-writable modes.
+        if (::mkdir(directory.c_str(), 0700) == 0 || errno == EEXIST) {
+            themeState = directory;
+        }
+    }
+    if (themeState.empty()) {
+        logger.write({.level = diagnostics::Level::Warn, .module = ModuleId::Theme, .code = ErrorCode::THEME_001,
+                      .operation = diagnostics::Operation::Write, .fields = {}});
+    }
+    theme::ThemeEngine themes(paths->path(os::XdgDir::Data) / "themes", themeState);
     if (auto themed = themes.switchTheme(config.theme); !themed) {
         revision.reset();
         logger.write({.level = diagnostics::Level::Info, .module = ModuleId::Theme, .code = themed.error().code,
@@ -2512,7 +2555,7 @@ Result<void> run(const Options& options) {
     if (!display) {
         return std::unexpected(display.error());
     }
-    Shell shell(options, *paths, std::move(config), revision, themes.active(), logger, **loop, std::move(*display));
+    Shell shell(options, *paths, std::move(config), revision, themes, logger, **loop, std::move(*display));
     return shell.run();
 }
 

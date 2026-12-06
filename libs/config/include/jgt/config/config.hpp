@@ -118,6 +118,8 @@ struct ConfigSnapshot {
     } diagnostics;
     struct Accessibility {
         bool reducedMotion = false;
+        float textScale = 1.0F; // 0.75 to 2.0
+        bool highContrast = false;
     } accessibility;
     struct Launcher {
         std::vector<std::string> terminal;

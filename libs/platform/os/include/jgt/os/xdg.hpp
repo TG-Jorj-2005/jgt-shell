@@ -6,7 +6,7 @@
 
 namespace jgt::os {
 
-enum class XdgDir { Config, State, Cache, Runtime };
+enum class XdgDir { Config, State, Cache, Runtime, Data };
 
 class XdgPaths {
 public:
@@ -22,6 +22,7 @@ private:
     std::filesystem::path state_;
     std::filesystem::path cache_;
     std::filesystem::path runtime_;
+    std::filesystem::path data_;
 };
 
 } // namespace jgt::os

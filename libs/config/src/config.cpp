@@ -415,6 +415,12 @@ void fields(const Json& json, ConfigSnapshot& out, Validator& v) {
                 }
             } else if (group == "accessibility" && (key == "reduceMotion" || key == "reducedMotion")) {
                 v.flag(item, pointer, out.accessibility.reducedMotion);
+            } else if (group == "accessibility" && key == "textScale") {
+                const auto scale = item.is_number() ? item.get<double>() : 0.0;
+                if (scale >= 0.75 && scale <= 2.0) out.accessibility.textScale = static_cast<float>(scale);
+                else v.issue(pointer.to_string());
+            } else if (group == "accessibility" && key == "highContrast") {
+                v.flag(item, pointer, out.accessibility.highContrast);
             } else {
                 return false;
             }

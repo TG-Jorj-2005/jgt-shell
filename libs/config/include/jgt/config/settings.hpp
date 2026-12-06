@@ -16,8 +16,8 @@ struct SettingSpec {
     SettingValue defaultValue;
     std::string_view descriptionKey;
     bool perMonitor;
-    std::optional<int> minimum = {};
-    std::optional<int> maximum = {};
+    std::optional<double> minimum = {};
+    std::optional<double> maximum = {};
     std::span<const std::string_view> choices = {};
     std::size_t maxLength = 0;
     std::size_t maxItems = 0;

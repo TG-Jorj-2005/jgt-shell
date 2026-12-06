@@ -127,6 +127,33 @@ TEST_CASE("Config reads the launcher terminal argv and opt-in clipboard capture"
     CHECK_FALSE(validate(many + "]}}").valid());
 }
 
+TEST_CASE("Config reads bounded text scale and high contrast", "[unit][config]") {
+    const auto defaults = validate(R"({"schemaVersion":1})").snapshot.accessibility;
+    CHECK(defaults.textScale == 1.0F);
+    CHECK_FALSE(defaults.highContrast);
+    const auto set = validate(R"({"schemaVersion":1,"accessibility":{"textScale":1.25,"highContrast":true,
+        "reduceMotion":true}})");
+    REQUIRE(set.valid());
+    CHECK(set.snapshot.accessibility.textScale == 1.25F);
+    CHECK(set.snapshot.accessibility.highContrast);
+    CHECK(validate(R"({"schemaVersion":1,"accessibility":{"textScale":0.75}})").valid());
+    CHECK(validate(R"({"schemaVersion":1,"accessibility":{"textScale":2}})").valid());
+    for (const auto* bad : {R"({"schemaVersion":1,"accessibility":{"textScale":0.74}})",
+                            R"({"schemaVersion":1,"accessibility":{"textScale":2.01}})",
+                            R"({"schemaVersion":1,"accessibility":{"textScale":"1"}})",
+                            R"({"schemaVersion":1,"accessibility":{"highContrast":1}})"}) {
+        CAPTURE(bad);
+        CHECK_FALSE(validate(bad).valid());
+    }
+    const auto specs = settingsSchema();
+    const auto scale = std::ranges::find(specs, "accessibility.textScale", &SettingSpec::id);
+    REQUIRE(scale != specs.end());
+    CHECK(scale->type == SettingType::Number);
+    CHECK(scale->minimum == 0.75);
+    CHECK(scale->maximum == 2.0);
+    CHECK(std::ranges::find(specs, "accessibility.highContrast", &SettingSpec::id) != specs.end());
+}
+
 TEST_CASE("Config merges only present monitor settings and replaces arrays", "[unit][config]") {
     const auto parsed = validate(R"({
         "schemaVersion":1,

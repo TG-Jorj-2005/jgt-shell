@@ -74,6 +74,8 @@ const auto& definitions() {
         SETTING("render.partialRedraw", Boolean, false, s.render.partialRedraw),
         SETTING("diagnostics.moduleLevels", TextMap, false, s.diagnostics.verbosity, {}, {}, levels, 128, 32),
         SETTING("accessibility.reduceMotion", Boolean, false, s.accessibility.reducedMotion),
+        SETTING("accessibility.textScale", Number, false, static_cast<double>(s.accessibility.textScale), 0.75, 2.0),
+        SETTING("accessibility.highContrast", Boolean, false, s.accessibility.highContrast),
         SETTING("bar.enabled", Boolean, true, l.bar.enabled),
         SETTING("bar.position", Choice, true, l.bar.position, {}, {}, edges),
         SETTING("bar.height", Number, true, l.bar.height, 32, 96),

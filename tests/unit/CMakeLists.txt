@@ -117,4 +117,4 @@ target_sources(jgt_unit_tests PRIVATE services/tray.cpp)
 target_sources(jgt_unit_tests PRIVATE services/media.cpp)
 target_sources(jgt_unit_tests PRIVATE services/network_bluetooth.cpp)
 
-target_sources(jgt_unit_tests PRIVATE desktop/t6c.cpp desktop/launcher.cpp)
+target_sources(jgt_unit_tests PRIVATE desktop/t6c.cpp desktop/launcher.cpp desktop/style.cpp)
