@@ -5,6 +5,7 @@
 #include <variant>
 #include <vector>
 
+#include <jgt/config/shortcuts.hpp>
 #include <jgt/os/atomic_file.hpp>
 #include <jgt/os/xdg.hpp>
 
@@ -109,6 +110,7 @@ struct ConfigSnapshot {
     struct Accessibility {
         bool reducedMotion = false;
     } accessibility;
+    Shortcuts shortcuts;
 };
 
 struct Issue {
@@ -124,6 +126,13 @@ inline constexpr std::size_t archiveCopyBytes = 4 * maxBytes;
 inline constexpr std::size_t archiveKeep = 8;
 
 enum class Source { Active, LastKnownGood, Defaults };
+enum class BackupStyle { Rotating, Timestamped };
+
+struct ConfigDocument {
+    std::string bytes;
+    Revision revision;
+};
+
 struct LoadedConfig {
     ConfigSnapshot snapshot;
     Revision revision; // Revision of the active file, including readable invalid files.
@@ -141,13 +150,17 @@ public:
     // Inspect is read-only. Load also preserves invalid originals.
     Result<LoadedConfig> inspect() const;
     Result<LoadedConfig> load() const;
-    Result<Revision> commit(std::string_view edit, Revision baseRevision) const;
+    // Read the active document and its revision from the same bytes. Missing means defaults.
+    Result<ConfigDocument> document() const;
+    Result<Revision> commit(std::string_view edit, Revision baseRevision,
+                            BackupStyle backup = BackupStyle::Rotating) const;
     Result<void> markLastKnownGood(Revision appliedRevision) const;
     Result<void> restoreLastKnownGood() const;
 
 private:
     Result<LoadedConfig> read(bool preserve) const;
-    Result<Revision> commitLocked(std::string_view edit, Revision base, bool restore) const;
+    Result<Revision> commitLocked(std::string_view edit, Revision base, bool restore,
+                                  BackupStyle backup = BackupStyle::Rotating) const;
     std::filesystem::path activePath() const;
     std::filesystem::path backupsPath() const;
     os::XdgPaths paths_;

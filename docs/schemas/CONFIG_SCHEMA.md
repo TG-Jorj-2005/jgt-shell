@@ -1,6 +1,6 @@
 # JGT Shell configuration schema v1
 
-**Status:** draft for review; no loader exists yet. This document is the Task 1 config and theme schema proposal; the theme schema `jgt.theme.v1` is in [DESIGN_SYSTEM.md](../../DESIGN_SYSTEM.md) and [ADR-0018](../adr/0018-theming.md).
+**Status:** the original schema is a proposal. Runtime behavior for implemented settings is described below; the theme schema `jgt.theme.v1` is in [DESIGN_SYSTEM.md](../../DESIGN_SYSTEM.md) and [ADR-0018](../adr/0018-theming.md).
 
 This is a Draft 2020-12 proposal for the schema shipped at `config/schemas/config-v1.schema.json`. The runtime file is `config.json`. `schemaVersion` is required. All other fields are optional. `default` is an annotation for tooling. The loader validates the sparse document, applies defaults in code, merges monitor overrides, then validates the effective result. Definitions reused by monitor overrides keep absent members absent during the merge. Arrays replace whole arrays, including an explicit empty array.
 
@@ -321,6 +321,9 @@ This is a Draft 2020-12 proposal for the schema shipped at `config/schemas/confi
         "notifications": {"$ref": "#/$defs/chord", "default": ""},
         "doNotDisturb": {"$ref": "#/$defs/chord", "default": ""},
         "controlCenter": {"$ref": "#/$defs/chord", "default": "Mod+Shift+A"},
+        "clipboard": {"$ref": "#/$defs/chord", "default": ""},
+        "emoji": {"$ref": "#/$defs/chord", "default": ""},
+        "studio": {"$ref": "#/$defs/chord", "default": ""},
         "powerMenu": {"$ref": "#/$defs/chord", "default": "Mod+X"},
         "settings": {"$ref": "#/$defs/chord", "default": "Mod+Comma"},
         "lock": {"$ref": "#/$defs/chord", "default": ""},
@@ -700,7 +703,17 @@ Authoritative legacy values are the defaults and normalization in `config/UserCo
 
 Use the stock bottom positions for imported bar and dock. Offer Monochrome selection if installed. Warn when the optional theme is unavailable and keep the mapped appearance overrides. Unmapped fields use native defaults. Use presence tracking so a nested default never becomes an override. Compare each legacy effective monitor profile with the converted effective profile and report differences, including anomalous source data. For newly integer-only fields, round in-range nonnegative legacy fractions to the nearest integer, ties upward, and report the conversion. Preserve supported legacy numeric clamps and enum fallbacks in the adapter. If a valid legacy list or string exceeds native limits, report the affected pointer and require a reviewed resolution before commit. Unknown keys are reported by pointer without raw values and retained in the original file. Never pass an unknown key through to native settings or an extension.
 
-## Preview, apply, export and acceptance
+## Task 3 settings and migration
+
+`settingsSchema()` describes the settings currently loaded into `ConfigSnapshot`. `SettingsModel::get` reads the last committed value, including any override for the exact monitor key. `set` validates and stages an edit. `apply` validates the complete candidate and passes the original revision to `ConfigStore`; the immutable snapshot changes after a successful write. `revert` discards pending edits. An invalid active document requires recovery before opening a model. Unknown fields accepted by the runtime validator carry through on save.
+
+`jgtctl shortcuts export` emits a standalone `binds` block to standard output. Save its output to a chosen file to include from niri. Empty strings omit bindings. The registry accepts a subset of XKB key names and detects case-insensitive duplicates, modifier order aliases, Mod/Super under the default Mod assignment, Ctrl+Alt virtual-terminal and recovery chords, and the default niri quit chord. Compositor-specific Mod assignments and conflicts with external bindings need separate review. The generated commands dispatch fixed IPC methods, whose owning shell modules must register handlers. Legacy `writeNiriInclude` does not enable writes.
+
+`jgtctl migrate --from DIRECTORY [--apply]` reads only `DIRECTORY/config.json`. It accepts a missing version marker or integer version 2, up to 1 MiB, 32 levels and 16,384 JSON values. The format and source keys come from `config/UserConfig.qml:18,205,269` and `config/MonitorProfiles.qml:19`, as recorded in the [Task 1 audit](../reports/evidence/task-01/raw/peer-codex-qml-audit.md). Tests use synthetic fixtures.
+
+The current mapping covers supported bar geometry and flags, dock behavior and pins, reduced motion, supported legacy shortcuts, and present bar and dock monitor overrides. The preview reports unmapped fields and conversions such as duplicate-pin removal and integer delay rounding. Monitor identities and raw values are omitted from the report. Wallpaper collections, executable settings and legacy consent require separate native configuration. Applying merges supported fields into a valid JGT document, retaining unrelated settings. Overlapping trees, shared configuration files and invalid candidates are rejected. Replacing an existing document creates a private `config.json.backup-<UTC timestamp>-<nanoseconds>` beside it before atomic replacement.
+
+## Preview, apply, export and acceptance (release proposal)
 
 1. `jgtctl config import --from niri-monochrome` (a dry run by default; `--dry-run` may be given explicitly) reads `$XDG_CONFIG_HOME/niri-monochrome/config.json` with the standard fallback, or a separately supplied source file. Reject malformed, oversized, duplicate-key, or unsupported-version input. If the default source file is missing, report that explicitly; generating a defaults-only candidate requires an explicit selection. Preview runs offline and writes nothing, including backups, includes, temporary files, or state. It must not probe executable commands by running them, initiate D-Bus ownership, or launch a shell.
 2. Emit a redacted report with source format, candidate revision or digest, normalized pointers, defaults, unsupported or deferred fields, review-required executable fields, target diff, and capability assumptions. Print raw values only to an explicitly requested private config output, with no credentials or runtime history. Effective mode remains bridge, external lock remains selected, and automatic include writing stays disabled. On a target with existing settings, show collisions and the chosen import scope before apply.

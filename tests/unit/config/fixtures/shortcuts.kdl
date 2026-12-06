@@ -1,0 +1,10 @@
+binds {
+    Ctrl+Alt+L { spawn "jgtctl" "launcher" "toggle"; }
+    Mod+Shift+A { spawn "jgtctl" "control-center" "toggle"; }
+    Mod+N { spawn "jgtctl" "notifications" "toggle"; }
+    Mod+V { spawn "jgtctl" "clipboard" "toggle"; }
+    Mod+F10 { spawn "jgtctl" "emoji" "toggle"; }
+    Mod+Shift+W { spawn "jgtctl" "wallpaper" "next"; }
+    Mod+U { spawn "jgtctl" "studio" "toggle"; }
+    Mod+comma { spawn "jgtctl" "settings" "toggle"; }
+}

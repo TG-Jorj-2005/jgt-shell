@@ -451,6 +451,78 @@
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
     },
     {
+      "id": "JGT-SETTINGS-001",
+      "area": "SETTINGS",
+      "number": 1,
+      "severity": "error",
+      "subsystem": "Settings",
+      "title": "Invalid setting edit",
+      "impact": "An unknown setting, incompatible type, or invalid value prevented staging or applying settings.",
+      "action": "Check the setting's type, limits and monitor scope.",
+      "recovery": "Keep the current snapshot and configuration.",
+      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration"
+    },
+    {
+      "id": "JGT-SETTINGS-002",
+      "area": "SETTINGS",
+      "number": 2,
+      "severity": "error",
+      "subsystem": "Settings",
+      "title": "Invalid shortcut chord",
+      "impact": "The chord has an unsupported key, invalid modifier, or reserved combination.",
+      "action": "Choose a supported, non-reserved niri chord.",
+      "recovery": "Keep the current shortcuts.",
+      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration"
+    },
+    {
+      "id": "JGT-SETTINGS-003",
+      "area": "SETTINGS",
+      "number": 3,
+      "severity": "error",
+      "subsystem": "Settings",
+      "title": "Conflicting shortcut chords",
+      "impact": "More than one shell action uses the same canonical chord.",
+      "action": "Assign a distinct chord or clear a binding.",
+      "recovery": "Keep the current shortcuts.",
+      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration"
+    },
+    {
+      "id": "JGT-MIGRATE-001",
+      "area": "MIGRATE",
+      "number": 1,
+      "severity": "error",
+      "subsystem": "QML migration",
+      "title": "Invalid QML migration source",
+      "impact": "The source is missing, unreadable, malformed, oversized, or uses an unsupported version.",
+      "action": "Select a directory containing a supported QML config.json.",
+      "recovery": "Leave both configurations unchanged.",
+      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration"
+    },
+    {
+      "id": "JGT-MIGRATE-002",
+      "area": "MIGRATE",
+      "number": 2,
+      "severity": "error",
+      "subsystem": "QML migration",
+      "title": "Migration paths overlap",
+      "impact": "The QML source and JGT destination share a directory tree or configuration file.",
+      "action": "Use separate source and destination directories.",
+      "recovery": "Refuse the migration before writing.",
+      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration"
+    },
+    {
+      "id": "JGT-MIGRATE-003",
+      "area": "MIGRATE",
+      "number": 3,
+      "severity": "error",
+      "subsystem": "QML migration",
+      "title": "Invalid migration candidate",
+      "impact": "Imported values conflict with native rules, the source changed, or the destination cannot be merged.",
+      "action": "Review the preview and correct the source or destination before retrying.",
+      "recovery": "Leave active settings unchanged.",
+      "anchor": "docs/schemas/CONFIG_SCHEMA.md#task-3-settings-and-migration"
+    },
+    {
       "id": "JGT-THEME-001",
       "area": "THEME",
       "number": 1,

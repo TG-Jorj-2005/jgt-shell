@@ -6,6 +6,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <jgt/config/config.hpp>
+#include <jgt/config/migration.hpp>
+#include <jgt/config/settings.hpp>
 
 #include "../os/test_directory.hpp"
 
@@ -407,4 +409,224 @@ TEST_CASE("Config archival is bounded across repeated launches", "[unit][config]
         REQUIRE(ConfigStore(paths).load());
     }
     CHECK(archives().size() == archiveKeep);
+}
+
+TEST_CASE("Settings validate staged edits and publish only after atomic commit", "[unit][config][settings]") {
+    Fixture fixture;
+    const auto paths = fixture.paths();
+    const auto active = paths.path(os::XdgDir::Config) / "config.json";
+    const ConfigStore store(paths);
+    REQUIRE(store.commit(R"({"schemaVersion":1,"future":{"value":[1,2]},
+        "wallpaper":{"directory":"fixture.png"},"monitors":{"A.B/~1":{"bar":{"height":52}}}})", {}));
+    auto model = SettingsModel::open(store);
+    REQUIRE(model);
+    const auto specs = settingsSchema();
+    const auto barHeight = std::ranges::find(specs, "bar.height", &SettingSpec::id);
+    REQUIRE(barHeight != specs.end());
+    CHECK(barHeight->type == SettingType::Number);
+    CHECK(barHeight->minimum == 32);
+    CHECK(barHeight->maximum == 96);
+    CHECK(std::get<double>(barHeight->defaultValue) == 40);
+    CHECK(barHeight->descriptionKey == "settings.bar.height.description");
+    CHECK_FALSE(model->set("bar.height", 100));
+    CHECK_FALSE(model->set("bar.height", std::string("50")));
+    CHECK_FALSE(model->set("general.theme", std::string("my-theme"), "A.B/~1"));
+    CHECK_FALSE(model->set("unknown", true));
+    CHECK_FALSE(model->set("bar.widgetOrder", std::vector<std::string>{"clock", "clock"}));
+    REQUIRE(model->set("bar.height", 44));
+    REQUIRE(model->set("wallpaper.path", std::monostate{}));
+    REQUIRE(model->set("bar.showSeconds", true, "A.B/~1"));
+    auto retained = model->current();
+    CHECK(std::get<double>(*model->get("bar.height")) == 40);
+    REQUIRE(model->apply());
+    CHECK(model->current() != retained);
+    CHECK(retained->bar.height == 40);
+    CHECK(std::get<double>(*model->get("bar.height")) == 44);
+    CHECK(std::get<double>(*model->get("bar.height", "A.B/~1")) == 52);
+    CHECK(std::get<bool>(*model->get("bar.showSeconds", "A.B/~1")));
+    CHECK(std::holds_alternative<std::monostate>(*model->get("wallpaper.path")));
+    const auto written = os::readFileBounded(active, maxBytes);
+    REQUIRE(written);
+    CHECK(written->contains(R"("future":{"value":[1,2]})"));
+    CHECK_FALSE(written->contains("directory"));
+
+    retained = model->current();
+    REQUIRE(model->set("shortcuts.clipboard", std::string("Super+d")));
+    REQUIRE(model->set("bar.height", 45));
+    const auto conflict = model->apply();
+    REQUIRE_FALSE(conflict);
+    CHECK(conflict.error().code == ErrorCode::SETTINGS_003);
+    CHECK(model->current() == retained);
+    CHECK(os::readFileBounded(active, maxBytes) == *written);
+    model->revert();
+    REQUIRE(model->apply());
+    CHECK(model->current() == retained);
+
+    const auto base = store.document();
+    REQUIRE(base);
+    REQUIRE(store.commit(topBar, base->revision));
+    REQUIRE(model->set("bar.height", 49));
+    const auto stale = model->apply();
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == ErrorCode::CONFIG_004);
+    CHECK(model->current() == retained);
+    CHECK(os::readFileBounded(active, maxBytes) == std::string(topBar));
+}
+
+TEST_CASE("Shortcut validation canonicalizes duplicates and exports a fixed niri include", "[unit][config][settings]") {
+    CHECK_FALSE(normalizeShortcut("Ctrl+Alt+F12"));
+    CHECK_FALSE(normalizeShortcut("Mod+Shift+e"));
+    CHECK_FALSE(normalizeShortcut("Mod+Ctrl+Ctrl+Q"));
+    CHECK_FALSE(normalizeShortcut("Mod+Super+Q"));
+    CHECK_FALSE(normalizeShortcut("Mod+unknown_key"));
+    CHECK_FALSE(normalizeShortcut("Mod+A; spawn"));
+    CHECK_FALSE(normalizeShortcut("Mod+F02"));
+    CHECK_FALSE(validate(R"({"schemaVersion":1,"shortcuts":{"clipboard":"shift+super+a"}})").valid());
+    const auto configured = validate(R"({"schemaVersion":1,"shortcuts":{
+        "launcher":"alt+ctrl+l","notifications":"Mod+N","clipboard":"Mod+V",
+        "emoji":"Mod+f10","studio":"Mod+U"}})");
+    REQUIRE(configured.valid());
+    const auto generated = niriShortcutSnippet(configured.snapshot.shortcuts);
+    const auto golden = os::readFileBounded(fs::path(__FILE__).parent_path() / "fixtures/shortcuts.kdl", 4096);
+    REQUIRE(golden);
+    CHECK(generated == *golden);
+    CHECK(niriShortcutSnippet(validate(R"({"schemaVersion":1,"shortcuts":{"launcher":""}})").snapshot.shortcuts)
+          ->find("launcher") == std::string::npos);
+}
+
+TEST_CASE("Settings keep the current snapshot when backup storage fails", "[unit][config][settings]") {
+    Fixture fixture;
+    const auto paths = fixture.paths();
+    const ConfigStore store(paths);
+    REQUIRE(store.commit(defaultJson, {}));
+    std::ofstream(paths.path(os::XdgDir::State).parent_path()) << "obstruct backup directory creation";
+    auto model = SettingsModel::open(store);
+    REQUIRE(model);
+    const auto current = model->current();
+    REQUIRE(model->set("bar.height", 48));
+    REQUIRE_FALSE(model->apply());
+    CHECK(model->current() == current);
+    const auto active = store.document();
+    REQUIRE(active);
+    CHECK(active->bytes == defaultJson);
+}
+
+namespace {
+
+std::map<fs::path, os::ContentHash> treeHashes(const fs::path& directory) {
+    std::map<fs::path, os::ContentHash> hashes;
+    for (const auto& entry : fs::recursive_directory_iterator(directory)) {
+        if (entry.is_regular_file()) {
+            std::ifstream file(entry.path(), std::ios::binary);
+            REQUIRE(file);
+            const std::string bytes{std::istreambuf_iterator<char>(file), {}};
+            const auto digest = os::hashContent(bytes);
+            REQUIRE(digest);
+            hashes.emplace(fs::relative(entry.path(), directory), *digest);
+        }
+    }
+    return hashes;
+}
+
+} // namespace
+
+TEST_CASE("QML migration previews and applies with a timestamped backup", "[unit][config][migration]") {
+    Fixture fixture;
+    const auto paths = fixture.paths();
+    const auto source = fixture.temp.path / "qml";
+    fs::copy(fs::path(__FILE__).parent_path() / "fixtures/qml", source, fs::copy_options::recursive);
+    const auto hashes = treeHashes(source);
+    REQUIRE(hashes.size() == 2);
+    const auto& destination = paths.path(os::XdgDir::Config);
+
+    const auto preview = migrateQml(paths, source);
+    REQUIRE(preview);
+    CHECK_FALSE(preview->applied);
+    CHECK_FALSE(fs::exists(destination));
+    CHECK_FALSE(fs::exists(paths.path(os::XdgDir::State)));
+    CHECK(treeHashes(source) == hashes);
+    for (const auto kind : {MigrationKind::Mapped, MigrationKind::Unmapped, MigrationKind::Lossy}) {
+        CHECK(std::ranges::find(preview->items, kind, &MigrationItem::kind) != preview->items.end());
+    }
+    CHECK(std::ranges::any_of(preview->items, [](const auto& item) {
+        return item.target == "bar.edgeMargin" && item.change == MigrationChange::Added;
+    }));
+    CHECK(std::ranges::none_of(preview->items, [](const auto& item) {
+        return item.source.contains("serial") || item.target.contains("serial") || item.source.contains("private-marker");
+    }));
+
+    const ConfigStore store(paths);
+    constexpr auto existing = R"({"schemaVersion":1,"bar":{"height":54,"position":"top"},"privateExtension":{}})";
+    REQUIRE(store.commit(existing, {}));
+    const auto before = treeHashes(destination);
+    REQUIRE(migrateQml(paths, source));
+    CHECK(treeHashes(destination) == before);
+    const auto applied = migrateQml(paths, source, MigrationMode::Apply);
+    REQUIRE(applied);
+    CHECK(applied->applied);
+    CHECK(treeHashes(source) == hashes);
+    const auto loaded = store.inspect();
+    REQUIRE(loaded);
+    REQUIRE(loaded->valid());
+    CHECK(loaded->snapshot.bar.height == 46);
+    CHECK(loaded->snapshot.bar.edgeMargin == 16);
+    CHECK(loaded->snapshot.bar.position == Edge::Top);
+    CHECK(loaded->snapshot.accessibility.reducedMotion);
+    CHECK(loaded->snapshot.dock.hideDelayMs == 322);
+    CHECK(loaded->snapshot.dock.pinnedApps == std::vector<std::string>{"fixture.desktop", "missing.desktop"});
+    CHECK(loaded->snapshot.shortcuts.chord(ShortcutAction::Launcher) == "Mod+L");
+    const auto effective = loaded->snapshot.effective("display.v2/serial~fixture");
+    CHECK(effective.bar.height == 52);
+    CHECK(effective.bar.edgeMargin == 16);
+    CHECK(effective.dock.pinnedApps.empty());
+
+    const auto document = store.document();
+    REQUIRE(document);
+    CHECK(document->bytes.contains("privateExtension"));
+    CHECK_FALSE(document->bytes.contains("private-marker"));
+    CHECK_FALSE(document->bytes.contains("shellServerApproved"));
+    CHECK_FALSE(document->bytes.contains("writeNiriInclude"));
+    std::size_t backups = 0;
+    for (const auto& entry : fs::directory_iterator(destination)) {
+        if (entry.path().filename().string().starts_with("config.json.backup-")) {
+            CHECK(os::readFileBounded(entry.path(), maxBytes) == std::string(existing));
+            ++backups;
+        }
+    }
+    CHECK(backups == 1);
+    const auto unchanged = migrateQml(paths, source, MigrationMode::Apply);
+    REQUIRE(unchanged);
+    CHECK_FALSE(unchanged->applied);
+}
+
+TEST_CASE("QML migration rejects malformed, oversized and overlapping sources", "[unit][config][migration]") {
+    Fixture fixture;
+    const auto paths = fixture.paths();
+    const auto source = fixture.temp.path / "qml";
+    REQUIRE(fs::create_directory(source));
+    const auto legacy = source / "config.json";
+    for (const auto& input : std::vector<std::string>{"{", R"({"version":3})", R"({"version":2,"version":2})",
+             R"({"bar":[]})", std::string(maxBytes + 1, ' ')}) {
+        std::ofstream(legacy) << input;
+        const auto result = migrateQml(paths, source, MigrationMode::Apply);
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == ErrorCode::MIGRATE_001);
+        CHECK_FALSE(fs::exists(paths.path(os::XdgDir::Config)));
+    }
+    const auto overlap = migrateQml(paths, fixture.temp.path, MigrationMode::Apply);
+    REQUIRE_FALSE(overlap);
+    CHECK(overlap.error().code == ErrorCode::MIGRATE_002);
+
+    std::ofstream(legacy) << R"({"version":2})";
+    REQUIRE(paths.ensureDir(os::XdgDir::Config));
+    fs::create_hard_link(legacy, paths.path(os::XdgDir::Config) / "config.json");
+    const auto hardLink = migrateQml(paths, source, MigrationMode::Apply);
+    REQUIRE_FALSE(hardLink);
+    CHECK(hardLink.error().code == ErrorCode::MIGRATE_002);
+
+    fs::remove(legacy);
+    fs::create_symlink(paths.path(os::XdgDir::Config) / "config.json", legacy);
+    const auto symlink = migrateQml(paths, source);
+    REQUIRE_FALSE(symlink);
+    CHECK(symlink.error().code == ErrorCode::MIGRATE_002);
 }

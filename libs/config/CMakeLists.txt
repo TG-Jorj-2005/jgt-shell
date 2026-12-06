@@ -1,4 +1,4 @@
-add_library(jgt_config STATIC src/config.cpp)
+add_library(jgt_config STATIC src/config.cpp src/shortcuts.cpp src/settings.cpp src/migration.cpp)
 target_include_directories(jgt_config PUBLIC include)
 target_link_libraries(jgt_config PUBLIC jgt_core jgt_platform_os PRIVATE nlohmann_json::nlohmann_json)
 jgt_set_warnings(jgt_config)

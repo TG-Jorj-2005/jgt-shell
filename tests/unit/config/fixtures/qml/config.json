@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "appearance": {"reduceMotion": true, "accentColor": "#123456"},
+  "bar": {"height": 46, "marginBottom": 16},
+  "dock": {"hideDelay": 321.5, "favorites": ["fixture.desktop", "fixture.desktop", "missing.desktop"]},
+  "shortcuts": {"launcher": "Mod+L", "writeNiriInclude": true},
+  "notifications": {"server": true, "shellServerApproved": true},
+  "wallpaper": {"directory": "/private-marker/pictures"},
+  "monitors": {"display.v2/serial~fixture": {"bar": {"height": 52}, "dock": {"favorites": []}}},
+  "future": {"setting": "private-marker"}
+}

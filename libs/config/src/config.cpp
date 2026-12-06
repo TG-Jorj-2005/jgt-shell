@@ -55,10 +55,10 @@ class Validator {
 public:
     explicit Validator(std::vector<Issue>& issues) : issues_(issues) {}
 
-    void issue(std::string path, bool warning = false) {
+    void issue(std::string path, bool warning = false, ErrorCode code = invalidCode) {
         // Keep reporting bounded even for a document made entirely of unknown keys.
         if (issues_.size() < 256 || (!warning && !hasError_)) {
-            issues_.push_back({std::move(path), invalidCode, warning});
+            issues_.push_back({std::move(path), code, warning});
         }
         hasError_ |= !warning;
     }
@@ -291,6 +291,29 @@ void fields(const Json& json, ConfigSnapshot& out, Validator& v) {
         if (layoutGroup(group, value, path, out, v)) {
             return true;
         }
+        if (group == "shortcuts") {
+            v.object(value, path, [&](const auto& key, const Json& item, const auto& at) {
+                const auto spec = std::ranges::find(shortcutSchema, key, &ShortcutSpec::key);
+                if (spec == shortcutSchema.end()) {
+                    return false;
+                }
+                const auto* chord = item.get_ptr<const std::string*>();
+                if (chord) {
+                    auto normalized = normalizeShortcut(*chord);
+                    if (normalized) {
+                        out.shortcuts.chords[static_cast<std::size_t>(spec->action)] = std::move(*normalized);
+                        return true;
+                    }
+                }
+                v.issue(at.to_string(), false, ErrorCode::SETTINGS_002);
+                return true;
+            });
+            if (const auto conflict = shortcutIssue(out.shortcuts)) {
+                const auto& spec = shortcutSchema[static_cast<std::size_t>(conflict->action)];
+                v.issue((path / std::string(spec.key)).to_string(), false, conflict->code);
+            }
+            return true;
+        }
         if (group == "monitors") {
             if (!value.is_object() || value.size() > 64) {
                 v.issue(path.to_string());
@@ -367,20 +390,27 @@ void fields(const Json& json, ConfigSnapshot& out, Validator& v) {
     });
 }
 
-Result<void> preserveInvalid(const fs::path& path, std::variant<std::string_view, int> source) {
+Result<std::string> timestamp() {
     using namespace std::chrono;
     const auto now = system_clock::now();
     const auto utc = system_clock::to_time_t(floor<seconds>(now));
     std::tm time{};
     char stamp[24]{};
     if (!::gmtime_r(&utc, &time) || !std::strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%SZ", &time)) {
-        return fail(ErrorCode::CONFIG_002, "Could not timestamp invalid configuration");
+        return fail(ErrorCode::CONFIG_002, "Could not timestamp configuration backup");
     }
-    const auto suffix = std::string(stamp) + "-" +
+    return std::string(stamp) + "-" +
         std::to_string(duration_cast<nanoseconds>(now.time_since_epoch()).count());
+}
+
+Result<void> preserveInvalid(const fs::path& path, std::variant<std::string_view, int> source) {
+    const auto suffix = timestamp();
+    if (!suffix) {
+        return std::unexpected(suffix.error());
+    }
     // Bounded on every launch: an oversized original is kept as its first archiveCopyBytes,
     // an unchanged invalid file is not archived again, and at most archiveKeep copies remain.
-    const auto archived = os::archiveInvalid(path, suffix, source,
+    const auto archived = os::archiveInvalid(path, *suffix, source,
         {.maxCopyBytes = archiveCopyBytes, .keep = archiveKeep});
     if (!archived) {
         return std::unexpected(archived.error());
@@ -479,6 +509,24 @@ fs::path ConfigStore::backupsPath() const {
 Result<LoadedConfig> ConfigStore::inspect() const { return read(false); }
 Result<LoadedConfig> ConfigStore::load() const { return read(true); }
 
+Result<ConfigDocument> ConfigStore::document() const {
+    if (paths_.path(os::XdgDir::Config).empty()) {
+        return fail(ErrorCode::CONFIG_002, "Config directory is unavailable");
+    }
+    auto bytes = os::readFileBounded(activePath(), maxBytes);
+    if (!bytes) {
+        if (bytes.error().systemError == ENOENT) {
+            return ConfigDocument{R"({"schemaVersion":1})" "\n", {}};
+        }
+        return std::unexpected(bytes.error());
+    }
+    const auto revision = os::hashContent(*bytes);
+    if (!revision) {
+        return std::unexpected(revision.error());
+    }
+    return ConfigDocument{std::move(*bytes), *revision};
+}
+
 Result<LoadedConfig> ConfigStore::read(bool preserve) const {
     if (paths_.path(os::XdgDir::Config).empty()) {
         return fail(ErrorCode::CONFIG_002, "Config directory is unavailable");
@@ -520,7 +568,7 @@ Result<LoadedConfig> ConfigStore::read(bool preserve) const {
     return result;
 }
 
-Result<Revision> ConfigStore::commit(std::string_view edit, Revision base) const {
+Result<Revision> ConfigStore::commit(std::string_view edit, Revision base, BackupStyle backup) const {
     if (!validate(edit).valid()) {
         return fail(invalidCode, "Configuration edit failed validation");
     }
@@ -531,10 +579,11 @@ Result<Revision> ConfigStore::commit(std::string_view edit, Revision base) const
     if (!lock) {
         return std::unexpected(lock.error());
     }
-    return commitLocked(edit, base, false);
+    return commitLocked(edit, base, false, backup);
 }
 
-Result<Revision> ConfigStore::commitLocked(std::string_view edit, Revision base, bool restore) const {
+Result<Revision> ConfigStore::commitLocked(std::string_view edit, Revision base, bool restore,
+                                           BackupStyle backup) const {
     const auto path = activePath();
     const auto source = os::openFileForRead(path);
     const auto old = source ? os::readFileBounded(source->get(), maxBytes) :
@@ -566,7 +615,16 @@ Result<Revision> ConfigStore::commitLocked(std::string_view edit, Revision base,
             return std::unexpected(saved.error());
         }
     }
-    if (old) {
+    if (old && backup == BackupStyle::Timestamped) {
+        const auto suffix = timestamp();
+        if (!suffix) {
+            return std::unexpected(suffix.error());
+        }
+        if (auto saved = os::atomicWrite(path.parent_path() / ("config.json.backup-" + *suffix), *old); !saved) {
+            return std::unexpected(saved.error());
+        }
+    }
+    if (old && backup == BackupStyle::Rotating) {
         if (auto ready = paths_.ensureDir(os::XdgDir::State); !ready) {
             return std::unexpected(ready.error());
         }

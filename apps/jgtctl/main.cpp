@@ -9,6 +9,7 @@
 
 #include <jgt/build_info.hpp>
 #include <jgt/config/config.hpp>
+#include <jgt/config/migration.hpp>
 #include <jgt/core/detail/bounded_json.hpp>
 #include <jgt/ipc/ipc.hpp>
 #include <jgt/theme/theme.hpp>
@@ -305,7 +306,8 @@ int validate(const os::XdgPaths& paths, const char* path) {
 
 int usage() {
     std::cerr << "Usage: jgtctl version | doctor [--json] | config validate [path] | status |\n"
-                 "       bar focus [OUTPUT] | recovery restore --last-known-good | recovery safe-mode --clear\n";
+                 "       bar focus [OUTPUT] | recovery restore --last-known-good | recovery safe-mode --clear\n"
+                 "       migrate --from DIRECTORY [--apply] | shortcuts export\n";
     return Usage;
 }
 
@@ -316,6 +318,52 @@ int request(const os::XdgPaths& paths, std::string_view method, const Json& para
                           reply.error().code == ErrorCode::IPC_002 ? Rejected : IpcFailure);
     }
     std::cout << reply->dump(-1, ' ', true) << '\n';
+    return Ok;
+}
+
+int migrate(const os::XdgPaths& paths, const fs::path& source, bool apply) {
+    const auto report = config::migrateQml(paths, source,
+        apply ? config::MigrationMode::Apply : config::MigrationMode::Preview);
+    if (!report) {
+        return printError(report.error(), Errors);
+    }
+    for (const auto& item : report->items) {
+        constexpr std::array kinds{"mapped", "unmapped", "lossy"};
+        std::cout << kinds[static_cast<std::size_t>(item.kind)] << ' ' << item.source;
+        if (!item.target.empty()) {
+            std::cout << " -> " << item.target;
+        }
+        if (!item.reason.empty()) {
+            std::cout << " (" << item.reason << ')';
+        }
+        std::cout << '\n';
+    }
+    std::cout << (apply ? (report->applied ? "Applied changes" : "No changes to apply") : "Dry-run diff") << '\n';
+    for (const auto& item : report->items) {
+        if (item.change != config::MigrationChange::None) {
+            std::cout << (item.change == config::MigrationChange::Added ? "+ " : "~ ") << item.target << '\n';
+        }
+    }
+    if (report->omitted) {
+        std::cout << report->omitted << " additional report entries omitted\n";
+    }
+    return Ok;
+}
+
+int exportShortcuts(const os::XdgPaths& paths) {
+    const auto document = config::ConfigStore(paths).document();
+    if (!document) {
+        return printError(document.error(), Errors);
+    }
+    const auto checked = config::validate(document->bytes);
+    if (!checked.valid()) {
+        return printError({ErrorCode::SETTINGS_001, "Active configuration failed validation"}, Errors);
+    }
+    const auto snippet = config::niriShortcutSnippet(checked.snapshot.shortcuts);
+    if (!snippet) {
+        return printError(snippet.error(), Errors);
+    }
+    std::cout << *snippet;
     return Ok;
 }
 
@@ -338,6 +386,20 @@ int run(int argc, char** argv) {
     }
     if (command == "config" && (argc == 3 || argc == 4) && std::string_view(argv[2]) == "validate") {
         return validate(*paths, argc == 4 ? argv[3] : nullptr);
+    }
+    if (command == "migrate" && (argc == 4 || argc == 5) && std::string_view(argv[2]) == "--from" &&
+        (argc == 4 || std::string_view(argv[4]) == "--apply")) {
+        return migrate(*paths, argv[3], argc == 5);
+    }
+    if (command == "shortcuts" && argc == 3 && std::string_view(argv[2]) == "export") {
+        return exportShortcuts(*paths);
+    }
+    if (argc == 3) {
+        for (const auto& shortcut : config::shortcutSchema) {
+            if (command == shortcut.command && std::string_view(argv[2]) == shortcut.argument) {
+                return request(*paths, shortcut.method);
+            }
+        }
     }
     if (command == "status" && argc == 2) {
         return request(*paths, "status");
