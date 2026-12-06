@@ -16,6 +16,8 @@ inline constexpr std::size_t maxDevices = 64;
 inline constexpr std::size_t maxConnections = 256;
 inline constexpr std::uint32_t wifiType = 2, activated = 100;
 
+Result<std::optional<std::string>> readWifiProfile(sd_bus_message*);
+
 inline const dbus::PropertySchema managerSchema{
     {"State", P::UInt32}, {"Connectivity", P::UInt32}, {"WirelessEnabled", P::Boolean},
     {"WirelessHardwareEnabled", P::Boolean}, {"NetworkingEnabled", P::Boolean}};

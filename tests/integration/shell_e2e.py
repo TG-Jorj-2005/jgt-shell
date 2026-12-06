@@ -20,6 +20,7 @@ import time
 import zlib
 
 from fake_niri import FakeNiri
+import desktop_fixture
 
 
 OUTPUT = "HEADLESS-1"
@@ -839,6 +840,70 @@ def monitor_layout_and_privacy(fake, expect):
     expect(privacy("unknown", True), "neutral privacy indicator after compositor loss")
 
 
+def control_center_and_osd(args, env, sway, fake, pointer, keyboard, expect, timeout):
+    def ctl_toggle():
+        return json.loads(subprocess.check_output([args.jgtctl, "control-center", "toggle"],
+                                                  env=env, text=True, timeout=timeout))
+
+    def audio_action(action, value):
+        subprocess.run(["wpctl", action, "@DEFAULT_AUDIO_SINK@", value], env=env, check=True, timeout=timeout)
+
+    status = expect(lambda item: item["desktop_controls"]["audio_available"]
+                    and item["desktop_controls"]["media_playing"]
+                    and outputs(item)[OUTPUT]["media_visible"], "T4 sink and bar media widget")
+    assert status["desktop_controls"]["demanded_services"] == 2, status["desktop_controls"]
+    assert not outputs(status)[OUTPUT]["osd_visible"], "startup must suppress OSD"
+    assert ctl_toggle() == {"open": True}
+    status = expect(lambda item: outputs(item)[OUTPUT]["control_center_open"]
+                    and item["desktop_controls"]["wifi_enabled"] is True
+                    and item["desktop_controls"]["bluetooth_adapters"] == 1
+                    and item["desktop_controls"]["power_profiles"] == 2
+                    and item["desktop_controls"]["media_play_pause"], "panel and four private D-Bus mocks")
+    assert status["desktop_controls"]["demanded_services"] == 5
+    assert "PRIVATE_MOCK_TRACK_" not in json.dumps(status)
+    # Sway grants on-demand layer keyboard focus on an explicit click. Click the
+    # heading, then Tab to the first enabled control and activate by keyboard.
+    pointer.click(1000, 156, 1280, 720)
+    expect(lambda item: outputs(item)[OUTPUT]["control_center_keyboard"], "on-demand keyboard focus")
+    keyboard.tap(15)  # Tab, Wi-Fi
+    keyboard.tap(28)  # Return
+    expect(lambda item: item["desktop_controls"]["wifi_enabled"] is False, "Wi-Fi toggle applied")
+    assert desktop_fixture.actions(env) == (1, 0), "the mock must receive Properties.Set"
+    # Bluetooth, volume down/up, mute, previous, then Play/Pause.
+    for _ in range(6):
+        keyboard.tap(15)
+    keyboard.tap(28)
+    wait_for(lambda _: desktop_fixture.actions(env) == (1, 1), "MPRIS PlayPause method", timeout)
+
+    audio_action("set-volume", "0.37")
+    status = expect(lambda item: outputs(item)[OUTPUT]["osd_visible"], "visible volume OSD")
+    assert outputs(status)[OUTPUT]["control_center_keyboard"]
+    assert status["desktop_controls"]["osd_keyboard_enters"] == 0
+    keyboard.tap(1)  # Escape, delivered to the Control Center even while the OSD is mapped.
+    status = expect(lambda item: not outputs(item)[OUTPUT]["control_center_open"],
+                    "Escape closes Control Center while OSD is active")
+    assert status["desktop_controls"]["osd_keyboard_enters"] == 0
+    status = expect(lambda item: not outputs(item)[OUTPUT]["osd_visible"], "OSD auto-dismisses")
+    assert status["desktop_controls"]["demanded_services"] == 2
+    assert status["desktop_controls"]["osd_keyboard_enters"] == 0
+
+    other = add_scaled_output(sway, timeout)
+    expect(lambda item: rendered_outputs(item, {OUTPUT, other}), "two rendered outputs")
+    with fake.lock:
+        fake.output = other
+        assert fake.emit({"WorkspacesChanged": {"workspaces": fake.workspaces()}})
+    expect(lambda item: item["niri"]["focused_output"] == other, "focus on the scaled output")
+    assert ctl_toggle() == {"open": True}
+    status = expect(lambda item: outputs(item)[other]["control_center_open"], "panel on the scaled output")
+    assert not outputs(status)[OUTPUT]["control_center_open"]
+    audio_action("set-mute", "toggle")
+    status = expect(lambda item: outputs(item)[other]["osd_visible"], "mute OSD on the scaled output")
+    assert not outputs(status)[OUTPUT]["osd_visible"]
+    sway.command("output", other, "unplug")
+    expect(lambda item: rendered_outputs(item, {OUTPUT}) and item["desktop_controls"]["demanded_services"] == 2,
+           "panel and OSD removed with their output")
+
+
 @contextmanager
 def start_shell(binary, env, log, *, stats=False):
     with log.open("wb") as output:
@@ -911,6 +976,18 @@ def run(args, runtime, wayland, log):
                 enable_virtual_pointer(pointer, wayland, timeout)
                 wait_for(lambda _: sway.has_capability(1), "pointer capability on seat0", timeout)
         workspace_output = OUTPUT
+        if args.mode == "control_center_and_osd":
+            try:
+                env.update(desktop_fixture.provision(stack, runtime, env))
+            except desktop_fixture.FixtureUnavailable as error:
+                raise Skip(str(error)) from error
+            sway = Sway(wait_for(lambda _: sway_socket(runtime), "private Sway IPC socket", timeout))
+            pointer = OutputPointer(stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)),
+                                    wayland, OUTPUT, timeout)
+            keyboard = VirtualKeyboard(stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)),
+                                       wayland, timeout)
+            wait_for(lambda _: sway.has_capability(1) and sway.has_capability(2),
+                     "private pointer and keyboard", timeout)
         if args.mode == "ledger-pressure":
             if not args.preload or not Path(args.preload).is_file():
                 raise Skip("the no-viewporter preload library is unavailable")
@@ -971,6 +1048,11 @@ def run(args, runtime, wayland, log):
             ledger_pressure(sway, large, log, expect)
         elif args.mode == "wallpaper-reconfigure":
             wallpaper_reconfigure(sway, process, expect)
+        elif args.mode == "control_center_and_osd":
+            fixture_env = dict(env)
+            fixture_env.pop("__EGL_VENDOR_LIBRARY_FILENAMES", None)
+            control_center_and_osd(args, fixture_env, sway, fake, pointer, keyboard, expect, timeout)
+            assert "PRIVATE_MOCK_TRACK_" not in log.read_text()
         elif args.mode == "monitor-layout-privacy":
             monitor_layout_and_privacy(fake, expect)
         elif args.mode == "corrupt-config":
@@ -995,23 +1077,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("shell")
     parser.add_argument("mode", choices=("lifecycle", "fractional", "corrupt-config", "gpu-failure", "unicode",
-                                         "ledger-pressure", "wallpaper-reconfigure", "monitor-layout-privacy"))
+                                         "ledger-pressure", "wallpaper-reconfigure", "monitor-layout-privacy",
+                                         "control_center_and_osd"))
     parser.add_argument("--mesa-vendor", required=True)
+    parser.add_argument("--jgtctl")
     parser.add_argument("--sanitized", action="store_true")
     parser.add_argument("--preload", help="test-only LD_PRELOAD library (ledger-pressure)")
     args = parser.parse_args()
     runtime, wayland = runtime_paths()
     log = runtime / "shell-e2e.log"
     try:
-        if (args.mode in ("lifecycle", "fractional", "ledger-pressure", "wallpaper-reconfigure")
-                and not shutil.which("swaymsg")):
+        if (args.mode in ("lifecycle", "fractional", "ledger-pressure", "wallpaper-reconfigure",
+                           "control_center_and_osd") and not shutil.which("swaymsg")):
             raise Skip("swaymsg unavailable")
         run(args, runtime, wayland, log)
     except Skip as error:
         print(f"SKIP: {error}", file=sys.stderr)
         return 77
     except Exception:
-        for path in (log, runtime / "sway.log"):
+        for path in (log, runtime / "sway.log", *runtime.glob("desktop-*.log")):
             if path.is_file():
                 print(f"--- {path.name} ---\n{path.read_text(errors='replace')}", file=sys.stderr)
         raise

@@ -1,3 +1,5 @@
+#include <array>
+#include <span>
 #include <catch2/catch_test_macros.hpp>
 #include <jgt/os/unique_fd.hpp>
 #include <memory>
@@ -83,6 +85,85 @@ TEST_CASE("NetworkManager maps bounded access-point bytes", "[unit][dbus-values]
     auto invalid = accessPoint("/ap", values);
     REQUIRE_FALSE(invalid);
     CHECK(invalid.error().code == ErrorCode::DBUS_003);
+}
+
+TEST_CASE("NetworkManager reads bounded saved Wi-Fi names only", "[unit][dbus-values]") {
+    TestMessage test;
+    auto* msg = test.message.get();
+    REQUIRE(sd_bus_message_open_container(msg, 'a', "{sa{sv}}") >= 0);
+    std::string name = "Saved fixture";
+    const char* type = "802-11-wireless";
+    bool malformed = false;
+    SECTION("Wi-Fi profile with irrelevant settings") {}
+    SECTION("Ethernet profile") { type = "802-3-ethernet"; }
+    SECTION("Oversized profile name") {
+        name.assign(257, 'x');
+        malformed = true;
+    }
+    REQUIRE(sd_bus_message_append(msg, "{sa{sv}}", "connection", 2,
+                                  "id", "s", name.c_str(), "type", "s", type) >= 0);
+    REQUIRE(sd_bus_message_append(msg, "{sa{sv}}", "802-11-wireless", 1, "mode", "s", "infrastructure") >= 0);
+    REQUIRE(sd_bus_message_close_container(msg) >= 0);
+    auto profile = network_detail::readWifiProfile(test.seal());
+    if (malformed) {
+        REQUIRE_FALSE(profile);
+        CHECK(profile.error().code == ErrorCode::DBUS_003);
+    } else {
+        REQUIRE(profile);
+        if (std::string_view(type) == "802-11-wireless") CHECK(*profile == name);
+        else CHECK_FALSE(*profile);
+    }
+}
+
+TEST_CASE("NetworkManager reads a realistic saved Wi-Fi profile", "[unit][dbus-values]") {
+    // Shaped like NetworkManager's GetSettings for a WPA-PSK profile, with the
+    // connection group last so every other group is skipped first.
+    TestMessage test;
+    auto* msg = test.message.get();
+    const std::array<std::uint8_t, 32> ssid{};
+    const std::array<std::uint8_t, 4096> blob{};
+    REQUIRE(sd_bus_message_open_container(msg, 'a', "{sa{sv}}") >= 0);
+    const auto group = [&](const char* name, auto&& body) {
+        REQUIRE(sd_bus_message_open_container(msg, 'e', "sa{sv}") >= 0);
+        REQUIRE(sd_bus_message_append(msg, "s", name) >= 0);
+        REQUIRE(sd_bus_message_open_container(msg, 'a', "{sv}") >= 0);
+        body();
+        REQUIRE(sd_bus_message_close_container(msg) >= 0);
+        REQUIRE(sd_bus_message_close_container(msg) >= 0);
+    };
+    const auto bytes = [&](const char* key, std::span<const std::uint8_t> value) {
+        REQUIRE(sd_bus_message_open_container(msg, 'e', "sv") >= 0);
+        REQUIRE(sd_bus_message_append(msg, "s", key) >= 0);
+        REQUIRE(sd_bus_message_open_container(msg, 'v', "ay") >= 0);
+        REQUIRE(sd_bus_message_append_array(msg, 'y', value.data(), value.size()) >= 0);
+        REQUIRE(sd_bus_message_close_container(msg) >= 0);
+        REQUIRE(sd_bus_message_close_container(msg) >= 0);
+    };
+    const auto scalars = [&](const char* prefix, int count) {
+        for (int n = 0; n < count; ++n) {
+            const auto key = std::string(prefix) + std::to_string(n);
+            REQUIRE(sd_bus_message_append(msg, "{sv}", key.c_str(), "u", std::uint32_t(n)) >= 0);
+        }
+    };
+    group("802-11-wireless", [&] {
+        bytes("ssid", ssid);
+        bytes("mac-address", std::span(ssid).first(6));
+        REQUIRE(sd_bus_message_append(msg, "{sv}", "seen-bssids", "as", 3,
+                                      "00:00:00:00:00:01", "00:00:00:00:00:02", "00:00:00:00:00:03") >= 0);
+        scalars("wireless-", 20);
+    });
+    group("802-11-wireless-security", [&] { scalars("security-", 15); });
+    group("802-1x", [&] { bytes("ca-cert", blob); scalars("eap-", 10); });
+    group("ipv4", [&] { scalars("ipv4-", 25); });
+    group("ipv6", [&] { scalars("ipv6-", 25); });
+    group("proxy", [&] { scalars("proxy-", 5); });
+    REQUIRE(sd_bus_message_append(msg, "{sa{sv}}", "connection", 2,
+                                  "id", "s", "Home", "type", "s", "802-11-wireless") >= 0);
+    REQUIRE(sd_bus_message_close_container(msg) >= 0);
+    auto profile = network_detail::readWifiProfile(test.seal());
+    REQUIRE(profile);
+    REQUIRE(*profile);
+    CHECK(**profile == "Home");
 }
 
 TEST_CASE("BlueZ maps adapter, device and battery independently", "[unit][dbus-values]") {

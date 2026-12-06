@@ -938,6 +938,19 @@
       "action": "Check the current state and retry the action when available.",
       "recovery": "Rebind when the provider appears and require a new explicit action.",
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-CC-001",
+      "area": "CC",
+      "number": 1,
+      "severity": "info",
+      "subsystem": "Control Center",
+      "title": "Desktop control unavailable",
+      "impact": "The requested panel or control is unavailable.",
+      "causes": "There is no usable output or the current service snapshot has no eligible target.",
+      "action": "Check the output and service state before trying the control again.",
+      "recovery": "Use the next valid snapshot and require a new explicit action.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
     }
   ]
 }

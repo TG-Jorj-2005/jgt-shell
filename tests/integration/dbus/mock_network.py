@@ -49,6 +49,12 @@ class Settings(Properties):
         return [SAVED]
 
 
+class SavedConnection(Properties):
+    @dbus.service.method(SETTINGS + ".Connection", out_signature="a{sa{sv}}")
+    def GetSettings(self):
+        return {"connection": {"id": "fixture Wi-Fi", "type": "802-11-wireless"}}
+
+
 class Network(Properties):
     def __init__(self, bus):
         super().__init__(bus, ROOT, {NM: {
@@ -70,7 +76,10 @@ class Network(Properties):
                                               "Flags": dbus.UInt32(0), "WpaFlags": dbus.UInt32(0),
                                               "RsnFlags": dbus.UInt32(0)}}),
             Properties(bus, PRIMARY, {ACTIVE: {"Id": "fixture", "Type": "802-11-wireless",
-                                                "State": dbus.UInt32(2)}}),
+                                                "State": dbus.UInt32(2),
+                                                "Connection": dbus.ObjectPath(ROOT + "/Settings/2")}}),
+            Properties(bus, ACTIVATED, {ACTIVE: {"Connection": dbus.ObjectPath(SAVED)}}),
+            SavedConnection(bus, SAVED, {}),
             Settings(bus, ROOT + "/Settings", {}),
         ]
 

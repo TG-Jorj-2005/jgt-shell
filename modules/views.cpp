@@ -1,4 +1,5 @@
 #include <jgt/desktop/views.hpp>
+#include <jgt/desktop/media_widget.hpp>
 
 #include <algorithm>
 #include <array>
@@ -173,8 +174,8 @@ PrivacyState capturePrivacy(const platform::CompositorSnapshot* snapshot) {
 }
 
 Result<std::unique_ptr<Bar>> Bar::create(const TextShaper& shaper, Style style, IntentSink emit,
-                                         const config::ConfigSnapshot::Bar& settings) try {
-    auto bar = std::unique_ptr<Bar>(new Bar(shaper, style, std::move(emit), settings));
+                                         const config::ConfigSnapshot::Bar& settings, ControlSink controls) try {
+    auto bar = std::unique_ptr<Bar>(new Bar(shaper, style, std::move(emit), settings, std::move(controls)));
     if (auto built = bar->build(settings.widgetOrder); !built) {
         return std::unexpected(built.error());
     }
@@ -184,9 +185,9 @@ Result<std::unique_ptr<Bar>> Bar::create(const TextShaper& shaper, Style style, 
 }
 
 Bar::Bar(const TextShaper& shaper, Style style, IntentSink emit,
-         const config::ConfigSnapshot::Bar& settings)
+         const config::ConfigSnapshot::Bar& settings, ControlSink controls)
     : shaper_(shaper), style_(style), emit_(std::move(emit)),
-      showDate_(settings.showDate), showSeconds_(settings.showSeconds) {
+      controls_(std::move(controls)), showDate_(settings.showDate), showSeconds_(settings.showSeconds) {
     setStyle(style_.panel());
     setClipToBounds(true);
 }
@@ -228,13 +229,18 @@ Result<void> Bar::build(std::span<const BarWidget> order) {
     right->setAlignment(MainAlign::End, CrossAlign::Center);
     right->setSpacing(1);
     std::array<Node*, 3> sections{left.get(), centre.get(), right.get()};
+    core::CapabilitySet services;
+    if (controls_) {
+        services.emplace("media", core::Availability::Available);
+        services.emplace("audio", core::Availability::Available);
+    }
     for (const auto widget : order) {
         const auto index = static_cast<std::size_t>(widget);
         if (index >= barKinds.size()) {
             return fail(ErrorCode::EXT_001, "Unknown bar widget kind");
         }
         const auto id = config::barWidgetIds[index];
-        auto instance = registry.create(id, {}, {});
+        auto instance = registry.create(id, services, {});
         if (!instance) {
             refused_.push_back({id, instance.error().reason});
             continue;
@@ -251,9 +257,32 @@ Result<void> Bar::build(std::span<const BarWidget> order) {
     return {};
 }
 
+void Bar::updateControls(const ControlSnapshots& snapshots) {
+    if (media_) media_->update(snapshots.media);
+    if (audio_) {
+        const auto level = defaultSink(snapshots.audio);
+        audio_->setText(level ? "Audio · " + volumeLabel(*level) : "Audio · Unavailable");
+    }
+}
+
+bool Bar::mediaVisible() const noexcept { return media_ && media_->visible(); }
+
 std::unique_ptr<Node> Bar::makeWidget(BarWidget widget) {
     const auto gap = style_.metric("spacing", "sm");
     switch (widget) {
+    // T6b service widgets
+    case BarWidget::Media: {
+        auto media = std::make_unique<MediaWidget>(shaper_, style_, controls_);
+        media_ = media.get();
+        return media;
+    }
+    case BarWidget::Audio: {
+        auto button = std::make_unique<Button>([this] { emit_(ToggleControlCenter{}); });
+        button->setStyle(style_.button());
+        button->setPadding({gap, 0, gap, 0});
+        audio_ = static_cast<Label*>(&button->append(label(shaper_, "Audio · Unavailable", style_.label("label"))));
+        return button;
+    }
     case BarWidget::Workspaces: {
         auto scroll = std::make_unique<ScrollView>(true);
         auto workspaces = std::make_unique<Box>();

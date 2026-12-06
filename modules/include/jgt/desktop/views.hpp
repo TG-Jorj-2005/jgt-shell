@@ -4,6 +4,7 @@
 #include <map>
 
 #include <jgt/config/config.hpp>
+#include <jgt/desktop/control_center.hpp>
 #include <jgt/engine/widgets.hpp>
 #include <jgt/extensions/widget_registry.hpp>
 #include <jgt/platform/compositor.hpp>
@@ -13,8 +14,10 @@ namespace jgt::desktop {
 
 struct ToggleCalendar {};
 struct CloseCalendar {};
+struct ToggleControlCenter {};
+class MediaWidget;
 using Intent = std::variant<platform::FocusWorkspace, platform::FocusWindow,
-                            ToggleCalendar, CloseCalendar>;
+                            ToggleCalendar, CloseCalendar, ToggleControlCenter>;
 using IntentSink = std::function<void(Intent)>;
 
 class Style {
@@ -47,7 +50,10 @@ struct RefusedBarWidget {
 class Bar final : public engine::Container {
 public:
     static Result<std::unique_ptr<Bar>> create(const engine::TextShaper&, Style, IntentSink,
-                                               const config::ConfigSnapshot::Bar& = {});
+                                               const config::ConfigSnapshot::Bar& = {},
+                                               ControlSink = {});
+    void updateControls(const ControlSnapshots&);
+    bool mediaVisible() const noexcept;
     void update(const platform::CompositorSnapshot*, std::string_view output);
     void setTime(std::chrono::system_clock::time_point now);
     bool hasClock() const noexcept { return clock_ != nullptr; }
@@ -61,7 +67,7 @@ public:
     bool pressClock(engine::LogicalPoint);
 
 private:
-    Bar(const engine::TextShaper&, Style, IntentSink, const config::ConfigSnapshot::Bar&);
+    Bar(const engine::TextShaper&, Style, IntentSink, const config::ConfigSnapshot::Bar&, ControlSink);
     Result<void> build(std::span<const config::BarWidget> order);
     std::unique_ptr<engine::Node> makeWidget(config::BarWidget);
     void updateWorkspaces(const platform::CompositorSnapshot*, std::string_view output);
@@ -75,6 +81,9 @@ private:
     const engine::TextShaper& shaper_;
     Style style_;
     IntentSink emit_;
+    ControlSink controls_;
+    MediaWidget* media_ = nullptr;
+    engine::Label* audio_ = nullptr;
     bool showDate_;
     bool showSeconds_;
     engine::Box* workspaces_ = nullptr;

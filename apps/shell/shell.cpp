@@ -1,6 +1,9 @@
 #include "shell.hpp"
+#include "desktop_services.hpp"
 #include "egl_vendor.hpp"
 #include "wallpaper.hpp"
+
+#include <jgt/desktop/volume_osd.hpp>
 
 #include <algorithm>
 #include <array>
@@ -170,6 +173,7 @@ struct View {
     std::optional<TargetId> target;
     std::uint64_t generation = 0;
     bool submitted = false;
+    bool keyboardEntered = false;
     std::uint64_t presented = 0;
     std::optional<wayland::PresentationSample> lastPresentation;
     core::Subscription changes;
@@ -231,6 +235,8 @@ struct Output {
     View bar;
     View dock;
     View popup;
+    View controlCenter;
+    View volumeOsd;
     bool closePopup = false;
 
     desktop::Bar* barNode() const {
@@ -359,6 +365,7 @@ public:
           std::unique_ptr<wayland::Display> display)
         : options_(options), paths_(paths), config_(std::move(config)), configRevision_(revision), style_(theme),
           logger_(logger), loop_(loop), display_(std::move(display)),
+          desktopServices_(loop_, [this] { schedule(); }, [this](ErrorCode code) { log(ModuleId::Desktop, code); }),
           lite_(options.safeMode || config_.profile == config::Profile::Lite) {}
 
     ~Shell() { shutdown(); }
@@ -385,6 +392,13 @@ private:
     void dispatch(View&, const wayland::InputEvent&, desktop::Bar*);
     void handleBarKey(SceneRoot&, const wayland::InputEvent&);
     Result<ipc::Json> focusBar(const ipc::Json&);
+    // T6b surface registration
+    Output* activeDesktopOutput();
+    Result<bool> toggleControlCenter(Output*);
+    void updateDesktopControls();
+    void showVolumeOsd(Output&, const desktop::SinkLevel&);
+    void closeVolumeOsd();
+    void handleControlInput(View&, const wayland::InputEvent&);
     Result<void> armBarKeyboardTimeout();
     void expireBarKeyboard(core::MonoTime now);
     void leaveBarKeyboard();
@@ -441,6 +455,7 @@ private:
     core::TimerHandle clock_, frameExit_, textureTick_, configHealthyTimer_;
     std::optional<bool> clockSeconds_;
     core::TimerHandle barKeyboardTimer_;
+    core::TokenBucket centerBudget_{8, seconds(2), core::monoNow()};
     core::TokenBucket barFocusBudget_{barFocusBurst, barFocusRefill, core::monoNow()};
     Output* keyboardBar_ = nullptr; // Borrows the active entry in outputs_.
     core::MonoTime barKeyboardDeadline_{};
@@ -459,6 +474,12 @@ private:
     core::TimerHandle memoryTrim_;
     bool memoryTrimPending_ = true;
 #endif
+    DesktopServices desktopServices_;
+    std::optional<desktop::SinkLevel> lastSink_;
+    core::TimerHandle osdTimer_;
+    std::uint64_t osdKeyboardEnters_ = 0;
+    bool closeControlCenter_ = false;
+    bool hideOsd_ = false;
     const wayland::InputEvent* press_ = nullptr; // Borrows the current dispatched press.
     bool lite_;
     bool queued_ = false;
@@ -523,12 +544,17 @@ Result<void> Shell::startIpc() {
             }
             return Json{{"quitting", true}};
         }}},
+        {"controlCenter.toggle", {ipc::MethodClass::Action, [this](const Json&) -> Result<Json> {
+            auto toggled = toggleControlCenter(activeDesktopOutput());
+            if (!toggled) return std::unexpected(toggled.error());
+            return Json{{"open", *toggled}};
+        }}},
         {"bar.focus", {ipc::MethodClass::Action, [this](const Json& params) { return focusBar(params); }}},
     }, [](std::string_view method, ipc::MethodClass classification, const Json& params) {
         if (classification != ipc::MethodClass::Action || !params.is_object()) {
             return false;
         }
-        if (method == "quit") {
+        if (method == "quit" || method == "controlCenter.toggle") {
             return params.empty();
         }
         if (method != "bar.focus") {
@@ -656,7 +682,7 @@ ipc::Json Shell::status() const {
         retainedWallpapers += background;
         awaitingWallpaperRelease += background && output.background.buffer->busy();
         const auto surfaces = static_cast<int>(background) + output.bar.mapped() +
-            output.dock.mapped() + output.popup.mapped();
+            output.dock.mapped() + output.popup.mapped() + output.controlCenter.mapped() + output.volumeOsd.mapped();
         const auto* wallpaper = output.background.buffer.get();
         details.push_back({{"name", output.identity.name}, {"surfaces", surfaces},
             {"monitor_key_kind", monitorKeyKindName(output.monitorKeyKind)},
@@ -669,6 +695,10 @@ ipc::Json Shell::status() const {
             {"bar_keyboard", keyboardBar_ == &output ? "exclusive" : "none"},
             {"wallpaper_state", wallpaperState(output.background)},
             {"wallpaper_size", wallpaper ? Json{wallpaper->size().width, wallpaper->size().height} : Json(nullptr)},
+            {"control_center_open", output.controlCenter.mapped()},
+            {"control_center_keyboard", output.controlCenter.keyboardEntered},
+            {"osd_visible", output.volumeOsd.mapped()},
+            {"media_visible", output.bar.mapped() && bar && bar->mediaVisible()},
             {"popup_open", output.popup.mapped()}, {"workspaces", bar ? bar->workspaceCount() : 0},
             {"dock_enabled", output.layout.dock.enabled},
             {"dock_position", edgeName(output.layout.dock.position)},
@@ -686,7 +716,21 @@ ipc::Json Shell::status() const {
     const auto cooldown = barKeyboardCooldownUntil_
         ? std::max(milliseconds::zero(), ceil<milliseconds>(*barKeyboardCooldownUntil_ - core::monoNow()))
         : milliseconds::zero();
-    return {{"ready", ready_}, {"outputs", outputs_.size()}, {"output_details", std::move(details)},
+    const auto controls = desktopServices_.snapshots();
+    const auto level = desktop::defaultSink(controls.audio);
+    const auto media = desktop::mediaControls(controls.media);
+    const auto* manager = controls.network && controls.network->manager ? &*controls.network->manager : nullptr;
+    return {{"desktop_controls", {
+        {"demanded_services", desktopServices_.activeConsumers()},
+        {"wifi_enabled", manager ? Json(manager->wirelessEnabled) : Json(nullptr)},
+        {"bluetooth_adapters", controls.bluetooth ? controls.bluetooth->adapters.size() : 0},
+        {"power_profiles", controls.power ? controls.power->profiles.size() : 0},
+        {"audio_available", level.has_value()},
+        {"audio_muted", level ? Json(level->muted) : Json(nullptr)},
+        {"media_play_pause", media.playPause},
+        {"media_playing", media.playback == services::PlaybackStatus::Playing},
+        {"osd_keyboard_enters", osdKeyboardEnters_}}},
+        {"ready", ready_}, {"outputs", outputs_.size()}, {"output_details", std::move(details)},
         {"startup", stats_.startupJson()}, {"bar_focus_cooldown_ms", cooldown.count()},
         {"compositor_available", static_cast<bool>(snapshot_)}, {"safe_mode", options_.safeMode},
         {"lite", lite_}, {"render", stats_.json()}, {"graphics_stack", graphicsStack()},
@@ -801,6 +845,15 @@ ipc::Json Shell::memoryAttribution() const {
 }
 
 Result<void> Shell::run() {
+    const auto graphics = lite_ ? core::GraphicsProfile::Lite
+        : config_.profile == config::Profile::Ultra ? core::GraphicsProfile::Ultra
+        : config_.profile == config::Profile::Balanced ? core::GraphicsProfile::Balanced : core::GraphicsProfile::Auto;
+    core::PolicySettings settings{graphics, core::EnergyMode::Balanced};
+    if (config_.energy == config::Energy::Eco) settings.energy = core::EnergyMode::Eco;
+    if (config_.energy == config::Energy::Performance) settings.energy = core::EnergyMode::Performance;
+    if (auto services = desktopServices_.initialize(settings); !services) {
+        log(ModuleId::Desktop, services.error().code);
+    }
     if (auto started = startIpc(); !started) {
         return started;
     }
@@ -859,6 +912,8 @@ Result<void> Shell::run() {
 
 void Shell::shutdown() {
     ipc_.reset();
+    osdTimer_.cancel();
+    desktopServices_.shutdown();
     barKeyboardTimer_.cancel();
     keyboardBar_ = nullptr;
     clock_.cancel();
@@ -939,7 +994,9 @@ Result<void> Shell::createBar(Output& output) {
     }
     output.bar.surface = std::move(*bar);
     auto sink = [this, &output](desktop::Intent message) { intent(output, std::move(message)); };
-    auto barNode = desktop::Bar::create(shaper_, style_, sink, settings);
+    auto barNode = desktop::Bar::create(shaper_, style_, sink, settings, [this](auto action) {
+        desktopServices_.dispatch(action);
+    });
     if (!barNode) {
         return std::unexpected(barNode.error());
     }
@@ -994,6 +1051,8 @@ void Shell::removeOutput(Output& output) {
         }
     }
     output.background.decode.cancel();
+    if (output.volumeOsd.surface) closeVolumeOsd();
+    detach(output.controlCenter);
     detach(output.popup);
     detach(output.dock);
     detach(output.bar);
@@ -1090,6 +1149,8 @@ Result<void> Shell::syncLayouts() {
                 stats_.updateStartup(output.bar.surface.get());
             }
             detach(output.popup);
+            detach(output.controlCenter);
+            if (output.volumeOsd.surface) closeVolumeOsd();
             output.closePopup = false;
             detach(output.bar);
             output.primaryScale120 = 0;
@@ -1270,6 +1331,12 @@ void Shell::handleInputs(std::span<const wayland::InputEvent> events) {
                 dispatch(output.dock, event, nullptr);
             } else if (output.popup.surface && !output.closePopup && output.popup.surface->id() == event.surface) {
                 dispatch(output.popup, event, nullptr);
+            } else if (output.controlCenter.surface && !closeControlCenter_ &&
+                       output.controlCenter.surface->id() == event.surface) {
+                handleControlInput(output.controlCenter, event);
+            } else if (output.volumeOsd.surface && output.volumeOsd.surface->id() == event.surface &&
+                       event.kind == wayland::InputEvent::Kind::KeyboardEnter) {
+                ++osdKeyboardEnters_;
             }
         }
     }
@@ -1283,6 +1350,10 @@ void Shell::intent(Output& output, desktop::Intent message) {
         } else if constexpr (std::is_same_v<T, desktop::CloseCalendar>) {
             output.closePopup = true;
             schedule();
+        } else if constexpr (std::is_same_v<T, desktop::ToggleControlCenter>) {
+            if (auto toggled = toggleControlCenter(&output); !toggled) {
+                log(ModuleId::Desktop, toggled.error().code);
+            }
         } else if (compositor_ && snapshot_) {
             const auto sent = compositor_->execute(value, [this](Result<void> result) {
                 if (!result) {
@@ -1333,6 +1404,170 @@ void Shell::togglePopup(Output& output) {
         log(ModuleId::Wayland, watched.error().code);
         output.closePopup = true;
         schedule();
+    }
+}
+
+// T6b layer surfaces and service demand
+Output* Shell::activeDesktopOutput() {
+    const auto usable = [](const auto& output) {
+        const auto* surface = output.background.surface.get();
+        return surface && surface->current().configured && !surface->current().closed;
+    };
+    const auto found = std::ranges::find_if(outputs_, [&](const auto& output) {
+        return usable(output) && snapshot_ && snapshot_->focusedOutput == output.identity.name;
+    });
+    if (found != outputs_.end()) return &*found;
+    const auto mapped = std::ranges::find_if(outputs_, [&](const auto& output) {
+        return usable(output) && output.bar.mapped();
+    });
+    if (mapped != outputs_.end()) return &*mapped;
+    const auto fallback = std::ranges::find_if(outputs_, usable);
+    return fallback != outputs_.end() ? &*fallback : nullptr;
+}
+
+Result<bool> Shell::toggleControlCenter(Output* output) {
+    const auto current = std::ranges::find_if(outputs_, [](const auto& item) { return item.controlCenter.surface != nullptr; });
+    if (current != outputs_.end()) {
+        const bool wasOpen = !std::exchange(closeControlCenter_, false) && !current->controlCenter.surface->current().closed;
+        detach(current->controlCenter);
+        schedule();
+        if (wasOpen) return false;
+    }
+    if (!output || !output->background.surface || !output->background.surface->current().configured ||
+        output->background.surface->current().closed) {
+        return fail(ErrorCode::CC_001, "No usable output for Control Center");
+    }
+    if (!centerBudget_.tryConsume(core::monoNow())) {
+        return fail(ErrorCode::IPC_002, "Control Center rate limit exceeded");
+    }
+    using wayland::Edge;
+    const auto& bar = output->layout.bar;
+    const bool top = barEdge(bar.position) == config::Edge::Top;
+    const auto available = output->background.surface->current().logical;
+    const auto inset = bar.enabled ? static_cast<int>(bar.height) : 0;
+    const auto margin = 8 + (bar.reserveSpace ? 0 : inset);
+    std::array<std::int32_t, 4> margins{0, 8, 0, 0};
+    margins[top ? 0 : 2] = margin;
+    auto created = display_->createLayer({
+        .output = output->identity.id, .layer = wayland::Layer::Overlay,
+        .anchors = (top ? Edge::Top : Edge::Bottom) | Edge::Right,
+        .requestedSize = {std::clamp(available.width - 16, 1, 352),
+                          std::clamp(available.height - inset - 16, 1, 520)},
+        .margins = margins, .exclusiveZone = 0, .exclusiveEdge = {},
+        .keyboard = wayland::KeyboardMode::OnDemand, .roleNamespace = "jgt-control-center",
+    });
+    if (!created) return std::unexpected(created.error());
+
+    View view;
+    view.surface = std::move(*created);
+    auto node = std::make_unique<desktop::ControlCenter>(shaper_, style_, [this](auto action) {
+        desktopServices_.dispatch(action);
+    });
+    view.scene = std::make_unique<SceneRoot>(std::move(node));
+    style_.apply(*view.scene, config_.accessibility.reducedMotion);
+    if (auto observed = observe(*view.surface, view.changes); !observed) return std::unexpected(observed.error());
+    leaveBarKeyboard();
+    output->controlCenter = std::move(view);
+    closeControlCenter_ = false;
+    schedule();
+    return true;
+}
+
+void Shell::handleControlInput(View& view, const wayland::InputEvent& event) {
+    using Kind = wayland::InputEvent::Kind;
+    if (event.kind == Kind::KeyboardEnter || event.kind == Kind::KeyboardLeave) {
+        view.keyboardEntered = event.kind == Kind::KeyboardEnter;
+    }
+    if (event.kind == Kind::Key && event.pressed && (event.keysym == 0xff1b || event.code == KEY_ESC)) {
+        closeControlCenter_ = true;
+        schedule();
+        return;
+    }
+    auto& center = static_cast<desktop::ControlCenter&>(view.scene->node());
+    if (event.kind == Kind::Axis) {
+        center.scroll(static_cast<float>(event.value));
+        schedule();
+        return;
+    }
+    dispatch(view, event, nullptr);
+    if (event.kind == Kind::Key && event.pressed) center.revealFocus(view.scene->focused());
+}
+
+void Shell::closeVolumeOsd() {
+    osdTimer_.cancel();
+    for (auto& output : outputs_) detach(output.volumeOsd);
+}
+
+void Shell::showVolumeOsd(Output& output, const desktop::SinkLevel& level) {
+    using wayland::Edge;
+    if (!output.volumeOsd.surface) {
+        closeVolumeOsd();
+        const auto& bar = output.layout.bar;
+        const bool top = barEdge(bar.position) == config::Edge::Top;
+        const auto inset = bar.enabled && !bar.reserveSpace ? static_cast<int>(bar.height) : 0;
+        std::array<std::int32_t, 4> margins{};
+        margins[top ? 0 : 2] = 18 + inset;
+        auto created = display_->createLayer({
+            .output = output.identity.id, .layer = wayland::Layer::Overlay,
+            .anchors = top ? static_cast<std::uint32_t>(Edge::Top) : static_cast<std::uint32_t>(Edge::Bottom),
+            .requestedSize = {180, 44}, .margins = margins, .exclusiveZone = 0, .exclusiveEdge = {},
+            .keyboard = wayland::KeyboardMode::None, .roleNamespace = "jgt-volume-osd",
+            .acceptsPointerInput = false,
+        });
+        if (!created) return log(ModuleId::Desktop, created.error().code);
+        View view;
+        view.surface = std::move(*created);
+        view.scene = std::make_unique<SceneRoot>(std::make_unique<desktop::VolumeOsd>(shaper_, style_));
+        style_.apply(*view.scene, config_.accessibility.reducedMotion);
+        if (auto observed = observe(*view.surface, view.changes); !observed) {
+            return log(ModuleId::Desktop, observed.error().code);
+        }
+        output.volumeOsd = std::move(view);
+    }
+    static_cast<desktop::VolumeOsd&>(output.volumeOsd.scene->node()).update(level);
+    auto timer = loop_.after(milliseconds(1500), [this] {
+        hideOsd_ = true;
+        schedule();
+    });
+    if (timer) osdTimer_ = std::move(*timer);
+    else {
+        closeVolumeOsd();
+        log(ModuleId::Desktop, timer.error().code);
+    }
+}
+
+void Shell::updateDesktopControls() {
+    bool center = false;
+    bool audio = false;
+    bool media = false;
+    for (auto& output : outputs_) {
+        if (closeControlCenter_ || (output.controlCenter.surface && output.controlCenter.surface->current().closed)) {
+            detach(output.controlCenter);
+        }
+        if (output.volumeOsd.surface && output.volumeOsd.surface->current().closed) {
+            detach(output.volumeOsd);
+        }
+        center |= output.controlCenter.surface != nullptr;
+        if (output.layout.bar.enabled && output.bar.surface && !output.bar.surface->current().closed) {
+            audio |= std::ranges::contains(output.layout.bar.widgetOrder, config::BarWidget::Audio);
+            media |= std::ranges::contains(output.layout.bar.widgetOrder, config::BarWidget::Media);
+        }
+    }
+    closeControlCenter_ = false;
+    desktopServices_.update(center, audio, media);
+    const auto snapshots = desktopServices_.snapshots();
+    const auto level = desktop::defaultSink(snapshots.audio);
+    if (std::exchange(hideOsd_, false) || !level) closeVolumeOsd();
+    if (level && lastSink_ && level->id == lastSink_->id && *level != *lastSink_) {
+        if (auto* focused = activeDesktopOutput()) showVolumeOsd(*focused, *level);
+    }
+    lastSink_ = level;
+    for (auto& output : outputs_) {
+        if (auto* bar = output.barNode()) bar->updateControls(snapshots);
+        if (output.controlCenter.scene) {
+            static_cast<desktop::ControlCenter&>(output.controlCenter.scene->node()).update(
+                desktop::controlRows(snapshots));
+        }
     }
 }
 
@@ -1448,7 +1683,7 @@ Result<void> Shell::rebuildGraphics(View& failed, ErrorCode cause) {
     textureTick_.cancel();
     textures_.reset();
     for (auto& output : outputs_) {
-        for (auto* view : {&output.bar, &output.dock, &output.popup}) {
+        for (auto* view : {&output.bar, &output.dock, &output.popup, &output.controlCenter, &output.volumeOsd}) {
             view->target.reset();
         }
     }
@@ -1470,7 +1705,7 @@ void Shell::handleRenderFailure(View& failed, Error error) {
         graphicsRecoveryLog(error.code, RecoveryResult::NotAttempted, diagnostics::Level::Error);
         if (auto rebuilt = rebuildGraphics(failed, error.code); rebuilt) {
             for (auto& output : outputs_) {
-                for (auto* view : {&output.bar, &output.dock, &output.popup}) {
+                for (auto* view : {&output.bar, &output.dock, &output.popup, &output.controlCenter, &output.volumeOsd}) {
                     if (view->scene) {
                         view->scene->redraw();
                         view->surface->requestRedraw();
@@ -1943,6 +2178,7 @@ void Shell::pump() {
         }
     }
 
+    updateDesktopControls();
     for (auto& output : outputs_) {
         if (keyboardBar_ == &output && output.bar.surface->current().closed) {
             leaveBarKeyboard();
@@ -1964,7 +2200,7 @@ void Shell::pump() {
             stop(background.error());
             return;
         }
-        for (auto* view : {&output.dock, &output.popup}) {
+        for (auto* view : {&output.dock, &output.popup, &output.controlCenter, &output.volumeOsd}) {
             if (auto result = render(*view); !result) {
                 handleRenderFailure(*view, result.error());
                 return;

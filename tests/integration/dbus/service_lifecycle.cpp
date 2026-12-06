@@ -64,7 +64,9 @@ private:
             break;
         case 5:
             if constexpr (std::is_same_v<Service, NetworkService>) {
-                if (model->activeConnections.size() == 1) {
+                if (model->activeConnections.size() == 1 && model->wifiProfileActivityKnown &&
+                    model->wifiProfiles.size() == 1 &&
+                    !model->wifiProfiles.front().activePath) {
                     waiting = true;
                     if (!service.requestScan(core::deadlineAfter(2s), completion())) failStage();
                 }
@@ -115,7 +117,9 @@ private:
                state.primary->id == "fixture" && state.devices.size() == 1 &&
                state.wirelessDevice == wlan && state.accessPoints.size() == 1 &&
                state.accessPoints.front().displaySsid == "0xff78" && state.savedConnections.size() == 1 &&
-               state.activeConnections.size() == 1;
+               state.activeConnections.size() == 1 && state.wifiProfileActivityKnown && state.wifiProfiles.size() == 1 &&
+               state.wifiProfiles.front().path == saved && state.wifiProfiles.front().name == "fixture Wi-Fi" &&
+               !state.wifiProfiles.front().activePath;
     }
 
     static bool initial(const BluetoothState& state) {
@@ -129,7 +133,10 @@ private:
     static bool changed(const BluetoothState& state) {
         return state.devices.size() == 1 && state.devices.front().batteryPercentage == 60;
     }
-    static bool applied(const NetworkState& state) { return state.activeConnections.size() == 2; }
+    static bool applied(const NetworkState& state) {
+        return state.activeConnections.size() == 2 && state.wifiProfileActivityKnown && state.wifiProfiles.size() == 1 &&
+               state.wifiProfiles.front().activePath == activated;
+    }
     static bool applied(const BluetoothState& state) {
         return state.devices.size() == 1 && state.devices.front().connected;
     }

@@ -130,6 +130,7 @@ if(NOT JGT_SANITIZERS OR (JGT_SANITIZERS STREQUAL "address,undefined" AND JGT_EN
         add_shell_e2e(shell_e2e_unicode unicode 60)
         add_shell_e2e(shell_e2e_wallpaper_reconfigure wallpaper-reconfigure 60)
         add_shell_e2e(shell_e2e_monitor_layout_privacy monitor-layout-privacy 60)
+        add_shell_e2e(shell_e2e_control_center_and_osd control_center_and_osd 60 --jgtctl $<TARGET_FILE:jgtctl>)
         add_test(NAME shell_e2e_config_contract COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/headless-sway.sh"
             "${Python3_EXECUTABLE}" -E -B "${CMAKE_CURRENT_SOURCE_DIR}/shell_e2e.py"
             $<TARGET_FILE:jgt-shell> config-contract $<TARGET_FILE:jgtctl>)

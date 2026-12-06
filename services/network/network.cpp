@@ -6,9 +6,41 @@
 #include <cstring>
 
 namespace jgt::services {
+namespace wire = dbus::detail;
+
+Result<std::optional<std::string>> network_detail::readWifiProfile(sd_bus_message* message) {
+    if (!wire::hasSignature(message, "a{sa{sv}}") ||
+        sd_bus_message_enter_container(message, 'a', "{sa{sv}}") <= 0) return invalidData();
+    // A WPA profile with IPv4, IPv6 and proxy groups uses a few hundred units.
+    unsigned budget = 2048;
+    int entered = 0;
+    std::optional<std::string> profile;
+    bool seenConnection = false;
+    while ((entered = sd_bus_message_enter_container(message, 'e', "sa{sv}")) > 0) {
+        if (budget == 0) return invalidData();
+        --budget;
+        const auto key = wire::readString(message);
+        if (!key) return invalidData();
+        if (*key == "connection") {
+            if (std::exchange(seenConnection, true)) return invalidData();
+            static const dbus::PropertySchema schema{{"id", P::String}, {"type", P::String}};
+            const auto properties = wire::readProperties(message, schema);
+            if (!properties) return invalidData();
+            const auto* name = textField(*properties, "id");
+            const auto* type = textField(*properties, "type");
+            if (!name || name->empty() || !type) return invalidData();
+            if (*type == "802-11-wireless") profile = *name;
+        } else if (!wire::skipBounded(message, budget)) {
+            return invalidData();
+        }
+        if (sd_bus_message_exit_container(message) < 0) return invalidData();
+    }
+    if (entered < 0 || !seenConnection || sd_bus_message_exit_container(message) < 0) return invalidData();
+    return profile;
+}
+
 namespace {
 
-namespace wire = dbus::detail;
 using namespace network_detail;
 using core::Availability;
 using core::LifecycleOperation;
@@ -16,6 +48,7 @@ using core::LifecycleOperation;
 constexpr const char* nm = "org.freedesktop.NetworkManager";
 constexpr const char* root = "/org/freedesktop/NetworkManager";
 constexpr const char* settings = "org.freedesktop.NetworkManager.Settings";
+constexpr const char* settingsConnection = "org.freedesktop.NetworkManager.Settings.Connection";
 constexpr const char* settingsPath = "/org/freedesktop/NetworkManager/Settings";
 constexpr const char* deviceInterface = "org.freedesktop.NetworkManager.Device";
 constexpr const char* wireless = "org.freedesktop.NetworkManager.Device.Wireless";
@@ -39,6 +72,7 @@ struct NetworkService::State : wire::Daemon<State, NetworkState, ErrorCode::NET_
 
     void reset() noexcept {
         reads = {};
+        activeProfiles.clear();
         model = {};
     }
 
@@ -56,6 +90,13 @@ struct NetworkService::State : wire::Daemon<State, NetworkState, ErrorCode::NET_
         topology(AccessPoints, nullptr, wireless, "AccessPointRemoved");
         topology(Saved, settingsPath, settings, "NewConnection");
         topology(Saved, settingsPath, settings, "ConnectionRemoved");
+        match(nullptr, settingsConnection, "Updated", fenced([](State& self, auto* msg) {
+            const char* path = sd_bus_message_get_path(msg);
+            if (self.outstandingMatches || self.providerError || !path ||
+                strnlen(path, wire::maxString + 1) > wire::maxString ||
+                !std::ranges::contains(self.model.savedConnections, path, &dbus::ObjectPath::value)) return;
+            self.refresh(Saved);
+        }));
         if (providerError) publish();
     }
 
@@ -125,8 +166,16 @@ struct NetworkService::State : wire::Daemon<State, NetworkState, ErrorCode::NET_
             if (object) std::erase_if(model.accessPoints, [&](const auto& item) { return item.path == object; });
             else model.accessPoints.clear();
             break;
-        case Saved: model.savedConnections.clear(); break;
-        case Active: model.activeConnections.clear(); break;
+        case Saved:
+            model.savedConnections.clear();
+            model.wifiProfiles.clear();
+            break;
+        case Active:
+            model.activeConnections.clear();
+            model.wifiProfileActivityKnown = false;
+            activeProfiles.clear();
+            correlateProfiles();
+            break;
         case DomainCount: break;
         }
         publish();
@@ -217,14 +266,17 @@ struct NetworkService::State : wire::Daemon<State, NetworkState, ErrorCode::NET_
             fetchPaths(domain, {owner, settingsPath, settings}, "ListConnections", maxConnections, deadline);
             break;
         case Active:
+            model.wifiProfileActivityKnown = false;
             track(Active, bus.get({owner, root, nm}, "ActiveConnections", P::Paths, deadline,
-                fenced([](State& self, Result<dbus::PropertyValue> value) {
+                fenced([deadline](State& self, Result<dbus::PropertyValue> value) {
                     if (!self.beginReply(Active)) return;
                     if (!value) return self.invalidate(Active, value.error().code);
                     self.model.activeConnections = std::get<dbus::ObjectPaths>(std::move(*value));
+                    self.activeProfiles.clear();
                     self.reads[Active].error.reset();
-                    self.publish();
+                    self.fetchActiveProfiles(0, deadline, true);
                 })));
+            publish();
             break;
         case DomainCount: break;
         }
@@ -249,12 +301,57 @@ struct NetworkService::State : wire::Daemon<State, NetworkState, ErrorCode::NET_
                     break;
                 case Saved:
                     self.model.savedConnections = std::move(*paths);
+                    self.model.wifiProfiles.clear();
                     self.reads[Saved].error.reset();
+                    self.fetchWifiProfiles(0, deadline);
                     self.publish();
                     break;
                 default: break;
                 }
             }))));
+    }
+
+    void correlateProfiles() {
+        for (auto& profile : model.wifiProfiles) {
+            const auto activeProfile = activeProfiles.find(profile.path);
+            profile.activePath = activeProfile == activeProfiles.end() ? std::nullopt :
+                std::optional<std::string>(activeProfile->second);
+        }
+    }
+
+    void fetchWifiProfiles(std::size_t index, core::MonoTime deadline) {
+        if (index >= model.savedConnections.size() || core::monoNow() >= deadline) {
+            correlateProfiles();
+            publish();
+            return;
+        }
+        const auto path = model.savedConnections[index].value;
+        track(Saved, wire::Wire::call(bus, {owner, path, settingsConnection}, "GetSettings", deadline, {},
+            wire::Wire::decode(readWifiProfile, fenced([index, deadline, path](State& self, auto profile) {
+                if (!self.beginReply(Saved)) return;
+                if (profile && *profile) self.model.wifiProfiles.push_back({path, std::move(**profile), {}});
+                self.fetchWifiProfiles(index + 1, deadline);
+            }))));
+    }
+
+    void fetchActiveProfiles(std::size_t index, core::MonoTime deadline, bool complete) {
+        if (index >= model.activeConnections.size() || core::monoNow() >= deadline) {
+            model.wifiProfileActivityKnown = complete && index == model.activeConnections.size();
+            correlateProfiles();
+            publish();
+            return;
+        }
+        const auto path = model.activeConnections[index].value;
+        track(Active, bus.get({owner, path, activeInterface}, "Connection", P::Path, deadline,
+            fenced([index, deadline, path, complete](State& self, Result<dbus::PropertyValue> profile) {
+                if (!self.beginReply(Active)) return;
+                auto saved = profile ? std::get<dbus::ObjectPath>(std::move(*profile)).value : "/";
+                const bool resolved = saved != "/";
+                if (resolved) {
+                    self.activeProfiles.try_emplace(std::move(saved), path);
+                }
+                self.fetchActiveProfiles(index + 1, deadline, complete && resolved);
+            })));
     }
 
     template<Domain domain>
@@ -346,6 +443,7 @@ struct NetworkService::State : wire::Daemon<State, NetworkState, ErrorCode::NET_
     }
 
     std::array<Refresh, DomainCount> reads;
+    std::map<std::string, std::string, std::less<>> activeProfiles;
 };
 
 NetworkService::NetworkService(dbus::BusConnection& bus) : state_(std::make_shared<State>(bus)) {}

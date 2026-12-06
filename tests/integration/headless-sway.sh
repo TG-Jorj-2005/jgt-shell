@@ -26,6 +26,9 @@ mkdir -m 700 "$scratch/config" "$scratch/state" "$scratch/cache" "$scratch/data"
 export XDG_RUNTIME_DIR="$scratch"
 export XDG_CONFIG_HOME="$scratch/config" XDG_STATE_HOME="$scratch/state"
 export XDG_CACHE_HOME="$scratch/cache" XDG_DATA_HOME="$scratch/data"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/unused-session-bus"
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$scratch/unused-system-bus"
+export PIPEWIRE_RUNTIME_DIR="$scratch"
 renderer=${JGT_HEADLESS_SWAY_RENDERER:-pixman}
 mesa_vendor=${JGT_HEADLESS_SWAY_MESA_VENDOR:-}
 unset JGT_HEADLESS_SWAY_RENDERER JGT_HEADLESS_SWAY_MESA_VENDOR
@@ -71,7 +74,7 @@ gles2)
 esac
 export WLR_BACKENDS=headless WLR_RENDERER="$renderer" WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1
 unset WAYLAND_DISPLAY WAYLAND_SOCKET WAYLAND_DEBUG DISPLAY SWAYSOCK I3SOCK NIRI_SOCKET NOTIFY_SOCKET
-unset DBUS_SESSION_BUS_ADDRESS PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR PULSE_SERVER JOURNAL_STREAM
+unset DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE PIPEWIRE_REMOTE PULSE_SERVER JOURNAL_STREAM
 
 printf '%s\n' 'output * resolution 1280x720 scale 1' > "$scratch/sway.conf"
 if [ -n "$compositor_vendor" ]; then

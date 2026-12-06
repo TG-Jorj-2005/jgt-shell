@@ -32,6 +32,12 @@ struct WifiAccessPoint {
     bool operator==(const WifiAccessPoint&) const = default;
 };
 
+struct SavedWifiProfile {
+    std::string path, name;
+    std::optional<std::string> activePath;
+    bool operator==(const SavedWifiProfile&) const = default;
+};
+
 struct NetworkState {
     core::Availability availability = core::Availability::Unavailable;
     std::optional<NetworkManagerState> manager;
@@ -40,6 +46,8 @@ struct NetworkState {
     std::optional<std::string> wirelessDevice;
     std::vector<WifiAccessPoint> accessPoints;
     dbus::ObjectPaths savedConnections, activeConnections;
+    std::vector<SavedWifiProfile> wifiProfiles;
+    bool wifiProfileActivityKnown = false;
     bool operator==(const NetworkState&) const = default;
 };
 

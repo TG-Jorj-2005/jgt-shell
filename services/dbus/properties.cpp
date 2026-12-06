@@ -1,6 +1,7 @@
 #include "properties.hpp"
 
 #include <algorithm>
+#include <string_view>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -37,6 +38,14 @@ bool skipValue(sd_bus_message* message, unsigned& budget, unsigned depth = 0) no
         if (type == 'h') return false;
         const char types[]{type, '\0'};
         return sd_bus_message_skip(message, types) > 0;
+    }
+    // An array of fixed-size elements (SSIDs, MAC addresses, certificate blobs)
+    // is read in one O(1) step, so it costs one unit instead of one per element.
+    if (type == 'a' && contents[0] != '\0' && contents[1] == '\0' &&
+        std::string_view("ybnqiuxtd").contains(contents[0])) {
+        const void* data{};
+        std::size_t size{};
+        return sd_bus_message_read_array(message, contents[0], &data, &size) >= 0;
     }
     if (sd_bus_message_enter_container(message, type, contents) <= 0) return false;
     int end;
