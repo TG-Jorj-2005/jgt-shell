@@ -14,7 +14,7 @@ constexpr std::size_t maxProfileFields = 16;
 constexpr unsigned maxIgnoredValues = 512;
 
 const char* signature(PropertyType type) noexcept {
-    constexpr std::array signatures{"b", "u", "x", "d", "s", "aa{sv}"};
+    constexpr std::array signatures{"b", "u", "x", "d", "s", "aa{sv}", "o", "ao", "y", "ay"};
     const auto index = static_cast<std::size_t>(type);
     return index < signatures.size() ? signatures[index] : nullptr;
 }
@@ -29,6 +29,12 @@ bool skipValue(sd_bus_message* message, unsigned& budget, unsigned depth = 0) no
     --budget;
     if (contents == nullptr) {
         if (type == 's') return readString(message).has_value();
+        if (type == 'o' || type == 'g') {
+            const char* text{};
+            return sd_bus_message_read_basic(message, type, &text) > 0 &&
+                   strnlen(text, maxString + 1) <= maxString;
+        }
+        if (type == 'h') return false;
         const char types[]{type, '\0'};
         return sd_bus_message_skip(message, types) > 0;
     }
@@ -119,12 +125,35 @@ bool hasSignature(sd_bus_message* message, const char* expected) noexcept {
     return sd_bus_message_has_signature(message, expected) > 0;
 }
 
+bool validText(std::string_view value) noexcept {
+    // Text consumers require NUL-free UTF-8. Binary SSIDs with NUL retain their byte display.
+    for (std::size_t offset = 0; offset < value.size();) {
+        const auto first = static_cast<unsigned char>(value[offset++]);
+        if (first < 0x80) {
+            if (first == 0) return false;
+            continue;
+        }
+        if (first < 0xc2 || first > 0xf4) return false;
+        const std::size_t count = first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
+        if (value.size() - offset < count) return false;
+        const auto second = static_cast<unsigned char>(value[offset]);
+        if ((first == 0xe0 && second < 0xa0) || (first == 0xed && second >= 0xa0) ||
+            (first == 0xf0 && second < 0x90) || (first == 0xf4 && second >= 0x90)) return false;
+        for (std::size_t i = 0; i < count; ++i) {
+            if ((static_cast<unsigned char>(value[offset++]) & 0xc0) != 0x80) return false;
+        }
+    }
+    return true;
+}
+
 Result<std::string_view> readString(sd_bus_message* message) noexcept {
     const char* text{};
     if (sd_bus_message_read_basic(message, 's', &text) <= 0) return invalidData();
     const auto size = strnlen(text, maxString + 1);
     if (size > maxString) return invalidData();
-    return std::string_view(text, size);
+    const std::string_view value(text, size);
+    if (!validText(value)) return invalidData();
+    return value;
 }
 
 Result<BasicValue> readBasic(sd_bus_message* message, BasicType type) {
@@ -156,6 +185,33 @@ Result<ReplyValues> readReply(sd_bus_message* message, std::span<const BasicType
     return values;
 }
 
+bool skipBounded(sd_bus_message* message, unsigned& budget) noexcept {
+    return skipValue(message, budget);
+}
+
+Result<ObjectPath> readPath(sd_bus_message* message) {
+    const char* path{};
+    if (sd_bus_message_read_basic(message, 'o', &path) <= 0 ||
+        strnlen(path, maxString + 1) > maxString || sd_bus_object_path_is_valid(path) <= 0) {
+        return invalidData();
+    }
+    return ObjectPath{path};
+}
+
+Result<ObjectPaths> readPaths(sd_bus_message* message, std::size_t limit) {
+    if (sd_bus_message_enter_container(message, 'a', "o") <= 0) return invalidData();
+    ObjectPaths paths;
+    int end;
+    while ((end = sd_bus_message_at_end(message, 0)) == 0) {
+        if (paths.size() == limit) return invalidData();
+        auto path = readPath(message);
+        if (!path || std::ranges::find(paths, *path) != paths.end()) return invalidData();
+        paths.push_back(std::move(*path));
+    }
+    if (end < 0 || sd_bus_message_exit_container(message) < 0) return invalidData();
+    return paths;
+}
+
 Result<PropertyValue> readProperty(sd_bus_message* message, PropertyType type) {
     const auto* expected = signature(type);
     if (!expected || sd_bus_message_enter_container(message, 'v', expected) <= 0) return invalidData();
@@ -164,12 +220,37 @@ Result<PropertyValue> readProperty(sd_bus_message* message, PropertyType type) {
         if (!profiles || sd_bus_message_exit_container(message) < 0) return invalidData();
         return PropertyValue{std::move(*profiles)};
     }
+    if (type == PropertyType::Path || type == PropertyType::Paths) {
+        Result<PropertyValue> result;
+        if (type == PropertyType::Path) {
+            result = readPath(message).transform([](auto path) { return PropertyValue{std::move(path)}; });
+        } else {
+            result = readPaths(message, 256).transform([](auto paths) { return PropertyValue{std::move(paths)}; });
+        }
+        if (sd_bus_message_exit_container(message) < 0) return invalidData();
+        return result;
+    }
+    if (type == PropertyType::Byte) {
+        std::uint8_t byte{};
+        if (sd_bus_message_read_basic(message, 'y', &byte) <= 0 ||
+            sd_bus_message_exit_container(message) < 0) return invalidData();
+        return PropertyValue{byte};
+    }
+    if (type == PropertyType::Bytes) {
+        const void* data{};
+        std::size_t size{};
+        if (sd_bus_message_read_array(message, 'y', &data, &size) <= 0 || size > 32 ||
+            sd_bus_message_exit_container(message) < 0) return invalidData();
+        if (size == 0) return PropertyValue{Bytes{}};
+        const auto* bytes = static_cast<const std::uint8_t*>(data);
+        return PropertyValue{Bytes(bytes, bytes + size)};
+    }
     auto value = readBasic(message, static_cast<BasicType>(type));
-    if (!value || sd_bus_message_exit_container(message) < 0) return invalidData();
+    if (sd_bus_message_exit_container(message) < 0 || !value) return invalidData();
     return std::visit([](auto&& item) -> PropertyValue { return std::move(item); }, std::move(*value));
 }
 
-Result<PropertyMap> readProperties(sd_bus_message* message, const PropertySchema& schema) {
+Result<PropertyMap> readProperties(sd_bus_message* message, const PropertySchema& schema, bool* malformed) {
     if (sd_bus_message_enter_container(message, 'a', "{sv}") <= 0) return invalidData();
     PropertyMap properties;
     std::size_t count = 0;
@@ -180,9 +261,18 @@ Result<PropertyMap> readProperties(sd_bus_message* message, const PropertySchema
         auto key = readString(message);
         if (!key) return invalidData();
         if (auto expected = schema.find(*key); expected != schema.end()) {
-            auto value = readProperty(message, expected->second);
-            if (!value || !properties.emplace(expected->first, std::move(*value)).second) {
-                return invalidData();
+            char type{};
+            const char* contents{};
+            if (malformed && sd_bus_message_peek_type(message, &type, &contents) > 0 &&
+                type == 'v' && std::string_view(contents) != signature(expected->second)) {
+                if (!skipValue(message, budget)) return invalidData();
+                *malformed = true;
+            } else {
+                auto value = readProperty(message, expected->second);
+                if (!value || !properties.emplace(expected->first, std::move(*value)).second) {
+                    if (!malformed) return invalidData();
+                    *malformed = true;
+                }
             }
         } else if (!skipValue(message, budget)) {
             return invalidData();

@@ -840,6 +840,32 @@
       "action": "Select an action on a current notification.",
       "recovery": "Keep the current notification model.",
       "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-NET-001",
+      "area": "NET",
+      "number": 1,
+      "severity": "info",
+      "subsystem": "NetworkManager",
+      "title": "NetworkManager action unavailable",
+      "impact": "The requested change was not submitted.",
+      "causes": "The provider or target is unavailable, an action is pending, or the request deadline is invalid.",
+      "action": "Check the current state and retry the action when available.",
+      "recovery": "Rebind when the provider appears and require a new explicit action.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
+    },
+    {
+      "id": "JGT-BT-001",
+      "area": "BT",
+      "number": 1,
+      "severity": "info",
+      "subsystem": "Bluetooth",
+      "title": "Bluetooth action unavailable",
+      "impact": "The requested change was not submitted.",
+      "causes": "The provider or target is unavailable, an action is pending, or the request deadline is invalid.",
+      "action": "Check the current state and retry the action when available.",
+      "recovery": "Rebind when the provider appears and require a new explicit action.",
+      "anchor": "TROUBLESHOOTING.md#error-catalogue"
     }
   ]
 }

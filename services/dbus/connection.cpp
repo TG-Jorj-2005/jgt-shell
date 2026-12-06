@@ -1,4 +1,5 @@
 #include "properties.hpp"
+#include "service_wire.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -692,6 +693,38 @@ Result<core::Subscription> BusConnection::watchProperties(const Endpoint& endpoi
                 installed(checkEmptyReply(message));
             });
     });
+}
+
+Result<core::Subscription> detail::Wire::call(BusConnection& bus, const Endpoint& endpoint,
+    const char* method, core::MonoTime deadline, Append append, Reply callback) {
+    if (!callback || !validOwner(endpoint.destination)) return callFailed(EINVAL);
+    return admit([&] {
+        return bus.impl_->request(endpoint, method, [&](auto* msg) { return append ? append(msg) : 0; },
+            deadline, [callback = std::move(callback)](auto* message) mutable {
+                auto result = checkReply(message);
+                if (result) callback(message);
+                else callback(std::unexpected(result.error()));
+            });
+    });
+}
+
+Result<core::Subscription> detail::Wire::watch(BusConnection& bus, const std::string& owner,
+    const char* path, const char* interface, const char* member, Signal receive,
+    BusConnection::Completion installed) {
+    if (!validOwner(owner) || !receive || !installed) return callFailed(EINVAL);
+    return admit([&] {
+        return bus.impl_->match(owner.c_str(), path, interface, member,
+            [owner, receive = std::move(receive)](auto* message) mutable {
+                const auto* sender = sd_bus_message_get_sender(message);
+                if (sender && owner == sender) receive(message);
+            }, [installed = std::move(installed)](auto* message) mutable {
+                installed(checkEmptyReply(message));
+            });
+    });
+}
+
+Result<core::TimerHandle> detail::Wire::at(BusConnection& bus, core::MonoTime when, core::Task task) {
+    return admit([&] { return bus.impl_->loop.at(when, std::move(task)); });
 }
 
 } // namespace jgt::services::dbus

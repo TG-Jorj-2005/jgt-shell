@@ -16,6 +16,8 @@ struct sd_bus;
 
 namespace jgt::services::dbus {
 
+namespace detail { struct Wire; }
+
 enum class BusKind { Session, System };
 
 struct BusOptions {
@@ -40,9 +42,15 @@ enum class BasicType { Boolean, UInt32, Int64, Double, String };
 using BasicValue = std::variant<bool, std::uint32_t, std::int64_t, double, std::string>;
 using ReplyValues = std::vector<BasicValue>;
 
-enum class PropertyType { Boolean, UInt32, Int64, Double, String, Profiles };
+enum class PropertyType { Boolean, UInt32, Int64, Double, String, Profiles, Path, Paths, Byte, Bytes };
+struct ObjectPath {
+    std::string value;
+    bool operator==(const ObjectPath&) const = default;
+};
+using ObjectPaths = std::vector<ObjectPath>;
+using Bytes = std::vector<std::uint8_t>;
 using PropertyValue = std::variant<bool, std::uint32_t, std::int64_t, double, std::string,
-                                   std::vector<std::string>>;
+                                   std::vector<std::string>, ObjectPath, ObjectPaths, std::uint8_t, Bytes>;
 using PropertySchema = std::map<std::string, PropertyType, std::less<>>;
 using PropertyMap = std::map<std::string, PropertyValue, std::less<>>;
 
@@ -104,6 +112,7 @@ public:
                                            MessageReply, Completion installed);
 
 private:
+    friend struct detail::Wire;
     struct Impl;
     std::shared_ptr<Impl> impl_;
 };
